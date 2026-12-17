@@ -1,0 +1,891 @@
+use crate::hub::HubCore;
+use crate::mcp;
+use crate::model::{
+    AgentRecord, CheckinRequest, CheckinResponse, ContextEntry, ContextSummary, CreateTaskRequest,
+    ExecRequest, JobSnapshot, ListMessagesQuery, ListTasksQuery, MessagePriority, MessageRecord,
+    RelayEvent, SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest,
+    TaskRecord, UpdateTaskRequest, WakeTarget,
+};
+use crate::repo;
+use crate::runner::{ExecResult, JobRunner};
+use crate::wake::WakeManager;
+use anyhow::{Context, Result, bail};
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tower_http::cors::CorsLayer;
+use tracing::{info, warn};
+
+#[derive(Clone)]
+pub enum HubBackend {
+    Embedded(Arc<HubCore>),
+    Remote {
+        base_url: String,
+        token: Option<String>,
+        http: reqwest::Client,
+    },
+}
+
+#[derive(Clone)]
+pub struct NodeState {
+    pub host: String,
+    pub hub: HubBackend,
+    pub runner: JobRunner,
+    pub wake: WakeManager,
+    pub event_tx: broadcast::Sender<RelayEvent>,
+    /// MCP session_id -> agent_id
+    pub sessions: Arc<Mutex<HashMap<String, String>>>,
+    /// Local agent_id -> repo_id (for event routing & wakeups)
+    pub local_agents: Arc<Mutex<HashMap<String, String>>>,
+    /// Local agent_id -> last known cwd
+    pub agent_cwds: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl NodeState {
+    pub fn new(host: String, hub: HubBackend, default_wake: WakeTarget) -> Self {
+        let (event_tx, _) = broadcast::channel(1024);
+        let runner = JobRunner::new(event_tx.clone());
+        let wake = WakeManager::new(default_wake);
+        let local_agents = Arc::new(Mutex::new(HashMap::new()));
+
+        // Start local wakeup & alert dispatcher
+        wake.spawn_dispatcher(event_tx.subscribe(), local_agents.clone());
+
+        // Bridge Hub events into Node's unified event_tx
+        match &hub {
+            HubBackend::Embedded(core) => {
+                let mut rx = core.subscribe();
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(evt) => {
+                                let _ = tx.send(evt);
+                            }
+                            Err(broadcast::error::RecvError::Lagged(n)) => {
+                                warn!("embedded hub bridge lagged {} events", n);
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
+            }
+            HubBackend::Remote {
+                base_url, token, ..
+            } => {
+                spawn_remote_ws_bridge(base_url.clone(), token.clone(), event_tx.clone());
+            }
+        }
+
+        Self {
+            host,
+            hub,
+            runner,
+            wake,
+            event_tx,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            local_agents,
+            agent_cwds: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn checkin(
+        &self,
+        agent_id: String,
+        name: Option<String>,
+        role: Option<String>,
+        cwd: String,
+        summary: Option<String>,
+        claimed_paths: Option<Vec<String>>,
+        wake_target: Option<WakeTarget>,
+    ) -> Result<CheckinResponse> {
+        let ws = repo::inspect_workspace(&cwd, &self.host).await;
+        let active_jobs = self.runner.active_job_summaries(&agent_id);
+        let req = CheckinRequest {
+            id: agent_id.clone(),
+            name,
+            role,
+            workspace: ws.clone(),
+            status: None,
+            summary,
+            claimed_paths,
+            active_jobs: Some(active_jobs),
+        };
+
+        let resp = match &self.hub {
+            HubBackend::Embedded(core) => core.checkin(req)?,
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/checkin", &req).await?,
+        };
+
+        self.local_agents
+            .lock()
+            .expect("local_agents lock")
+            .insert(agent_id.clone(), resp.agent.repo_id.clone());
+        self.agent_cwds
+            .lock()
+            .expect("agent_cwds lock")
+            .insert(agent_id.clone(), cwd);
+        if let Some(wt) = wake_target {
+            self.wake.set_target(&agent_id, wt);
+        }
+
+        Ok(resp)
+    }
+
+    pub async fn update_status(&self, mut req: StatusUpdateRequest) -> Result<AgentRecord> {
+        if req.active_jobs.is_none() {
+            req.active_jobs = Some(self.runner.active_job_summaries(&req.agent_id));
+        }
+        match &self.hub {
+            HubBackend::Embedded(core) => core.update_status(req),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/status", &req).await,
+        }
+    }
+
+    pub async fn list_agents(
+        &self,
+        repo_id: Option<&str>,
+        active_only: bool,
+    ) -> Result<Vec<AgentRecord>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.list_agents(repo_id, active_only),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let mut url = format!(
+                    "{}/api/agents?active_only={}",
+                    base_url.trim_end_matches('/'),
+                    active_only
+                );
+                if let Some(r) = repo_id {
+                    url.push_str(&format!("&repo_id={}", url_encode(r)));
+                }
+                remote_get_url(http, &url, token.as_deref()).await
+            }
+        }
+    }
+
+    pub async fn get_awareness(&self, agent_id: &str) -> Result<SituationalAwareness> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.get_awareness(agent_id),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let url = format!(
+                    "{}/api/awareness/{}",
+                    base_url.trim_end_matches('/'),
+                    url_encode(agent_id)
+                );
+                remote_get_url(http, &url, token.as_deref()).await
+            }
+        }
+    }
+
+    pub async fn send_message(&self, req: SendMessageRequest) -> Result<MessageRecord> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.send_message(req),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/messages", &req).await,
+        }
+    }
+
+    pub async fn reply_thread(
+        &self,
+        thread_id: &str,
+        from_agent: &str,
+        body: &str,
+        priority: MessagePriority,
+    ) -> Result<MessageRecord> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.reply_thread(thread_id, from_agent, body, priority),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let path = format!("/api/threads/{}/reply", url_encode(thread_id));
+                let payload = serde_json::json!({
+                    "from_agent": from_agent,
+                    "body": body,
+                    "priority": priority,
+                });
+                remote_post(http, base_url, token.as_deref(), &path, &payload).await
+            }
+        }
+    }
+
+    pub async fn list_messages(&self, q: &ListMessagesQuery) -> Result<Vec<MessageRecord>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.list_messages(q),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/messages/query", q).await,
+        }
+    }
+
+    pub async fn create_task(&self, req: CreateTaskRequest) -> Result<TaskRecord> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.create_task(req),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/tasks", &req).await,
+        }
+    }
+
+    pub async fn update_task(&self, task_id: &str, req: UpdateTaskRequest) -> Result<TaskRecord> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.update_task(task_id, req),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let url = format!(
+                    "{}/api/tasks/{}",
+                    base_url.trim_end_matches('/'),
+                    url_encode(task_id)
+                );
+                let mut builder = http.patch(&url).json(&req);
+                if let Some(tok) = token.as_deref() {
+                    builder = builder.bearer_auth(tok);
+                }
+                parse_response(builder.send().await?).await
+            }
+        }
+    }
+
+    pub async fn list_tasks(&self, q: &ListTasksQuery) -> Result<Vec<TaskRecord>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.list_tasks(q),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/tasks/query", q).await,
+        }
+    }
+
+    pub async fn set_context(&self, req: SetContextRequest) -> Result<ContextEntry> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.set_context(req),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/context", &req).await,
+        }
+    }
+
+    pub async fn get_context(&self, repo_id: &str, key: &str) -> Result<Option<ContextEntry>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.get_context(repo_id, key),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let url = format!(
+                    "{}/api/context?repo_id={}&key={}",
+                    base_url.trim_end_matches('/'),
+                    url_encode(repo_id),
+                    url_encode(key)
+                );
+                let mut builder = http.get(&url);
+                if let Some(tok) = token.as_deref() {
+                    builder = builder.bearer_auth(tok);
+                }
+                let resp = builder.send().await?;
+                if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                Ok(Some(parse_response(resp).await?))
+            }
+        }
+    }
+
+    pub async fn list_context(&self, repo_id: &str) -> Result<Vec<ContextSummary>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.list_context(repo_id),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let url = format!(
+                    "{}/api/context/list?repo_id={}",
+                    base_url.trim_end_matches('/'),
+                    url_encode(repo_id)
+                );
+                remote_get_url(http, &url, token.as_deref()).await
+            }
+        }
+    }
+
+    pub async fn exec_cmd(&self, req: ExecRequest) -> Result<ExecResult> {
+        let repo_id = self
+            .local_agents
+            .lock()
+            .expect("local_agents lock")
+            .get(&req.agent_id)
+            .cloned()
+            .unwrap_or_else(|| format!("dir:{}", req.cwd));
+        let agent_id = req.agent_id.clone();
+        let res = self.runner.exec(req, repo_id).await?;
+
+        // Best-effort sync active_jobs summary to Hub so peers see running builds/tests.
+        let active_jobs = self.runner.active_job_summaries(&agent_id);
+        let _ = self
+            .update_status(StatusUpdateRequest {
+                agent_id,
+                status: None,
+                summary: None,
+                claimed_paths: None,
+                active_jobs: Some(active_jobs),
+            })
+            .await;
+
+        Ok(res)
+    }
+
+    pub async fn wait_events(
+        &self,
+        agent_id: &str,
+        timeout_ms: u64,
+        kinds: Option<Vec<String>>,
+        job_ids: Option<Vec<String>>,
+        thread_id: Option<String>,
+    ) -> Vec<RelayEvent> {
+        let repo_id = self
+            .local_agents
+            .lock()
+            .expect("local_agents lock")
+            .get(agent_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut rx = self.event_tx.subscribe();
+        let deadline = tokio::time::sleep(Duration::from_millis(timeout_ms.min(120_000)));
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                _ = &mut deadline => return vec![],
+                evt = rx.recv() => {
+                    match evt {
+                        Ok(e) => {
+                            if !e.matches_agent(agent_id, &repo_id) {
+                                continue;
+                            }
+                            if let Some(ref ks) = kinds
+                                && !ks.is_empty() && !ks.iter().any(|k| k == &e.kind || e.kind.starts_with(k)) {
+                                    continue;
+                                }
+                            if let Some(ref jids) = job_ids
+                                && e.kind.starts_with("job.") {
+                                    let ej = e.payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+                                    if !jids.is_empty() && !jids.iter().any(|id| id == ej) {
+                                        continue;
+                                    }
+                                }
+                            if let Some(ref tid) = thread_id
+                                && e.kind.starts_with("msg.") {
+                                    let et = e.payload.get("thread_id").and_then(|v| v.as_str());
+                                    if et != Some(tid.as_str()) {
+                                        continue;
+                                    }
+                                }
+                            return vec![e];
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => return vec![],
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn resolve_repo_for_agent(&self, agent_id: &str) -> Option<String> {
+        self.local_agents
+            .lock()
+            .expect("local_agents lock")
+            .get(agent_id)
+            .cloned()
+    }
+
+    pub fn resolve_cwd_for_agent(&self, agent_id: &str) -> Option<String> {
+        self.agent_cwds
+            .lock()
+            .expect("agent_cwds lock")
+            .get(agent_id)
+            .cloned()
+    }
+}
+
+pub fn build_node_router(state: Arc<NodeState>) -> Router {
+    Router::new()
+        .route("/health", get(node_health))
+        .route(
+            "/mcp",
+            post(mcp::handle_mcp_post).delete(mcp::handle_mcp_delete),
+        )
+        .route("/ws/events", get(node_ws_events))
+        // Local convenience endpoints for CLI & adapters
+        .route("/api/checkin", post(node_checkin))
+        .route("/api/alerts/{agent_id}", get(node_drain_alerts))
+        .route("/api/agents", get(node_list_agents))
+        .route("/api/messages", post(node_send_message))
+        .route("/api/messages/query", post(node_list_messages))
+        .route("/api/tasks", post(node_create_task))
+        .route("/api/tasks/{task_id}", patch(node_update_task))
+        .route("/api/tasks/query", post(node_list_tasks))
+        .route("/api/context", post(node_set_context).get(node_get_context))
+        .route("/api/context/list", get(node_list_context))
+        .route("/api/jobs", get(node_list_jobs))
+        .route("/api/jobs/{job_id}", get(node_get_job))
+        .route("/api/jobs/{job_id}/kill", post(node_kill_job))
+        .route(
+            "/api/wake/{agent_id}",
+            post(node_set_wake).delete(node_clear_wake),
+        )
+        .layer(CorsLayer::permissive())
+        .with_state(state)
+}
+
+pub async fn serve_node(state: Arc<NodeState>, bind: SocketAddr) -> Result<()> {
+    let app = build_node_router(state);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    info!(
+        "relay node listening on http://{} (MCP at /mcp)",
+        listener.local_addr()?
+    );
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn spawn_remote_ws_bridge(
+    base_url: String,
+    token: Option<String>,
+    event_tx: broadcast::Sender<RelayEvent>,
+) {
+    tokio::spawn(async move {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let ws_url = base_url
+                .trim_end_matches('/')
+                .replacen("https://", "wss://", 1)
+                .replacen("http://", "ws://", 1)
+                + "/ws/events";
+
+            let req_res = ws_url.clone().into_client_request().map(|mut req| {
+                if let Some(ref tok) = token
+                    && let Ok(val) = HeaderValue::from_str(&format!("Bearer {}", tok))
+                {
+                    req.headers_mut().insert("Authorization", val);
+                }
+                req
+            });
+
+            match req_res {
+                Ok(req) => match tokio_tungstenite::connect_async(req).await {
+                    Ok((ws_stream, _)) => {
+                        info!("connected to hub event stream at {}", ws_url);
+                        backoff = Duration::from_secs(1);
+                        let (_, mut read) = ws_stream.split();
+                        while let Some(msg) = read.next().await {
+                            match msg {
+                                Ok(tokio_tungstenite::tungstenite::Message::Text(txt)) => {
+                                    if let Ok(evt) = serde_json::from_str::<RelayEvent>(&txt) {
+                                        let _ = event_tx.send(evt);
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    warn!("hub ws error: {}", e);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!("failed to connect to hub ws {}: {}", ws_url, e);
+                    }
+                },
+                Err(e) => {
+                    warn!("invalid hub ws url {}: {}", ws_url, e);
+                }
+            }
+
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(15));
+        }
+    });
+}
+
+// --- Node HTTP Handlers ---
+
+async fn node_health(State(st): State<Arc<NodeState>>) -> impl IntoResponse {
+    let mode = match st.hub {
+        HubBackend::Embedded(_) => "standalone",
+        HubBackend::Remote { .. } => "remote_hub",
+    };
+    Json(serde_json::json!({
+        "status": "ok",
+        "role": "node",
+        "host": st.host,
+        "mode": mode,
+    }))
+}
+
+#[derive(Deserialize)]
+struct WsFilterQuery {
+    agent_id: Option<String>,
+    repo_id: Option<String>,
+}
+
+async fn node_ws_events(
+    State(st): State<Arc<NodeState>>,
+    Query(q): Query<WsFilterQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_node_ws(socket, st, q))
+}
+
+async fn handle_node_ws(mut socket: WebSocket, st: Arc<NodeState>, q: WsFilterQuery) {
+    let mut rx = st.event_tx.subscribe();
+    loop {
+        match rx.recv().await {
+            Ok(evt) => {
+                if let Some(ref aid) = q.agent_id {
+                    let repo_id = q
+                        .repo_id
+                        .clone()
+                        .or_else(|| st.resolve_repo_for_agent(aid))
+                        .unwrap_or_default();
+                    if !evt.matches_agent(aid, &repo_id) {
+                        continue;
+                    }
+                } else if let Some(ref rid) = q.repo_id
+                    && &evt.repo_id != rid
+                {
+                    continue;
+                }
+                if let Ok(txt) = serde_json::to_string(&evt)
+                    && socket.send(WsMessage::Text(txt.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+fn err_resp(err: anyhow::Error) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct NodeCheckinBody {
+    agent_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    cwd: String,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    claimed_paths: Option<Vec<String>>,
+    #[serde(default)]
+    wake: Option<WakeTarget>,
+}
+
+async fn node_checkin(
+    State(st): State<Arc<NodeState>>,
+    Json(req): Json<NodeCheckinBody>,
+) -> Response {
+    match st
+        .checkin(
+            req.agent_id,
+            req.name,
+            req.role,
+            req.cwd,
+            req.summary,
+            req.claimed_paths,
+            req.wake,
+        )
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_drain_alerts(
+    State(st): State<Arc<NodeState>>,
+    Path(agent_id): Path<String>,
+) -> impl IntoResponse {
+    let alerts = st.wake.drain_alerts(&agent_id);
+    Json(serde_json::json!({ "alerts": alerts }))
+}
+
+#[derive(Deserialize)]
+struct AgentsQuery {
+    repo_id: Option<String>,
+    active_only: Option<bool>,
+}
+
+async fn node_list_agents(
+    State(st): State<Arc<NodeState>>,
+    Query(q): Query<AgentsQuery>,
+) -> Response {
+    match st
+        .list_agents(q.repo_id.as_deref(), q.active_only.unwrap_or(true))
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_send_message(
+    State(st): State<Arc<NodeState>>,
+    Json(req): Json<SendMessageRequest>,
+) -> Response {
+    match st.send_message(req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_list_messages(
+    State(st): State<Arc<NodeState>>,
+    Json(q): Json<ListMessagesQuery>,
+) -> Response {
+    match st.list_messages(&q).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_create_task(
+    State(st): State<Arc<NodeState>>,
+    Json(req): Json<CreateTaskRequest>,
+) -> Response {
+    match st.create_task(req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_update_task(
+    State(st): State<Arc<NodeState>>,
+    Path(task_id): Path<String>,
+    Json(req): Json<UpdateTaskRequest>,
+) -> Response {
+    match st.update_task(&task_id, req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_list_tasks(
+    State(st): State<Arc<NodeState>>,
+    Json(q): Json<ListTasksQuery>,
+) -> Response {
+    match st.list_tasks(&q).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_set_context(
+    State(st): State<Arc<NodeState>>,
+    Json(req): Json<SetContextRequest>,
+) -> Response {
+    match st.set_context(req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct CtxGetQuery {
+    repo_id: String,
+    key: String,
+}
+
+async fn node_get_context(
+    State(st): State<Arc<NodeState>>,
+    Query(q): Query<CtxGetQuery>,
+) -> Response {
+    match st.get_context(&q.repo_id, &q.key).await {
+        Ok(Some(res)) => Json(res).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "context key not found" })),
+        )
+            .into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct CtxListQuery {
+    repo_id: String,
+}
+
+async fn node_list_context(
+    State(st): State<Arc<NodeState>>,
+    Query(q): Query<CtxListQuery>,
+) -> Response {
+    match st.list_context(&q.repo_id).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct JobsQuery {
+    agent_id: Option<String>,
+    running_only: Option<bool>,
+}
+
+async fn node_list_jobs(
+    State(st): State<Arc<NodeState>>,
+    Query(q): Query<JobsQuery>,
+) -> Json<Vec<JobSnapshot>> {
+    Json(
+        st.runner
+            .list_jobs(q.agent_id.as_deref(), q.running_only.unwrap_or(false)),
+    )
+}
+
+async fn node_get_job(State(st): State<Arc<NodeState>>, Path(job_id): Path<String>) -> Response {
+    match st.runner.get_job(&job_id, 32_768) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_kill_job(State(st): State<Arc<NodeState>>, Path(job_id): Path<String>) -> Response {
+    match st.runner.kill_job(&job_id) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_set_wake(
+    State(st): State<Arc<NodeState>>,
+    Path(agent_id): Path<String>,
+    Json(target): Json<WakeTarget>,
+) -> impl IntoResponse {
+    st.wake.set_target(&agent_id, target);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn node_clear_wake(
+    State(st): State<Arc<NodeState>>,
+    Path(agent_id): Path<String>,
+) -> impl IntoResponse {
+    st.wake.set_target(&agent_id, WakeTarget::None);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+// --- Remote Hub HTTP Helpers ---
+
+async fn remote_post<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
+    http: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    path: &str,
+    body: &Req,
+) -> Result<Res> {
+    let url = format!("{}{}", base_url.trim_end_matches('/'), path);
+    let mut builder = http.post(&url).json(body);
+    if let Some(tok) = token {
+        builder = builder.bearer_auth(tok);
+    }
+    let resp = builder
+        .send()
+        .await
+        .with_context(|| format!("POST {} failed", url))?;
+    parse_response(resp).await
+}
+
+async fn remote_get_url<Res: serde::de::DeserializeOwned>(
+    http: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+) -> Result<Res> {
+    let mut builder = http.get(url);
+    if let Some(tok) = token {
+        builder = builder.bearer_auth(tok);
+    }
+    let resp = builder
+        .send()
+        .await
+        .with_context(|| format!("GET {} failed", url))?;
+    parse_response(resp).await
+}
+
+async fn parse_response<Res: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<Res> {
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        bail!("hub returned {}: {}", status, text);
+    }
+    serde_json::from_str(&text).with_context(|| format!("invalid JSON from hub: {}", text))
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}

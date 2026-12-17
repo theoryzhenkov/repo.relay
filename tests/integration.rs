@@ -1,0 +1,418 @@
+use relay::hub::{HubCore, build_hub_router};
+use relay::model::{MessageKind, MessagePriority, WakeTarget};
+use relay::node::{HubBackend, NodeState, build_node_router};
+use relay::store::Store;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+async fn spawn_router(router: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    format!("http://{}", addr)
+}
+
+async fn mcp_init(http: &reqwest::Client, base_url: &str) -> String {
+    let resp = http
+        .post(format!("{}/mcp", base_url))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "test-client", "version": "0.1.0" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+
+    resp.headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn mcp_call(
+    http: &reqwest::Client,
+    base_url: &str,
+    session_id: &str,
+    tool: &str,
+    args: Value,
+) -> Value {
+    let resp = http
+        .post(format!("{}/mcp", base_url))
+        .header("mcp-session-id", session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": args
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+    let body: Value = resp.json().await.unwrap();
+    let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(!is_err, "MCP tool '{}' failed: {}", tool, text);
+    serde_json::from_str(text).expect("tool text must be JSON")
+}
+
+#[tokio::test]
+async fn workspace_busy_warning_and_alert_piggybacking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let node_url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    // Agent A checks in
+    let sid_a = mcp_init(&http, &node_url).await;
+    let res_a = mcp_call(
+        &http,
+        &node_url,
+        &sid_a,
+        "checkin",
+        json!({
+            "agent_id": "worker-a",
+            "name": "worker-a",
+            "role": "worker",
+            "cwd": cwd,
+            "summary": "Editing DNS config",
+            "claimed_paths": ["terraform/dns/**"]
+        }),
+    )
+    .await;
+    assert_eq!(res_a["awareness"]["workspace_busy"], json!(false));
+
+    // Agent B checks into the exact same workspace
+    let sid_b = mcp_init(&http, &node_url).await;
+    let res_b = mcp_call(
+        &http,
+        &node_url,
+        &sid_b,
+        "checkin",
+        json!({
+            "agent_id": "worker-b",
+            "name": "worker-b",
+            "role": "worker",
+            "cwd": cwd,
+            "summary": "Touching nix modules"
+        }),
+    )
+    .await;
+    assert_eq!(res_b["awareness"]["workspace_busy"], json!(true));
+    assert!(
+        res_b["awareness"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("WORKSPACE_BUSY")
+    );
+    assert_eq!(
+        res_b["awareness"]["peers_in_repo"][0]["name"],
+        json!("worker-a")
+    );
+
+    // Give wake dispatcher a moment to enqueue the workspace.busy alert for Agent A
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Agent A's very next tool call gets `_alerts` piggybacked automatically!
+    let next_a = mcp_call(&http, &node_url, &sid_a, "ctx_list", json!({})).await;
+    let alerts = next_a["_alerts"]
+        .as_array()
+        .expect("expected piggybacked _alerts");
+    assert!(
+        alerts.iter().any(|a| a["kind"] == "workspace.busy"
+            && a["summary"].as_str().unwrap().contains("worker-b"))
+    );
+}
+
+#[tokio::test]
+async fn multihost_hub_and_two_nodes_live_messaging_tasks_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    // Central Hub with bearer auth
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, Some("secret-tok".to_string())));
+    let hub_url = spawn_router(build_hub_router(hub)).await;
+
+    // Two remote nodes on different "hosts"
+    let node_astra = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Remote {
+            base_url: hub_url.clone(),
+            token: Some("secret-tok".to_string()),
+            http: reqwest::Client::new(),
+        },
+        WakeTarget::None,
+    ));
+    let node_cortana = Arc::new(NodeState::new(
+        "cortana".to_string(),
+        HubBackend::Remote {
+            base_url: hub_url.clone(),
+            token: Some("secret-tok".to_string()),
+            http: reqwest::Client::new(),
+        },
+        WakeTarget::None,
+    ));
+
+    let url_astra = spawn_router(build_node_router(node_astra)).await;
+    let url_cortana = spawn_router(build_node_router(node_cortana)).await;
+    let http = reqwest::Client::new();
+
+    // Give remote WS bridges time to connect
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let sid_a = mcp_init(&http, &url_astra).await;
+    let sid_b = mcp_init(&http, &url_cortana).await;
+
+    // Check in on both hosts
+    mcp_call(
+        &http,
+        &url_astra,
+        &sid_a,
+        "checkin",
+        json!({ "agent_id": "planner", "name": "planner", "role": "planner", "cwd": cwd }),
+    )
+    .await;
+    let b_in = mcp_call(
+        &http,
+        &url_cortana,
+        &sid_b,
+        "checkin",
+        json!({ "agent_id": "worker-1", "name": "worker-1", "role": "worker", "cwd": cwd }),
+    )
+    .await;
+    // Different hosts -> same repo peer visible, NOT workspace_busy!
+    assert_eq!(b_in["awareness"]["workspace_busy"], json!(false));
+    assert_eq!(
+        b_in["awareness"]["peers_in_repo"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        b_in["awareness"]["peers_in_repo"][0]["host"],
+        json!("astra")
+    );
+
+    // Start worker-1 waiting for events on cortana
+    let http_wait = http.clone();
+    let url_cortana_w = url_cortana.clone();
+    let sid_b_w = sid_b.clone();
+    let waiter = tokio::spawn(async move {
+        mcp_call(
+            &http_wait,
+            &url_cortana_w,
+            &sid_b_w,
+            "wait_events",
+            json!({ "timeout_ms": 5000, "kinds": ["msg."] }),
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Planner on astra asks worker-1 a question
+    let ask_res = mcp_call(
+        &http,
+        &url_astra,
+        &sid_a,
+        "msg_ask",
+        json!({ "to": "worker-1", "question": "Is the build green on cortana?" }),
+    )
+    .await;
+    let thread_id = ask_res["thread_id"].as_str().unwrap().to_string();
+
+    // worker-1 receives the ask live over the Tailnet hub WS bridge!
+    let wait_res = waiter.await.unwrap();
+    let evts = wait_res["events"].as_array().unwrap();
+    assert_eq!(evts.len(), 1);
+    assert_eq!(evts[0]["kind"], json!("msg.ask"));
+    assert_eq!(evts[0]["payload"]["thread_id"], json!(thread_id));
+
+    // worker-1 replies on the thread
+    let reply_res = mcp_call(
+        &http,
+        &url_cortana,
+        &sid_b,
+        "msg_reply",
+        json!({ "thread_id": thread_id, "body": "Yes, all checks pass." }),
+    )
+    .await;
+    assert_eq!(reply_res["kind"], json!("reply"));
+
+    // Shared context + optimistic version check
+    let ctx1 = mcp_call(
+        &http,
+        &url_astra,
+        &sid_a,
+        "ctx_set",
+        json!({ "key": "decisions/db", "summary": "SQLite WAL", "value": "Use bundled rusqlite." }),
+    )
+    .await;
+    assert_eq!(ctx1["version"], json!(1));
+
+    let ctx_get = mcp_call(
+        &http,
+        &url_cortana,
+        &sid_b,
+        "ctx_get",
+        json!({ "key": "decisions/db" }),
+    )
+    .await;
+    assert_eq!(ctx_get["entry"]["value"], json!("Use bundled rusqlite."));
+
+    // Durable task created on astra, updated on cortana
+    let t = mcp_call(
+        &http,
+        &url_astra,
+        &sid_a,
+        "task_create",
+        json!({ "title": "Deploy hub to cortana", "role": "worker" }),
+    )
+    .await;
+    let tid = t["id"].as_str().unwrap();
+    let t_done = mcp_call(
+        &http,
+        &url_cortana,
+        &sid_b,
+        "task_update",
+        json!({ "task_id": tid, "status": "done", "assignee": "worker-1", "note": "Shipped" }),
+    )
+    .await;
+    assert_eq!(t_done["status"], json!("done"));
+}
+
+#[tokio::test]
+async fn nonblocking_exec_fast_slow_and_urgent_interrupt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Embedded(hub.clone()),
+        WakeTarget::None,
+    ));
+    let node_url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let sid = mcp_init(&http, &node_url).await;
+    let ci = mcp_call(
+        &http,
+        &node_url,
+        &sid,
+        "checkin",
+        json!({ "agent_id": "runner-agent", "cwd": cwd }),
+    )
+    .await;
+    let repo_id = ci["agent"]["repo_id"].as_str().unwrap().to_string();
+
+    // 1. Fast command completes inline within grace window
+    let fast = mcp_call(
+        &http,
+        &node_url,
+        &sid,
+        "exec",
+        json!({ "cmd": "echo hello-relay", "wait_ms": 2000 }),
+    )
+    .await;
+    assert_eq!(fast["job"]["status"], json!("exited"));
+    assert_eq!(fast["job"]["exit_code"], json!(0));
+    assert!(
+        fast["job"]["tail"]
+            .as_str()
+            .unwrap()
+            .contains("hello-relay")
+    );
+
+    // 2. wait_ms=0 returns immediately as running, and job_kill cleans it up
+    let bg = mcp_call(
+        &http,
+        &node_url,
+        &sid,
+        "exec",
+        json!({ "cmd": "sleep 10", "wait_ms": 0 }),
+    )
+    .await;
+    assert_eq!(bg["job"]["status"], json!("running"));
+    let bg_id = bg["job"]["job_id"].as_str().unwrap().to_string();
+    let _ = mcp_call(
+        &http,
+        &node_url,
+        &sid,
+        "job_kill",
+        json!({ "job_id": bg_id }),
+    )
+    .await;
+
+    // 3. Urgent message interrupts a 4s exec grace window immediately!
+    let hub_clone = hub.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        hub_clone
+            .send_message(relay::model::SendMessageRequest {
+                repo_id,
+                from_agent: "planner".to_string(),
+                to_target: "runner-agent".to_string(),
+                kind: MessageKind::Direct,
+                priority: MessagePriority::Urgent,
+                thread_id: None,
+                body: "Stop and check auth.rs!".to_string(),
+            })
+            .unwrap();
+    });
+
+    let started = Instant::now();
+    let interrupted = mcp_call(
+        &http,
+        &node_url,
+        &sid,
+        "exec",
+        json!({ "cmd": "sleep 5", "wait_ms": 4000 }),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "exec should have been interrupted early, took {:?}",
+        elapsed
+    );
+    assert_eq!(interrupted["job"]["status"], json!("running"));
+    assert_eq!(
+        interrupted["interrupted_by_event"]["kind"],
+        json!("msg.received")
+    );
+
+    let job_id = interrupted["job"]["job_id"].as_str().unwrap();
+    let _ = mcp_call(
+        &http,
+        &node_url,
+        &sid,
+        "job_kill",
+        json!({ "job_id": job_id }),
+    )
+    .await;
+}

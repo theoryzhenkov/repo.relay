@@ -1,0 +1,592 @@
+use crate::model::{
+    AgentRecord, CheckinRequest, CheckinResponse, ContextEntry, ContextSummary, CreateTaskRequest,
+    ListMessagesQuery, ListTasksQuery, MessageKind, MessagePriority, MessageRecord, RelayEvent,
+    SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord,
+    UpdateTaskRequest,
+};
+use crate::store::Store;
+use anyhow::Result;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use serde::Deserialize;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use tower_http::cors::CorsLayer;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct HubCore {
+    pub store: Store,
+    pub event_tx: broadcast::Sender<RelayEvent>,
+    pub token: Option<String>,
+}
+
+impl HubCore {
+    pub fn new(store: Store, token: Option<String>) -> Self {
+        let (event_tx, _) = broadcast::channel(1024);
+        Self {
+            store,
+            event_tx,
+            token,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<RelayEvent> {
+        self.event_tx.subscribe()
+    }
+
+    fn emit(&self, event: RelayEvent) {
+        let _ = self.event_tx.send(event);
+    }
+
+    pub fn checkin(&self, req: CheckinRequest) -> Result<CheckinResponse> {
+        let agent = self.store.upsert_agent(req)?;
+        let awareness = self.store.situational_awareness(&agent)?;
+
+        let same_ws_peers: Vec<String> = awareness
+            .peers_in_repo
+            .iter()
+            .filter(|p| p.same_workspace)
+            .map(|p| p.id.clone())
+            .collect();
+
+        if !same_ws_peers.is_empty() {
+            // Immediately alert existing agents in the same workspace that a peer arrived.
+            self.emit(RelayEvent {
+                id: new_evt_id(),
+                kind: "workspace.busy".to_string(),
+                repo_id: agent.repo_id.clone(),
+                source_agent: Some(agent.id.clone()),
+                target_agents: same_ws_peers,
+                urgent: true,
+                summary: format!(
+                    "WORKSPACE_BUSY: '{}' checked into your workspace ({}) — {}",
+                    agent.name,
+                    agent
+                        .workspace_name
+                        .as_deref()
+                        .unwrap_or(&agent.workspace_root),
+                    agent.summary.as_deref().unwrap_or("no summary yet")
+                ),
+                payload: serde_json::json!({
+                    "peer": &agent,
+                }),
+                timestamp: Utc::now(),
+            });
+        } else {
+            self.emit(RelayEvent {
+                id: new_evt_id(),
+                kind: "peer.checkin".to_string(),
+                repo_id: agent.repo_id.clone(),
+                source_agent: Some(agent.id.clone()),
+                target_agents: vec![],
+                urgent: false,
+                summary: format!(
+                    "Peer '{}' checked in on {} ({})",
+                    agent.name,
+                    agent.host,
+                    agent
+                        .workspace_name
+                        .as_deref()
+                        .unwrap_or(&agent.workspace_root)
+                ),
+                payload: serde_json::json!({ "peer": &agent }),
+                timestamp: Utc::now(),
+            });
+        }
+
+        Ok(CheckinResponse { agent, awareness })
+    }
+
+    pub fn update_status(&self, req: StatusUpdateRequest) -> Result<AgentRecord> {
+        let agent = self.store.update_agent_status(req)?;
+        self.emit(RelayEvent {
+            id: new_evt_id(),
+            kind: "peer.status".to_string(),
+            repo_id: agent.repo_id.clone(),
+            source_agent: Some(agent.id.clone()),
+            target_agents: vec![],
+            urgent: false,
+            summary: format!(
+                "Peer '{}' status {:?}: {}",
+                agent.name,
+                agent.status,
+                agent.summary.as_deref().unwrap_or("")
+            ),
+            payload: serde_json::json!({ "peer": &agent }),
+            timestamp: Utc::now(),
+        });
+        Ok(agent)
+    }
+
+    pub fn list_agents(
+        &self,
+        repo_id: Option<&str>,
+        active_only: bool,
+    ) -> Result<Vec<AgentRecord>> {
+        self.store.list_agents(repo_id, active_only)
+    }
+
+    pub fn get_awareness(&self, agent_id: &str) -> Result<SituationalAwareness> {
+        let agent = self
+            .store
+            .get_agent(agent_id)?
+            .ok_or_else(|| anyhow::anyhow!("agent '{}' not registered", agent_id))?;
+        self.store.situational_awareness(&agent)
+    }
+
+    pub fn send_message(&self, req: SendMessageRequest) -> Result<MessageRecord> {
+        let (msg, targets) = self.store.create_message(req)?;
+        let urgent = matches!(msg.priority, MessagePriority::Urgent)
+            || matches!(msg.kind, MessageKind::Ask | MessageKind::Reply);
+        let preview: String = msg.body.chars().take(120).collect();
+        self.emit(RelayEvent {
+            id: new_evt_id(),
+            kind: match msg.kind {
+                MessageKind::Ask => "msg.ask".to_string(),
+                MessageKind::Reply => "msg.reply".to_string(),
+                _ => "msg.received".to_string(),
+            },
+            repo_id: msg.repo_id.clone(),
+            source_agent: Some(msg.from_agent.clone()),
+            target_agents: targets,
+            urgent,
+            summary: format!(
+                "Message from {} to {}: {}",
+                msg.from_agent, msg.to_target, preview
+            ),
+            payload: serde_json::to_value(&msg)?,
+            timestamp: Utc::now(),
+        });
+        Ok(msg)
+    }
+
+    pub fn reply_thread(
+        &self,
+        thread_id: &str,
+        from_agent: &str,
+        body: &str,
+        priority: MessagePriority,
+    ) -> Result<MessageRecord> {
+        let (repo_id, origin_agent) = self
+            .store
+            .resolve_thread_origin(thread_id)?
+            .ok_or_else(|| anyhow::anyhow!("thread '{}' not found", thread_id))?;
+        let to_target = if origin_agent == from_agent {
+            "repo".to_string()
+        } else {
+            origin_agent
+        };
+        self.send_message(SendMessageRequest {
+            repo_id,
+            from_agent: from_agent.to_string(),
+            to_target,
+            kind: MessageKind::Reply,
+            priority,
+            thread_id: Some(thread_id.to_string()),
+            body: body.to_string(),
+        })
+    }
+
+    pub fn list_messages(&self, q: &ListMessagesQuery) -> Result<Vec<MessageRecord>> {
+        self.store.list_messages(q)
+    }
+
+    pub fn create_task(&self, req: CreateTaskRequest) -> Result<TaskRecord> {
+        let task = self.store.create_task(req)?;
+        let targets = match &task.assignee {
+            Some(a) => vec![a.clone()],
+            None => vec![],
+        };
+        self.emit(RelayEvent {
+            id: new_evt_id(),
+            kind: "task.created".to_string(),
+            repo_id: task.repo_id.clone(),
+            source_agent: Some(task.created_by.clone()),
+            target_agents: targets,
+            urgent: task.assignee.is_some(),
+            summary: format!("Task {} created: {}", task.id, task.title),
+            payload: serde_json::to_value(&task)?,
+            timestamp: Utc::now(),
+        });
+        Ok(task)
+    }
+
+    pub fn update_task(&self, task_id: &str, req: UpdateTaskRequest) -> Result<TaskRecord> {
+        let actor = req.agent_id.clone();
+        let task = self.store.update_task(task_id, req)?;
+        self.emit(RelayEvent {
+            id: new_evt_id(),
+            kind: "task.updated".to_string(),
+            repo_id: task.repo_id.clone(),
+            source_agent: Some(actor),
+            target_agents: vec![],
+            urgent: false,
+            summary: format!("Task {} -> {:?}: {}", task.id, task.status, task.title),
+            payload: serde_json::to_value(&task)?,
+            timestamp: Utc::now(),
+        });
+        Ok(task)
+    }
+
+    pub fn list_tasks(&self, q: &ListTasksQuery) -> Result<Vec<TaskRecord>> {
+        self.store.list_tasks(q)
+    }
+
+    pub fn set_context(&self, req: SetContextRequest) -> Result<ContextEntry> {
+        let entry = self.store.set_context(req)?;
+        self.emit(RelayEvent {
+            id: new_evt_id(),
+            kind: "ctx.updated".to_string(),
+            repo_id: entry.repo_id.clone(),
+            source_agent: Some(entry.updated_by.clone()),
+            target_agents: vec![],
+            urgent: false,
+            summary: format!(
+                "Context '{}' v{} updated by {}: {}",
+                entry.key, entry.version, entry.updated_by, entry.summary
+            ),
+            payload: serde_json::json!({
+                "key": &entry.key,
+                "version": entry.version,
+                "summary": &entry.summary,
+                "updated_by": &entry.updated_by,
+            }),
+            timestamp: Utc::now(),
+        });
+        Ok(entry)
+    }
+
+    pub fn get_context(&self, repo_id: &str, key: &str) -> Result<Option<ContextEntry>> {
+        self.store.get_context(repo_id, key)
+    }
+
+    pub fn list_context(&self, repo_id: &str) -> Result<Vec<ContextSummary>> {
+        self.store.list_context(repo_id)
+    }
+}
+
+pub fn build_hub_router(core: Arc<HubCore>) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/api/checkin", post(api_checkin))
+        .route("/api/status", post(api_status))
+        .route("/api/agents", get(api_list_agents))
+        .route("/api/awareness/{agent_id}", get(api_awareness))
+        .route("/api/messages", post(api_send_message))
+        .route("/api/messages/query", post(api_list_messages))
+        .route("/api/threads/{thread_id}/reply", post(api_reply_thread))
+        .route("/api/tasks", post(api_create_task))
+        .route("/api/tasks/{task_id}", patch(api_update_task))
+        .route("/api/tasks/query", post(api_list_tasks))
+        .route("/api/context", post(api_set_context).get(api_get_context))
+        .route("/api/context/list", get(api_list_context))
+        .route("/ws/events", get(ws_events))
+        .layer(CorsLayer::permissive())
+        .with_state(core)
+}
+
+pub async fn serve_hub(core: Arc<HubCore>, bind: SocketAddr) -> Result<()> {
+    let app = build_hub_router(core);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    info!("relay hub listening on http://{}", listener.local_addr()?);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn check_auth(
+    core: &HubCore,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), Response> {
+    let Some(ref expected) = core.token else {
+        return Ok(());
+    };
+    if let Some(val) = headers.get("authorization").and_then(|v| v.to_str().ok())
+        && let Some(bearer) = val.strip_prefix("Bearer ")
+        && bearer == expected
+    {
+        return Ok(());
+    }
+    if query_token == Some(expected.as_str()) {
+        return Ok(());
+    }
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({ "error": "unauthorized" })),
+    )
+        .into_response())
+}
+
+fn err_resp(err: anyhow::Error) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
+}
+
+async fn health() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok", "role": "hub" }))
+}
+
+async fn api_checkin(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(req): Json<CheckinRequest>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.checkin(req) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_status(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(req): Json<StatusUpdateRequest>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.update_status(req) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct AgentsQuery {
+    repo_id: Option<String>,
+    active_only: Option<bool>,
+}
+
+async fn api_list_agents(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Query(q): Query<AgentsQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.list_agents(q.repo_id.as_deref(), q.active_only.unwrap_or(true)) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_awareness(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(agent_id): Path<String>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.get_awareness(&agent_id) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_send_message(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(req): Json<SendMessageRequest>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.send_message(req) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ReplyBody {
+    from_agent: String,
+    body: String,
+    #[serde(default)]
+    priority: MessagePriority,
+}
+
+async fn api_reply_thread(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(thread_id): Path<String>,
+    Json(req): Json<ReplyBody>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.reply_thread(&thread_id, &req.from_agent, &req.body, req.priority) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_list_messages(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(q): Json<ListMessagesQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.list_messages(&q) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_create_task(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateTaskRequest>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.create_task(req) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_update_task(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(req): Json<UpdateTaskRequest>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.update_task(&task_id, req) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_list_tasks(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(q): Json<ListTasksQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.list_tasks(&q) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_set_context(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(req): Json<SetContextRequest>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.set_context(req) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ContextGetQuery {
+    repo_id: String,
+    key: String,
+}
+
+async fn api_get_context(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Query(q): Query<ContextGetQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.get_context(&q.repo_id, &q.key) {
+        Ok(Some(res)) => Json(res).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "context key not found" })),
+        )
+            .into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ContextListQuery {
+    repo_id: String,
+}
+
+async fn api_list_context(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Query(q): Query<ContextListQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.list_context(&q.repo_id) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct WsQuery {
+    token: Option<String>,
+}
+
+async fn ws_events(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Query(q): Query<WsQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, q.token.as_deref()) {
+        return r;
+    }
+    ws.on_upgrade(move |socket| handle_ws_client(socket, core))
+}
+
+async fn handle_ws_client(mut socket: WebSocket, core: Arc<HubCore>) {
+    let mut rx = core.subscribe();
+    loop {
+        match rx.recv().await {
+            Ok(evt) => {
+                if let Ok(text) = serde_json::to_string(&evt)
+                    && socket.send(WsMessage::Text(text.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                warn!("hub ws client lagged {} events", n);
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+fn new_evt_id() -> String {
+    format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10])
+}

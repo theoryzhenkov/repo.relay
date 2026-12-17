@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "relay": {
+      "url": "http://127.0.0.1:7421/mcp"
+    }
+  }
+}

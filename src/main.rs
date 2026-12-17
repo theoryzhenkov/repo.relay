@@ -1,0 +1,239 @@
+use anyhow::{Result, bail};
+use clap::{Parser, Subcommand};
+use relay::cli::CliClient;
+use relay::config::{DEFAULT_HUB_PORT, DEFAULT_NODE_PORT, default_db_path, default_host_name};
+use relay::hub::{HubCore, serve_hub};
+use relay::model::WakeTarget;
+use relay::node::{HubBackend, NodeState, serve_node};
+use relay::store::Store;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(
+    name = "relay",
+    version,
+    about = "Harness-agnostic multi-agent coordination daemon"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run the central coordination Hub (SQLite + Tailnet HTTP/WS event router).
+    Hub {
+        #[arg(long, env = "RELAY_HUB_BIND", default_value_t = format!("0.0.0.0:{}", DEFAULT_HUB_PORT))]
+        bind: String,
+        #[arg(long, env = "RELAY_DB_PATH")]
+        db: Option<PathBuf>,
+        #[arg(long, env = "RELAY_TOKEN")]
+        token: Option<String>,
+    },
+    /// Run a local Node daemon (Streamable HTTP MCP + local job runner + wakeup adapters).
+    Node {
+        #[arg(long, env = "RELAY_NODE_BIND", default_value_t = format!("127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        bind: String,
+        /// Remote Hub URL over Tailnet, e.g. http://cortana:7420
+        #[arg(long, env = "RELAY_HUB_URL")]
+        hub: Option<String>,
+        /// Run with an embedded local Hub (SQLite) instead of connecting to a remote Hub.
+        #[arg(long)]
+        standalone: bool,
+        /// SQLite DB path when running in --standalone mode.
+        #[arg(long, env = "RELAY_DB_PATH")]
+        db: Option<PathBuf>,
+        /// Bearer token for authenticating with the remote Hub.
+        #[arg(long, env = "RELAY_TOKEN")]
+        token: Option<String>,
+        /// Override advertised host name (defaults to system hostname).
+        #[arg(long, env = "RELAY_HOST")]
+        host: Option<String>,
+        /// Default wakeup webhook URL for agents without a custom wake target.
+        #[arg(long, env = "RELAY_WAKE_WEBHOOK")]
+        wake_webhook: Option<String>,
+        /// Default wakeup command (e.g. a bridge script calling Paseo or Pi).
+        #[arg(long, env = "RELAY_WAKE_CMD")]
+        wake_cmd: Option<String>,
+        /// Arguments passed to --wake-cmd (supports {agent_id}, {event_kind}, {summary}).
+        #[arg(long)]
+        wake_arg: Vec<String>,
+    },
+    /// List agents registered in the hub.
+    Peers {
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Send a message from the CLI (as human or an agent).
+    Send {
+        to: String,
+        body: String,
+        #[arg(long, default_value = "human")]
+        from: String,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        urgent: bool,
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+    },
+    /// Inspect an agent's inbox.
+    Inbox {
+        agent_id: String,
+        #[arg(long)]
+        unread: bool,
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+    },
+    /// List jobs on the local node.
+    Jobs {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        running: bool,
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+    },
+    /// List tasks for the current (or specified) repo.
+    Tasks {
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+    },
+    /// List or read shared context entries.
+    Ctx {
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+    },
+    /// Stream live events from the local node WebSocket.
+    Tail {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("relay=info")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Hub { bind, db, token } => {
+            let db_path = db.unwrap_or_else(default_db_path);
+            let store = Store::open(&db_path)?;
+            let core = Arc::new(HubCore::new(store, token));
+            let addr: SocketAddr = bind.parse()?;
+            serve_hub(core, addr).await?;
+        }
+        Commands::Node {
+            bind,
+            hub,
+            standalone,
+            db,
+            token,
+            host,
+            wake_webhook,
+            wake_cmd,
+            wake_arg,
+        } => {
+            let host = host.unwrap_or_else(default_host_name);
+            let default_wake = if let Some(url) = wake_webhook {
+                WakeTarget::Webhook {
+                    url,
+                    bearer_token: None,
+                }
+            } else if let Some(program) = wake_cmd {
+                WakeTarget::Command {
+                    program,
+                    args: wake_arg,
+                }
+            } else {
+                WakeTarget::None
+            };
+
+            let backend = match (standalone, hub) {
+                (true, _) | (false, None) => {
+                    let db_path = db.unwrap_or_else(default_db_path);
+                    let store = Store::open(&db_path)?;
+                    HubBackend::Embedded(Arc::new(HubCore::new(store, None)))
+                }
+                (false, Some(base_url)) => {
+                    if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
+                        bail!("--hub must start with http:// or https://");
+                    }
+                    HubBackend::Remote {
+                        base_url,
+                        token,
+                        http: reqwest::Client::new(),
+                    }
+                }
+            };
+
+            let state = Arc::new(NodeState::new(host, backend, default_wake));
+            let addr: SocketAddr = bind.parse()?;
+            serve_node(state, addr).await?;
+        }
+        Commands::Peers { node, repo, all } => {
+            CliClient::new(node).peers(repo.as_deref(), all).await?;
+        }
+        Commands::Send {
+            to,
+            body,
+            from,
+            repo,
+            urgent,
+            node,
+        } => {
+            CliClient::new(node)
+                .send(&from, &to, &body, repo, urgent)
+                .await?;
+        }
+        Commands::Inbox {
+            agent_id,
+            unread,
+            node,
+        } => {
+            CliClient::new(node).inbox(&agent_id, unread).await?;
+        }
+        Commands::Jobs {
+            agent,
+            running,
+            node,
+        } => {
+            CliClient::new(node).jobs(agent.as_deref(), running).await?;
+        }
+        Commands::Tasks { repo, node } => {
+            CliClient::new(node).tasks(repo).await?;
+        }
+        Commands::Ctx { repo, key, node } => {
+            CliClient::new(node).ctx(repo, key).await?;
+        }
+        Commands::Tail { agent, repo, node } => {
+            CliClient::new(node)
+                .tail(agent.as_deref(), repo.as_deref())
+                .await?;
+        }
+    }
+
+    Ok(())
+}
