@@ -36,7 +36,7 @@
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.sqlite ];
             # Integration tests bind localhost sockets and spawn /bin/sh; keep Nix sandbox check clean.
-            checkFlags = [ "--lib" ];
+            cargoTestFlags = [ "--lib" ];
             meta = with pkgs.lib; {
               description = "Harness- and orchestrator-agnostic agent coordination daemon";
               license = licenses.mit;
