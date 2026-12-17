@@ -1,6 +1,7 @@
 schema = 1
 id = "relay"
 description = "Relay multi-agent coordination daemon: hub/node architecture, CLI inspection, MCP coordination contract, and coordination skill"
+prompt_rule = "When Relay MCP tools are available, stay checked in on your workspace, respect `WORKSPACE_BUSY` warnings, and run commands via Relay `exec` so peers stay reachable (`{{AGENT_HOME}}/docs/relay/L1-relay-coordination.md`)."
 
 [[triggers]]
 doc = "L0-relay"
