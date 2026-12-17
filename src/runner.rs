@@ -234,10 +234,22 @@ impl JobRunner {
                 _ = &mut kill_rx => {
                     killed = true;
                     if let Some(p) = pid {
-                        kill_process_group(p).await;
+                        unsafe {
+                            libc::kill(-(p as libc::pid_t), libc::SIGTERM);
+                        }
                     }
-                    let _ = child.kill().await;
-                    child.wait().await.ok()
+                    match tokio::time::timeout(Duration::from_millis(800), child.wait()).await {
+                        Ok(res) => res.ok(),
+                        Err(_) => {
+                            if let Some(p) = pid {
+                                unsafe {
+                                    libc::kill(-(p as libc::pid_t), libc::SIGKILL);
+                                }
+                            }
+                            let _ = child.kill().await;
+                            child.wait().await.ok()
+                        }
+                    }
                 }
             };
 
@@ -324,13 +336,33 @@ impl JobRunner {
 
         // Atomically transition to backgrounded if still running; if it already exited within
         // the grace window, return it inline and suppress any duplicate job.exited event.
-        let snap = {
+        let (snap, just_backgrounded) = {
             let mut g = state.lock().expect("job state lock");
-            if g.status == JobStatus::Running {
+            let bg = if g.status == JobStatus::Running {
                 g.backgrounded = true;
-            }
-            g.snapshot(16_384)
+                true
+            } else {
+                false
+            };
+            (g.snapshot(16_384), bg)
         };
+        if just_backgrounded {
+            let _ = self.event_tx.send(RelayEvent {
+                id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]),
+                kind: "job.started".to_string(),
+                repo_id,
+                source_agent: Some(req.agent_id.clone()),
+                target_agents: vec![req.agent_id],
+                urgent: false,
+                summary: format!("Job {} backgrounded: {}", snap.job_id, snap.cmd),
+                payload: serde_json::json!({
+                    "job_id": snap.job_id,
+                    "cmd": snap.cmd,
+                    "started_at_ms": snap.started_at.timestamp_millis(),
+                }),
+                timestamp: Utc::now(),
+            });
+        }
         Ok(ExecResult {
             job: snap,
             interrupted_by_event,
@@ -467,15 +499,4 @@ fn spawn_reader<R>(
             }
         }
     });
-}
-
-async fn kill_process_group(pid: u32) {
-    let pgid = -(pid as libc::pid_t);
-    unsafe {
-        libc::kill(pgid, libc::SIGTERM);
-    }
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    unsafe {
-        libc::kill(pgid, libc::SIGKILL);
-    }
 }

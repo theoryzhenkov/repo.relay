@@ -7,8 +7,10 @@
       "ES2023"
     ],
     "types": [
+      "react",
       "node"
     ],
+    "jsx": "react-jsx",
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
@@ -16,6 +18,7 @@
     "allowSyntheticDefaultImports": true
   },
   "include": [
-    "**/*.ts"
+    "**/*.ts",
+    "**/*.tsx"
   ]
 }

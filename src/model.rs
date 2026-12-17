@@ -391,3 +391,32 @@ pub struct AlertItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaitingJob {
+    pub job_id: String,
+    pub cmd: String,
+    pub started_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingAsk {
+    pub thread_id: String,
+    pub to_target: String,
+    pub preview: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentWaitState {
+    pub agent_id: String,
+    pub waiting: bool,
+    #[serde(default)]
+    pub running_jobs: Vec<WaitingJob>,
+    #[serde(default)]
+    pub pending_asks: Vec<PendingAsk>,
+    #[serde(default)]
+    pub explicit_waiting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}

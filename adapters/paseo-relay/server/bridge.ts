@@ -1,3 +1,5 @@
+import type { AgentWaitEntry, WaitStatesEvent } from "../shared/wait-state";
+
 export interface PaseoAgentSender {
   agents: {
     ref(agentId: string): {
@@ -27,14 +29,59 @@ interface AlertItem {
   ref_id?: string;
 }
 
-const WAKE_EVENT_PREFIXES = ["msg.", "job.", "workspace.", "task."];
+interface RawWaitState {
+  agent_id: string;
+  waiting: boolean;
+  running_jobs?: Array<{ job_id: string; cmd: string; started_at_ms: number }>;
+  pending_asks?: Array<{
+    thread_id: string;
+    to_target: string;
+    preview: string;
+    created_at_ms: number;
+  }>;
+  explicit_waiting?: boolean;
+  note?: string | null;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: { method?: string } = {},
+  timeoutMs = 1500,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isWakeableEventKind(kind: string): boolean {
+  if (kind.startsWith("msg.") || kind === "workspace.busy") return true;
+  if (kind === "job.exited" || kind === "job.pattern_matched" || kind === "job.idle") return true;
+  if (kind === "task.created") return true;
+  return false;
+}
+
+function affectsWaitState(kind: string): boolean {
+  return (
+    kind.startsWith("job.") ||
+    kind.startsWith("msg.") ||
+    kind === "wait.updated" ||
+    kind === "peer.status"
+  );
+}
 
 export class RelayBridge {
   private readonly nodeUrl: string;
   private paseo: PaseoAgentSender | null = null;
   private readonly activeAgents = new Set<string>();
   private readonly agentProviders = new Map<string, string>();
+  private readonly agentWorkspaces = new Map<string, string | null>();
   private readonly activeTurns = new Set<string>();
+  private readonly waitSubscribers = new Set<(event: WaitStatesEvent) => void>();
+  private latestWaitStates: WaitStatesEvent = { agents: [] };
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 1000;
@@ -59,32 +106,48 @@ export class RelayBridge {
     this.paseo = paseo;
   }
 
-  trackAgent(agentId: string, provider?: string): void {
+  trackAgent(agentId: string, provider?: string, workspaceId?: string | null): void {
     this.activeAgents.add(agentId);
     if (provider) {
       this.agentProviders.set(agentId, provider);
+    }
+    if (workspaceId !== undefined) {
+      this.agentWorkspaces.set(agentId, workspaceId);
     }
   }
 
   untrackAgent(agentId: string): void {
     this.activeAgents.delete(agentId);
     this.agentProviders.delete(agentId);
+    this.agentWorkspaces.delete(agentId);
     this.activeTurns.delete(agentId);
+    void this.refreshWaitStates();
   }
 
-  onTurnStart(agentId: string, provider?: string): void {
-    this.trackAgent(agentId, provider);
+  onTurnStart(agentId: string, provider?: string, workspaceId?: string | null): void {
+    this.trackAgent(agentId, provider, workspaceId);
     this.activeTurns.add(agentId);
+    // Notify relay node so stale unanswered msg_ask threads clear from the waiting badge.
+    void fetchWithTimeout(
+      `${this.nodeUrl}/api/agents/${encodeURIComponent(agentId)}/turn-start`,
+      { method: "POST" },
+      1000,
+    )
+      .catch(() => {})
+      .finally(() => {
+        void this.refreshWaitStates();
+      });
   }
 
-  async onTurnEnd(agentId: string, provider?: string): Promise<void> {
-    this.trackAgent(agentId, provider);
+  async onTurnEnd(agentId: string, provider?: string, workspaceId?: string | null): Promise<void> {
+    this.trackAgent(agentId, provider, workspaceId);
     this.activeTurns.delete(agentId);
+    void this.refreshWaitStates();
 
-    // If an Antigravity agent received events during its final step (after its last
+    // If an Antigravity agent received actionable events during its final step (after its last
     // PreInvocation hook ran), drain them now and wake the agent cleanly.
     if (!this.paseo) return;
-    const alerts = await this.drainAlerts(agentId);
+    const alerts = (await this.drainAlerts(agentId)).filter((a) => isWakeableEventKind(a.kind));
     if (alerts.length === 0) return;
 
     const lines = ["[relay] Unread events arrived before turn ended:"];
@@ -98,6 +161,50 @@ export class RelayBridge {
       });
     } catch (err) {
       console.error(`[paseo-relay] failed to flush end-of-turn alerts for ${agentId}:`, err);
+    }
+  }
+
+  subscribeWaitStates(listener: (event: WaitStatesEvent) => void): () => void {
+    this.waitSubscribers.add(listener);
+    listener(this.latestWaitStates);
+    void this.refreshWaitStates();
+    return () => {
+      this.waitSubscribers.delete(listener);
+    };
+  }
+
+  async refreshWaitStates(): Promise<void> {
+    if (this.waitSubscribers.size === 0) return;
+    try {
+      const resp = await fetchWithTimeout(`${this.nodeUrl}/api/wait-states`, {}, 1500);
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { states?: Record<string, RawWaitState> };
+      const raw = data.states ?? {};
+      const agents: AgentWaitEntry[] = Object.values(raw).map((s) => ({
+        agentId: s.agent_id,
+        workspaceId: this.agentWorkspaces.get(s.agent_id) ?? null,
+        isTurnActive: this.activeTurns.has(s.agent_id),
+        runningJobs: (s.running_jobs ?? []).map((j) => ({
+          jobId: j.job_id,
+          cmd: j.cmd,
+          startedAtMs: j.started_at_ms,
+        })),
+        pendingAsks: (s.pending_asks ?? []).map((a) => ({
+          threadId: a.thread_id,
+          toTarget: a.to_target,
+          preview: a.preview,
+          createdAtMs: a.created_at_ms,
+        })),
+        explicitWaiting: Boolean(s.explicit_waiting),
+        note: s.note ?? null,
+      }));
+      const next: WaitStatesEvent = { agents };
+      this.latestWaitStates = next;
+      for (const listener of this.waitSubscribers) {
+        listener(next);
+      }
+    } catch {
+      // ignore transient node hiccups
     }
   }
 
@@ -120,6 +227,7 @@ export class RelayBridge {
       }
       this.ws = null;
     }
+    this.waitSubscribers.clear();
   }
 
   private connect(): void {
@@ -133,6 +241,7 @@ export class RelayBridge {
       ws.addEventListener("open", () => {
         this.backoffMs = 1000;
         console.log(`[paseo-relay] connected to ${wsUrl}`);
+        void this.refreshWaitStates();
       });
 
       ws.addEventListener("message", (ev) => {
@@ -170,9 +279,10 @@ export class RelayBridge {
 
   private async drainAlerts(agentId: string): Promise<AlertItem[]> {
     try {
-      const resp = await fetch(
+      const resp = await fetchWithTimeout(
         `${this.nodeUrl}/api/alerts/${encodeURIComponent(agentId)}`,
-        { signal: AbortSignal.timeout(1000) },
+        {},
+        1000,
       );
       if (!resp.ok) return [];
       const data = (await resp.json()) as { alerts?: AlertItem[] };
@@ -183,8 +293,12 @@ export class RelayBridge {
   }
 
   private async handleEvent(event: RelayEvent): Promise<void> {
+    if (affectsWaitState(event.kind)) {
+      void this.refreshWaitStates();
+    }
+
     if (!this.paseo) return;
-    if (!WAKE_EVENT_PREFIXES.some((p) => event.kind.startsWith(p))) return;
+    if (!isWakeableEventKind(event.kind)) return;
 
     const recipients = event.target_agents.filter(
       (id) =>
@@ -199,16 +313,10 @@ export class RelayBridge {
       const provider = this.agentProviders.get(agentId) ?? "";
       const hasPreInvocationHook = provider.startsWith("antigravity");
 
-      // While an Antigravity agent is actively mid-turn, its PreInvocation hook injects
-      // relay alerts cleanly as a systemMessage before the very next model step (no fake
-      // queued user messages). If the turn finishes before another step runs, onTurnEnd
-      // flushes any remaining alerts automatically.
       if (isMidTurn && hasPreInvocationHook) {
         continue;
       }
 
-      // When waking an idle agent (or steering a non-Antigravity agent mid-turn), drain
-      // the pending alert queue so it isn't injected twice, then deliver via `steer`.
       await this.drainAlerts(agentId);
       try {
         await this.paseo.agents.ref(agentId).send(prompt, {

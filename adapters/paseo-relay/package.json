@@ -6,9 +6,11 @@
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
+    "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
-    "server/"
+    "client/",
+    "server/",
+    "shared/"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"
@@ -16,6 +18,9 @@
   "devDependencies": {
     "@getpaseo/plugin": "0.21.5",
     "@types/node": "^20.9.0",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
     "typescript": "^5.9.3",
     "zod": "^4.4.3"
   }

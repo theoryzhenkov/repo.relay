@@ -459,3 +459,155 @@ async fn nonblocking_exec_fast_slow_and_urgent_interrupt() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn peer_status_not_alerted_and_wait_states_track_jobs_and_asks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let node_url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let sid_a = mcp_init(&http, &node_url).await;
+    let sid_b = mcp_init(&http, &node_url).await;
+
+    mcp_call(
+        &http,
+        &node_url,
+        &sid_a,
+        "checkin",
+        json!({ "agent_id": "agent-a", "cwd": cwd }),
+    )
+    .await;
+    mcp_call(
+        &http,
+        &node_url,
+        &sid_b,
+        "checkin",
+        json!({ "agent_id": "agent-b", "cwd": cwd }),
+    )
+    .await;
+    // Drain initial workspace.busy alert
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _: Value = http
+        .get(format!("{}/api/alerts/agent-a", node_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // 1. Agent B updates status -> Agent A must NOT get a noisy peer.status alert!
+    mcp_call(
+        &http,
+        &node_url,
+        &sid_b,
+        "status_set",
+        json!({ "status": "idle", "summary": "Standing by" }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let alerts: Value = http
+        .get(format!("{}/api/alerts/agent-a", node_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        alerts["alerts"].as_array().unwrap().len(),
+        0,
+        "peer.status must not enqueue into agent alerts"
+    );
+
+    // 2. Agent A starts a background job -> wait-states reports waiting with running_jobs
+    let bg = mcp_call(
+        &http,
+        &node_url,
+        &sid_a,
+        "exec",
+        json!({ "cmd": "sleep 5", "wait_ms": 0 }),
+    )
+    .await;
+    let jid = bg["job"]["job_id"].as_str().unwrap().to_string();
+    let ws1: Value = http
+        .get(format!("{}/api/wait-states", node_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ws1["states"]["agent-a"]["waiting"], json!(true));
+    assert_eq!(
+        ws1["states"]["agent-a"]["running_jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    mcp_call(
+        &http,
+        &node_url,
+        &sid_a,
+        "job_kill",
+        json!({ "job_id": jid }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // 3. Agent A asks Agent B -> wait-states reports pending_asks; clears on turn-start
+    let ask = mcp_call(
+        &http,
+        &node_url,
+        &sid_a,
+        "msg_ask",
+        json!({ "to": "agent-b", "question": "Ready to merge?" }),
+    )
+    .await;
+    let _tid = ask["thread_id"].as_str().unwrap();
+
+    let ws2: Value = http
+        .get(format!("{}/api/wait-states", node_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ws2["states"]["agent-a"]["waiting"], json!(true));
+    assert_eq!(
+        ws2["states"]["agent-a"]["pending_asks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // New turn starts -> stale ask clears from wait-states
+    http.post(format!("{}/api/agents/agent-a/turn-start", node_url))
+        .send()
+        .await
+        .unwrap();
+    let ws3: Value = http
+        .get(format!("{}/api/wait-states", node_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        ws3["states"].get("agent-a").is_none(),
+        "turn-start must clear pending_asks from wait-states"
+    );
+}

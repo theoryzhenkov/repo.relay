@@ -1,10 +1,11 @@
 use crate::hub::HubCore;
 use crate::mcp;
 use crate::model::{
-    AgentRecord, CheckinRequest, CheckinResponse, ContextEntry, ContextSummary, CreateTaskRequest,
-    ExecRequest, JobSnapshot, ListMessagesQuery, ListTasksQuery, MessagePriority, MessageRecord,
-    RelayEvent, SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest,
-    TaskRecord, UpdateTaskRequest, WakeTarget,
+    AgentRecord, AgentStatus, AgentWaitState, CheckinRequest, CheckinResponse, ContextEntry,
+    ContextSummary, CreateTaskRequest, ExecRequest, JobSnapshot, ListMessagesQuery, ListTasksQuery,
+    MessagePriority, MessageRecord, PendingAsk, RelayEvent, SendMessageRequest, SetContextRequest,
+    SituationalAwareness, StatusUpdateRequest, TaskRecord, UpdateTaskRequest, WaitingJob,
+    WakeTarget,
 };
 use crate::repo;
 use crate::runner::{ExecResult, JobRunner};
@@ -51,6 +52,8 @@ pub struct NodeState {
     pub local_agents: Arc<Mutex<HashMap<String, String>>>,
     /// Local agent_id -> last known cwd
     pub agent_cwds: Arc<Mutex<HashMap<String, String>>>,
+    /// Per-agent turn-start cutoff: unanswered asks older than this no longer show as "waiting".
+    pub asks_cleared_at: Arc<Mutex<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
 }
 
 impl NodeState {
@@ -98,6 +101,7 @@ impl NodeState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             local_agents,
             agent_cwds: Arc::new(Mutex::new(HashMap::new())),
+            asks_cleared_at: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -251,6 +255,120 @@ impl NodeState {
                 http,
             } => remote_post(http, base_url, token.as_deref(), "/api/messages/query", q).await,
         }
+    }
+
+    pub async fn list_pending_asks(&self, agent_id: &str) -> Result<Vec<PendingAsk>> {
+        let since = self
+            .asks_cleared_at
+            .lock()
+            .expect("asks_cleared_at lock")
+            .get(agent_id)
+            .copied();
+        match &self.hub {
+            HubBackend::Embedded(core) => core.list_pending_asks(agent_id, since),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let mut url = format!(
+                    "{}/api/pending-asks/{}",
+                    base_url.trim_end_matches('/'),
+                    url_encode(agent_id)
+                );
+                if let Some(s) = since {
+                    url.push_str(&format!("?since_ms={}", s.timestamp_millis()));
+                }
+                remote_get_url(http, &url, token.as_deref()).await
+            }
+        }
+    }
+
+    pub fn mark_turn_started(&self, agent_id: &str) {
+        self.asks_cleared_at
+            .lock()
+            .expect("asks_cleared_at lock")
+            .insert(agent_id.to_string(), chrono::Utc::now());
+        let repo_id = self.resolve_repo_for_agent(agent_id).unwrap_or_default();
+        let _ = self.event_tx.send(RelayEvent {
+            id: format!("evt_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+            kind: "wait.updated".to_string(),
+            repo_id,
+            source_agent: Some(agent_id.to_string()),
+            target_agents: vec![agent_id.to_string()],
+            urgent: false,
+            summary: format!("Turn started for {}", agent_id),
+            payload: serde_json::json!({ "agent_id": agent_id }),
+            timestamp: chrono::Utc::now(),
+        });
+    }
+
+    pub async fn compute_wait_states(&self) -> Result<HashMap<String, AgentWaitState>> {
+        let mut agent_ids: std::collections::HashSet<String> = self
+            .local_agents
+            .lock()
+            .expect("local_agents lock")
+            .keys()
+            .cloned()
+            .collect();
+
+        // Include agents with running local jobs even if they haven't called checkin yet.
+        let running = self.runner.list_jobs(None, true);
+        let mut jobs_by_agent: HashMap<String, Vec<WaitingJob>> = HashMap::new();
+        for j in running {
+            agent_ids.insert(j.agent_id.clone());
+            jobs_by_agent
+                .entry(j.agent_id.clone())
+                .or_default()
+                .push(WaitingJob {
+                    job_id: j.job_id,
+                    cmd: j.cmd,
+                    started_at_ms: j.started_at.timestamp_millis(),
+                });
+        }
+
+        // Also include active hub agents on this host so explicit `waiting` status is reflected.
+        let hub_agents: HashMap<String, AgentRecord> = self
+            .list_agents(None, true)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a.host == self.host)
+            .map(|a| {
+                agent_ids.insert(a.id.clone());
+                (a.id.clone(), a)
+            })
+            .collect();
+
+        let mut out = HashMap::new();
+        for aid in agent_ids {
+            let running_jobs = jobs_by_agent.remove(&aid).unwrap_or_default();
+            let pending_asks = self.list_pending_asks(&aid).await.unwrap_or_default();
+            let hub_rec = hub_agents.get(&aid);
+            let explicit_waiting = hub_rec
+                .map(|a| a.status == AgentStatus::Waiting)
+                .unwrap_or(false);
+            let note = if explicit_waiting {
+                hub_rec.and_then(|a| a.summary.clone())
+            } else {
+                None
+            };
+            let waiting = !running_jobs.is_empty() || !pending_asks.is_empty() || explicit_waiting;
+            if waiting {
+                out.insert(
+                    aid.clone(),
+                    AgentWaitState {
+                        agent_id: aid,
+                        waiting,
+                        running_jobs,
+                        pending_asks,
+                        explicit_waiting,
+                        note,
+                    },
+                );
+            }
+        }
+        Ok(out)
     }
 
     pub async fn create_task(&self, req: CreateTaskRequest) -> Result<TaskRecord> {
@@ -497,6 +615,8 @@ pub fn build_node_router(state: Arc<NodeState>) -> Router {
         // Local convenience endpoints for CLI & adapters
         .route("/api/checkin", post(node_checkin))
         .route("/api/alerts/{agent_id}", get(node_drain_alerts))
+        .route("/api/wait-states", get(node_wait_states))
+        .route("/api/agents/{agent_id}/turn-start", post(node_turn_start))
         .route("/api/agents", get(node_list_agents))
         .route("/api/messages", post(node_send_message))
         .route("/api/messages/query", post(node_list_messages))
@@ -697,6 +817,21 @@ async fn node_drain_alerts(
 ) -> impl IntoResponse {
     let alerts = st.wake.drain_alerts(&agent_id);
     Json(serde_json::json!({ "alerts": alerts }))
+}
+
+async fn node_wait_states(State(st): State<Arc<NodeState>>) -> Response {
+    match st.compute_wait_states().await {
+        Ok(states) => Json(serde_json::json!({ "states": states })).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_turn_start(
+    State(st): State<Arc<NodeState>>,
+    Path(agent_id): Path<String>,
+) -> impl IntoResponse {
+    st.mark_turn_started(&agent_id);
+    Json(serde_json::json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]

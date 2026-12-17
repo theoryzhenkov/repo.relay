@@ -1,8 +1,8 @@
 use crate::model::{
     AgentRecord, CheckinRequest, CheckinResponse, ContextEntry, ContextSummary, CreateTaskRequest,
-    ListMessagesQuery, ListTasksQuery, MessageKind, MessagePriority, MessageRecord, RelayEvent,
-    SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord,
-    UpdateTaskRequest,
+    ListMessagesQuery, ListTasksQuery, MessageKind, MessagePriority, MessageRecord, PendingAsk,
+    RelayEvent, SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest,
+    TaskRecord, UpdateTaskRequest,
 };
 use crate::store::Store;
 use anyhow::Result;
@@ -199,6 +199,14 @@ impl HubCore {
         self.store.list_messages(q)
     }
 
+    pub fn list_pending_asks(
+        &self,
+        agent_id: &str,
+        since: Option<chrono::DateTime<Utc>>,
+    ) -> Result<Vec<PendingAsk>> {
+        self.store.list_pending_asks(agent_id, since, 900)
+    }
+
     pub fn create_task(&self, req: CreateTaskRequest) -> Result<TaskRecord> {
         let task = self.store.create_task(req)?;
         let targets = match &task.assignee {
@@ -282,6 +290,7 @@ pub fn build_hub_router(core: Arc<HubCore>) -> Router {
         .route("/api/awareness/{agent_id}", get(api_awareness))
         .route("/api/messages", post(api_send_message))
         .route("/api/messages/query", post(api_list_messages))
+        .route("/api/pending-asks/{agent_id}", get(api_pending_asks))
         .route("/api/threads/{thread_id}/reply", post(api_reply_thread))
         .route("/api/tasks", post(api_create_task))
         .route("/api/tasks/{task_id}", patch(api_update_task))
@@ -445,6 +454,29 @@ async fn api_list_messages(
         return r;
     }
     match core.list_messages(&q) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PendingAsksQuery {
+    since_ms: Option<i64>,
+}
+
+async fn api_pending_asks(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(agent_id): Path<String>,
+    Query(q): Query<PendingAsksQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    let since = q
+        .since_ms
+        .and_then(chrono::DateTime::<Utc>::from_timestamp_millis);
+    match core.list_pending_asks(&agent_id, since) {
         Ok(res) => Json(res).into_response(),
         Err(e) => err_resp(e),
     }

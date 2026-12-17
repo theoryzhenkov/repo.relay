@@ -57,12 +57,15 @@
           '';
 
           paseo-plugin = pkgs.runCommand "relay-paseo-plugin" { } ''
-            mkdir -p "$out/server"
+            mkdir -p "$out/client" "$out/server" "$out/shared"
             cp ${./adapters/paseo-relay/paseo-plugin.json} "$out/paseo-plugin.json"
             cp ${./adapters/paseo-relay/package.json} "$out/package.json"
             cp ${./adapters/paseo-relay/tsconfig.json} "$out/tsconfig.json"
+            cp ${./adapters/paseo-relay/index.client.tsx} "$out/index.client.tsx"
             cp ${./adapters/paseo-relay/index.server.ts} "$out/index.server.ts"
+            cp ${./adapters/paseo-relay/client/wait-store.ts} "$out/client/wait-store.ts"
             cp ${./adapters/paseo-relay/server/bridge.ts} "$out/server/bridge.ts"
+            cp ${./adapters/paseo-relay/shared/wait-state.ts} "$out/shared/wait-state.ts"
           '';
 
           pi-extension = pkgs.runCommand "relay-pi-extension" { } ''

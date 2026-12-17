@@ -1,9 +1,9 @@
 use crate::config::PEER_ACTIVE_TTL_SECS;
 use crate::model::{
     AgentRecord, AgentStatus, CheckinRequest, ContextEntry, ContextSummary, CreateTaskRequest,
-    ListMessagesQuery, ListTasksQuery, MessageKind, MessageRecord, PeerSummary, SendMessageRequest,
-    SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord, TaskStatus,
-    UpdateTaskRequest, WorkspaceInfo,
+    ListMessagesQuery, ListTasksQuery, MessageKind, MessageRecord, PeerSummary, PendingAsk,
+    SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord,
+    TaskStatus, UpdateTaskRequest, WorkspaceInfo,
 };
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Duration, Utc};
@@ -442,6 +442,61 @@ impl Store {
             )
             .optional()?;
         Ok(row)
+    }
+
+    pub fn list_pending_asks(
+        &self,
+        agent_id: &str,
+        since: Option<DateTime<Utc>>,
+        max_age_secs: i64,
+    ) -> Result<Vec<PendingAsk>> {
+        let ttl_cutoff = Utc::now() - Duration::seconds(max_age_secs);
+        let cutoff = match since {
+            Some(s) if s > ttl_cutoff => s,
+            _ => ttl_cutoff,
+        };
+        let conn = self.conn.lock().expect("store lock poisoned");
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT m.thread_id, m.to_target, m.body, m.created_at
+            FROM messages m
+            WHERE m.from_agent = ?1
+              AND m.kind = 'ask'
+              AND m.thread_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM messages r
+                  WHERE r.thread_id = m.thread_id
+                    AND r.kind = 'reply'
+                    AND r.from_agent != m.from_agent
+              )
+            ORDER BY m.created_at DESC
+            LIMIT 20
+            "#,
+        )?;
+        let rows = stmt.query_map(params![agent_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (thread_id, to_target, body, created_raw) = row?;
+            let created_at = parse_dt(&created_raw);
+            if created_at < cutoff {
+                continue;
+            }
+            let preview: String = body.chars().take(100).collect();
+            out.push(PendingAsk {
+                thread_id,
+                to_target,
+                preview,
+                created_at_ms: created_at.timestamp_millis(),
+            });
+        }
+        Ok(out)
     }
 
     pub fn list_messages(&self, q: &ListMessagesQuery) -> Result<Vec<MessageRecord>> {

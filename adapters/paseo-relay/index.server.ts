@@ -1,14 +1,26 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { RelayBridge } from "./server/bridge";
+import { waitStatesSubscription } from "./shared/wait-state";
 
 export default function contribute(server: PluginServerContext) {
   const bridge = new RelayBridge();
   bridge.start();
 
+  server.handle(waitStatesSubscription, (_input, { push, signal }) => {
+    const unsub = bridge.subscribeWaitStates((event) => {
+      if (!signal.aborted) {
+        void push(event);
+      }
+    });
+    return () => {
+      unsub();
+    };
+  });
+
   const stopOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     bridge.attachPaseo(paseo);
     if (request.background) return;
-    bridge.trackAgent(request.agentId, request.provider);
+    bridge.trackAgent(request.agentId, request.provider, request.workspaceId);
 
     return {
       ...request,
@@ -44,13 +56,13 @@ export default function contribute(server: PluginServerContext) {
   const stopTurnBefore = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
     bridge.attachPaseo(paseo);
     if (agent.background) return;
-    bridge.onTurnStart(agent.id, agent.provider);
+    bridge.onTurnStart(agent.id, agent.provider, agent.workspaceId);
   });
 
   const stopTurnAfter = server.addHook("agent.turn.after", async ({ agent }, { paseo }) => {
     bridge.attachPaseo(paseo);
     if (agent.background) return;
-    await bridge.onTurnEnd(agent.id, agent.provider);
+    await bridge.onTurnEnd(agent.id, agent.provider, agent.workspaceId);
   });
 
   const stopClose = server.addHook("agent.close.after", async ({ agent }) => {

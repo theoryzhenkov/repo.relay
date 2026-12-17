@@ -77,6 +77,9 @@ impl WakeManager {
                         };
 
                         for aid in recipients {
+                            if !is_actionable_alert(&evt, &aid) {
+                                continue;
+                            }
                             mgr.push_alert(
                                 &aid,
                                 AlertItem {
@@ -185,4 +188,23 @@ impl WakeManager {
             }
         });
     }
+}
+
+/// Only actionable events belong in an agent's alert/wakeup queue.
+/// Passive status chatter (`peer.status`, `peer.checkin`, `ctx.updated`, `job.started`,
+/// `wait.updated`, unassigned `task.*`) stays on `/ws/events` for CLI & UI without waking agents.
+pub fn is_actionable_alert(evt: &RelayEvent, agent_id: &str) -> bool {
+    if evt.kind.starts_with("msg.") || evt.kind == "workspace.busy" {
+        return true;
+    }
+    if matches!(
+        evt.kind.as_str(),
+        "job.exited" | "job.pattern_matched" | "job.idle"
+    ) {
+        return true;
+    }
+    if evt.kind == "task.created" && evt.target_agents.iter().any(|t| t == agent_id) {
+        return true;
+    }
+    false
 }
