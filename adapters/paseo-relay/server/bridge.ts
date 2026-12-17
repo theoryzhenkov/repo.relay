@@ -21,12 +21,20 @@ export interface RelayEvent {
   timestamp: string;
 }
 
+interface AlertItem {
+  kind: string;
+  summary: string;
+  ref_id?: string;
+}
+
 const WAKE_EVENT_PREFIXES = ["msg.", "job.", "workspace.", "task."];
 
 export class RelayBridge {
   private readonly nodeUrl: string;
   private paseo: PaseoAgentSender | null = null;
   private readonly activeAgents = new Set<string>();
+  private readonly agentProviders = new Map<string, string>();
+  private readonly activeTurns = new Set<string>();
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 1000;
@@ -51,12 +59,46 @@ export class RelayBridge {
     this.paseo = paseo;
   }
 
-  trackAgent(agentId: string): void {
+  trackAgent(agentId: string, provider?: string): void {
     this.activeAgents.add(agentId);
+    if (provider) {
+      this.agentProviders.set(agentId, provider);
+    }
   }
 
   untrackAgent(agentId: string): void {
     this.activeAgents.delete(agentId);
+    this.agentProviders.delete(agentId);
+    this.activeTurns.delete(agentId);
+  }
+
+  onTurnStart(agentId: string, provider?: string): void {
+    this.trackAgent(agentId, provider);
+    this.activeTurns.add(agentId);
+  }
+
+  async onTurnEnd(agentId: string, provider?: string): Promise<void> {
+    this.trackAgent(agentId, provider);
+    this.activeTurns.delete(agentId);
+
+    // If an Antigravity agent received events during its final step (after its last
+    // PreInvocation hook ran), drain them now and wake the agent cleanly.
+    if (!this.paseo) return;
+    const alerts = await this.drainAlerts(agentId);
+    if (alerts.length === 0) return;
+
+    const lines = ["[relay] Unread events arrived before turn ended:"];
+    for (const a of alerts) {
+      const ref = a.ref_id ? ` (ref: ${a.ref_id})` : "";
+      lines.push(`- [${a.kind}] ${a.summary}${ref}`);
+    }
+    try {
+      await this.paseo.agents.ref(agentId).send(lines.join("\n"), {
+        activeTurnBehavior: "steer",
+      });
+    } catch (err) {
+      console.error(`[paseo-relay] failed to flush end-of-turn alerts for ${agentId}:`, err);
+    }
   }
 
   start(): void {
@@ -126,6 +168,20 @@ export class RelayBridge {
     }, delay);
   }
 
+  private async drainAlerts(agentId: string): Promise<AlertItem[]> {
+    try {
+      const resp = await fetch(
+        `${this.nodeUrl}/api/alerts/${encodeURIComponent(agentId)}`,
+        { signal: AbortSignal.timeout(1000) },
+      );
+      if (!resp.ok) return [];
+      const data = (await resp.json()) as { alerts?: AlertItem[] };
+      return Array.isArray(data.alerts) ? data.alerts : [];
+    } catch {
+      return [];
+    }
+  }
+
   private async handleEvent(event: RelayEvent): Promise<void> {
     if (!this.paseo) return;
     if (!WAKE_EVENT_PREFIXES.some((p) => event.kind.startsWith(p))) return;
@@ -139,9 +195,24 @@ export class RelayBridge {
 
     const prompt = formatEventPrompt(event);
     for (const agentId of recipients) {
+      const isMidTurn = this.activeTurns.has(agentId);
+      const provider = this.agentProviders.get(agentId) ?? "";
+      const hasPreInvocationHook = provider.startsWith("antigravity");
+
+      // While an Antigravity agent is actively mid-turn, its PreInvocation hook injects
+      // relay alerts cleanly as a systemMessage before the very next model step (no fake
+      // queued user messages). If the turn finishes before another step runs, onTurnEnd
+      // flushes any remaining alerts automatically.
+      if (isMidTurn && hasPreInvocationHook) {
+        continue;
+      }
+
+      // When waking an idle agent (or steering a non-Antigravity agent mid-turn), drain
+      // the pending alert queue so it isn't injected twice, then deliver via `steer`.
+      await this.drainAlerts(agentId);
       try {
         await this.paseo.agents.ref(agentId).send(prompt, {
-          activeTurnBehavior: "queue",
+          activeTurnBehavior: "steer",
         });
       } catch (err) {
         console.error(`[paseo-relay] failed to wake agent ${agentId}:`, err);
@@ -160,7 +231,8 @@ function formatEventPrompt(event: RelayEvent): string {
   }
   if (event.kind.startsWith("msg.")) {
     const body = typeof event.payload.body === "string" ? event.payload.body : "";
-    const thread = typeof event.payload.thread_id === "string" ? ` (thread: ${event.payload.thread_id})` : "";
+    const thread =
+      typeof event.payload.thread_id === "string" ? ` (thread: ${event.payload.thread_id})` : "";
     if (body) {
       return `${header}${thread}\n\n${body}`;
     }

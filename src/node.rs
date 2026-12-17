@@ -395,6 +395,39 @@ impl NodeState {
             .cloned()
             .unwrap_or_default();
 
+        // Fast-path: if waiting on specific job_ids that have already finished, return immediately.
+        if let Some(ref jids) = job_ids {
+            for jid in jids {
+                if let Ok(snap) = self.runner.get_job(jid, 4096)
+                    && snap.status != crate::model::JobStatus::Running
+                {
+                    return vec![RelayEvent {
+                        id: format!("evt_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+                        kind: "job.exited".to_string(),
+                        repo_id,
+                        source_agent: Some(agent_id.to_string()),
+                        target_agents: vec![agent_id.to_string()],
+                        urgent: snap.exit_code.unwrap_or(0) != 0,
+                        summary: format!(
+                            "Job {} exited (code {}): {}",
+                            snap.job_id,
+                            snap.exit_code
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "signal".to_string()),
+                            snap.cmd
+                        ),
+                        payload: serde_json::json!({
+                            "job_id": snap.job_id,
+                            "status": snap.status,
+                            "exit_code": snap.exit_code,
+                            "tail": snap.tail,
+                        }),
+                        timestamp: snap.finished_at.unwrap_or_else(chrono::Utc::now),
+                    }];
+                }
+            }
+        }
+
         let mut rx = self.event_tx.subscribe();
         let deadline = tokio::time::sleep(Duration::from_millis(timeout_ms.min(120_000)));
         tokio::pin!(deadline);

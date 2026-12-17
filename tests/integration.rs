@@ -329,7 +329,7 @@ async fn nonblocking_exec_fast_slow_and_urgent_interrupt() {
     .await;
     let repo_id = ci["agent"]["repo_id"].as_str().unwrap().to_string();
 
-    // 1. Fast command completes inline within grace window
+    // 1. Fast command completes inline within grace window AND emits ZERO job.exited alerts!
     let fast = mcp_call(
         &http,
         &node_url,
@@ -345,6 +345,49 @@ async fn nonblocking_exec_fast_slow_and_urgent_interrupt() {
             .as_str()
             .unwrap()
             .contains("hello-relay")
+    );
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let alerts_resp: Value = http
+        .get(format!("{}/api/alerts/runner-agent", node_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        alerts_resp["alerts"].as_array().unwrap().len(),
+        0,
+        "fast inline exec must not emit a duplicate job.exited alert"
+    );
+
+    // 1b. Backgrounded command (wait_ms=0) DOES emit job.exited when it finishes!
+    let bg_fast = mcp_call(
+        &http,
+        &node_url,
+        &sid,
+        "exec",
+        json!({ "cmd": "sleep 0.15 && echo bg-done", "wait_ms": 0 }),
+    )
+    .await;
+    assert_eq!(bg_fast["job"]["status"], json!("running"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let bg_alerts: Value = http
+        .get(format!("{}/api/alerts/runner-agent", node_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        bg_alerts["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["kind"] == "job.exited"),
+        "backgrounded exec must emit job.exited when finished"
     );
 
     // 2. wait_ms=0 returns immediately as running, and job_kill cleans it up

@@ -29,6 +29,7 @@ struct JobState {
     cmd: String,
     cwd: String,
     status: JobStatus,
+    backgrounded: bool,
     exit_code: Option<i32>,
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
@@ -135,6 +136,7 @@ impl JobRunner {
             cmd: req.cmd.clone(),
             cwd: req.cwd.clone(),
             status: JobStatus::Running,
+            backgrounded: false,
             exit_code: None,
             started_at: now,
             finished_at: None,
@@ -239,7 +241,7 @@ impl JobRunner {
                 }
             };
 
-            let (jid, aid, rid, cmd_s, exit_code, tail) = {
+            let (should_emit, jid, aid, rid, cmd_s, exit_code, tail) = {
                 let mut g = sup_state.lock().expect("job state lock");
                 g.status = if killed {
                     JobStatus::Killed
@@ -249,7 +251,11 @@ impl JobRunner {
                 g.exit_code = exit_status.and_then(|s| s.code());
                 g.finished_at = Some(Utc::now());
                 let snap = g.snapshot(4096);
+                // Only emit job.exited if the job was actually backgrounded (not returned inline
+                // inside `exec()`'s grace window) and wasn't explicitly killed by the caller.
+                let emit = g.backgrounded && !killed;
                 (
+                    emit,
                     g.job_id.clone(),
                     g.agent_id.clone(),
                     g.repo_id.clone(),
@@ -261,29 +267,31 @@ impl JobRunner {
 
             let _ = done_tx.send(());
 
-            let kind = if killed { "job.killed" } else { "job.exited" };
-            let _ = sup_tx.send(RelayEvent {
-                id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]),
-                kind: kind.to_string(),
-                repo_id: rid,
-                source_agent: Some(aid.clone()),
-                target_agents: vec![aid],
-                urgent: exit_code.unwrap_or(0) != 0,
-                summary: format!(
-                    "Job {} {} (code {:?}): {}",
-                    jid,
-                    if killed { "killed" } else { "exited" },
-                    exit_code,
-                    cmd_s
-                ),
-                payload: serde_json::json!({
-                    "job_id": jid,
-                    "status": kind,
-                    "exit_code": exit_code,
-                    "tail": tail,
-                }),
-                timestamp: Utc::now(),
-            });
+            if should_emit {
+                let _ = sup_tx.send(RelayEvent {
+                    id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]),
+                    kind: "job.exited".to_string(),
+                    repo_id: rid,
+                    source_agent: Some(aid.clone()),
+                    target_agents: vec![aid],
+                    urgent: exit_code.unwrap_or(0) != 0,
+                    summary: format!(
+                        "Job {} exited (code {}): {}",
+                        jid,
+                        exit_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "signal".to_string()),
+                        cmd_s
+                    ),
+                    payload: serde_json::json!({
+                        "job_id": jid,
+                        "status": "job.exited",
+                        "exit_code": exit_code,
+                        "tail": tail,
+                    }),
+                    timestamp: Utc::now(),
+                });
+            }
         });
 
         // Grace window: 0 means immediate launch-and-sleep.
@@ -314,7 +322,15 @@ impl JobRunner {
             }
         }
 
-        let snap = state.lock().expect("job state lock").snapshot(16_384);
+        // Atomically transition to backgrounded if still running; if it already exited within
+        // the grace window, return it inline and suppress any duplicate job.exited event.
+        let snap = {
+            let mut g = state.lock().expect("job state lock");
+            if g.status == JobStatus::Running {
+                g.backgrounded = true;
+            }
+            g.snapshot(16_384)
+        };
         Ok(ExecResult {
             job: snap,
             interrupted_by_event,

@@ -8,7 +8,7 @@ export default function contribute(server: PluginServerContext) {
   const stopOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     bridge.attachPaseo(paseo);
     if (request.background) return;
-    bridge.trackAgent(request.agentId);
+    bridge.trackAgent(request.agentId, request.provider);
 
     return {
       ...request,
@@ -41,6 +41,18 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
+  const stopTurnBefore = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
+    bridge.attachPaseo(paseo);
+    if (agent.background) return;
+    bridge.onTurnStart(agent.id, agent.provider);
+  });
+
+  const stopTurnAfter = server.addHook("agent.turn.after", async ({ agent }, { paseo }) => {
+    bridge.attachPaseo(paseo);
+    if (agent.background) return;
+    await bridge.onTurnEnd(agent.id, agent.provider);
+  });
+
   const stopClose = server.addHook("agent.close.after", async ({ agent }) => {
     bridge.untrackAgent(agent.id);
   });
@@ -51,6 +63,8 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     stopOpen();
+    stopTurnBefore();
+    stopTurnAfter();
     stopClose();
     stopArchive();
     bridge.stop();
