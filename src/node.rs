@@ -18,9 +18,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -39,6 +40,16 @@ pub enum HubBackend {
     },
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedNodeState {
+    #[serde(default)]
+    sessions: HashMap<String, String>,
+    #[serde(default)]
+    local_agents: HashMap<String, String>,
+    #[serde(default)]
+    agent_cwds: HashMap<String, String>,
+}
+
 #[derive(Clone)]
 pub struct NodeState {
     pub host: String,
@@ -54,14 +65,31 @@ pub struct NodeState {
     pub agent_cwds: Arc<Mutex<HashMap<String, String>>>,
     /// Per-agent turn-start cutoff: unanswered asks older than this no longer show as "waiting".
     pub asks_cleared_at: Arc<Mutex<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
+    /// Optional path for persisting MCP session/agent bindings across node restarts.
+    state_file: Option<PathBuf>,
 }
 
 impl NodeState {
     pub fn new(host: String, hub: HubBackend, default_wake: WakeTarget) -> Self {
+        Self::new_with_state_file(host, hub, default_wake, None)
+    }
+
+    pub fn new_with_state_file(
+        host: String,
+        hub: HubBackend,
+        default_wake: WakeTarget,
+        state_file: Option<PathBuf>,
+    ) -> Self {
+        let loaded: PersistedNodeState = state_file
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|txt| serde_json::from_str(&txt).ok())
+            .unwrap_or_default();
+
         let (event_tx, _) = broadcast::channel(1024);
         let runner = JobRunner::new(event_tx.clone());
         let wake = WakeManager::new(default_wake);
-        let local_agents = Arc::new(Mutex::new(HashMap::new()));
+        let local_agents = Arc::new(Mutex::new(loaded.local_agents));
 
         // Start local wakeup & alert dispatcher
         wake.spawn_dispatcher(event_tx.subscribe(), local_agents.clone());
@@ -98,10 +126,68 @@ impl NodeState {
             runner,
             wake,
             event_tx,
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Mutex::new(loaded.sessions)),
             local_agents,
-            agent_cwds: Arc::new(Mutex::new(HashMap::new())),
+            agent_cwds: Arc::new(Mutex::new(loaded.agent_cwds)),
             asks_cleared_at: Arc::new(Mutex::new(HashMap::new())),
+            state_file,
+        }
+    }
+
+    pub fn bind_session(&self, session_id: &str, agent_id: &str) {
+        self.sessions
+            .lock()
+            .expect("sessions lock")
+            .insert(session_id.to_string(), agent_id.to_string());
+        self.persist_state();
+    }
+
+    pub fn ensure_local_agent(&self, agent_id: &str, repo_id: Option<&str>, cwd: Option<&str>) {
+        let mut changed = false;
+        if let Some(r) = repo_id {
+            let mut map = self.local_agents.lock().expect("local_agents lock");
+            if map.get(agent_id).map(|s| s.as_str()) != Some(r) {
+                map.insert(agent_id.to_string(), r.to_string());
+                changed = true;
+            }
+        } else {
+            let mut map = self.local_agents.lock().expect("local_agents lock");
+            if !map.contains_key(agent_id) {
+                map.insert(agent_id.to_string(), String::new());
+                changed = true;
+            }
+        }
+        if let Some(c) = cwd {
+            let mut cwds = self.agent_cwds.lock().expect("agent_cwds lock");
+            if cwds.get(agent_id).map(|s| s.as_str()) != Some(c) {
+                cwds.insert(agent_id.to_string(), c.to_string());
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist_state();
+        }
+    }
+
+    pub fn persist_state(&self) {
+        let Some(ref path) = self.state_file else {
+            return;
+        };
+        let snapshot = PersistedNodeState {
+            sessions: self.sessions.lock().expect("sessions lock").clone(),
+            local_agents: self.local_agents.lock().expect("local_agents lock").clone(),
+            agent_cwds: self.agent_cwds.lock().expect("agent_cwds lock").clone(),
+        };
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
         }
     }
 
@@ -138,14 +224,7 @@ impl NodeState {
             } => remote_post(http, base_url, token.as_deref(), "/api/checkin", &req).await?,
         };
 
-        self.local_agents
-            .lock()
-            .expect("local_agents lock")
-            .insert(agent_id.clone(), resp.agent.repo_id.clone());
-        self.agent_cwds
-            .lock()
-            .expect("agent_cwds lock")
-            .insert(agent_id.clone(), cwd);
+        self.ensure_local_agent(&agent_id, Some(&resp.agent.repo_id), Some(&cwd));
         if let Some(wt) = wake_target {
             self.wake.set_target(&agent_id, wt);
         }
@@ -472,12 +551,14 @@ impl NodeState {
     }
 
     pub async fn exec_cmd(&self, req: ExecRequest) -> Result<ExecResult> {
+        self.ensure_local_agent(&req.agent_id, None, Some(&req.cwd));
         let repo_id = self
             .local_agents
             .lock()
             .expect("local_agents lock")
             .get(&req.agent_id)
             .cloned()
+            .filter(|r| !r.is_empty())
             .unwrap_or_else(|| format!("dir:{}", req.cwd));
         let agent_id = req.agent_id.clone();
         let res = self.runner.exec(req, repo_id).await?;

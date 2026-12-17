@@ -67,13 +67,19 @@ pub async fn handle_mcp_post(
     match req.method.as_str() {
         "initialize" => {
             let new_session = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-            let initial_agent = header_agent
-                .unwrap_or_else(|| format!("agent-{}", &Uuid::new_v4().simple().to_string()[..8]));
-            state
-                .sessions
-                .lock()
-                .expect("sessions lock")
-                .insert(new_session.clone(), initial_agent);
+            let initial_agent = header_agent.unwrap_or_else(|| {
+                state
+                    .sessions
+                    .lock()
+                    .expect("sessions lock")
+                    .get(&new_session)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        format!("agent-{}", &Uuid::new_v4().simple().to_string()[..8])
+                    })
+            });
+            state.bind_session(&new_session, &initial_agent);
+            state.ensure_local_agent(&initial_agent, None, None);
 
             let body = JsonRpcResponse {
                 jsonrpc: "2.0",
@@ -206,23 +212,29 @@ fn resolve_agent_id(
 ) -> String {
     if let Some(explicit) = args.get("agent_id").and_then(|v| v.as_str()) {
         if let Some(sid) = session_id {
-            state
-                .sessions
-                .lock()
-                .expect("sessions lock")
-                .insert(sid.to_string(), explicit.to_string());
+            state.bind_session(sid, explicit);
         }
+        state.ensure_local_agent(explicit, None, None);
         return explicit.to_string();
+    }
+    if let Some(h) = header_agent {
+        if let Some(sid) = session_id {
+            state.bind_session(sid, h);
+        }
+        state.ensure_local_agent(h, None, None);
+        return h.to_string();
     }
     if let Some(sid) = session_id
         && let Some(bound) = state.sessions.lock().expect("sessions lock").get(sid)
     {
         return bound.clone();
     }
-    if let Some(h) = header_agent {
-        return h.to_string();
+    let fallback = format!("agent-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    if let Some(sid) = session_id {
+        state.bind_session(sid, &fallback);
     }
-    format!("agent-{}", &Uuid::new_v4().simple().to_string()[..8])
+    state.ensure_local_agent(&fallback, None, None);
+    fallback
 }
 
 async fn dispatch_tool(
@@ -241,11 +253,7 @@ async fn dispatch_tool(
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| agent_id.to_string());
             if let Some(sid) = session_id {
-                state
-                    .sessions
-                    .lock()
-                    .expect("sessions lock")
-                    .insert(sid.to_string(), id.clone());
+                state.bind_session(sid, &id);
             }
             let name = opt_str(&args, "name");
             let role = opt_str(&args, "role");

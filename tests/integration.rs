@@ -611,3 +611,71 @@ async fn peer_status_not_alerted_and_wait_states_track_jobs_and_asks() {
         "turn-start must clear pending_asks from wait-states"
     );
 }
+
+#[tokio::test]
+async fn mcp_session_identity_survives_node_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let state_file = tmp.path().join("node-sessions.json");
+    let db_path = tmp.path().join("hub.db");
+
+    let http = reqwest::Client::new();
+    let agent_uuid = "83b43d7f-2c3d-4b42-9f4e-06fe27b52877";
+
+    // First node instance: initialize with X-Relay-Agent header & checkin
+    let sid = {
+        let store = Store::open(&db_path).unwrap();
+        let hub = Arc::new(HubCore::new(store, None));
+        let node = Arc::new(NodeState::new_with_state_file(
+            "astra".to_string(),
+            HubBackend::Embedded(hub),
+            WakeTarget::None,
+            Some(state_file.clone()),
+        ));
+        let url = spawn_router(build_node_router(node)).await;
+        let resp = http
+            .post(format!("{}/mcp", url))
+            .header("x-relay-agent", agent_uuid)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "test", "version": "0.1" } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        let sid = resp
+            .headers()
+            .get("mcp-session-id")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        mcp_call(&http, &url, &sid, "checkin", json!({ "cwd": cwd })).await;
+        sid
+    };
+
+    // Second node instance (simulating launchd restart): reuse same state_file & db_path
+    let store2 = Store::open(&db_path).unwrap();
+    let hub2 = Arc::new(HubCore::new(store2, None));
+    let node2 = Arc::new(NodeState::new_with_state_file(
+        "astra".to_string(),
+        HubBackend::Embedded(hub2),
+        WakeTarget::None,
+        Some(state_file),
+    ));
+    let url2 = spawn_router(build_node_router(node2)).await;
+
+    // Call exec with ONLY the old Mcp-Session-Id (no X-Relay-Agent, no cwd, no re-checkin!)
+    let exec_res = mcp_call(
+        &http,
+        &url2,
+        &sid,
+        "exec",
+        json!({ "cmd": "echo survived-restart", "wait_ms": 2000 }),
+    )
+    .await;
+    assert_eq!(exec_res["job"]["agent_id"], json!(agent_uuid));
+    assert_eq!(exec_res["job"]["exit_code"], json!(0));
+}

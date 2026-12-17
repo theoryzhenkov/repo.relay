@@ -57,6 +57,8 @@ async function fetchWithTimeout(
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isWakeableEventKind(kind: string): boolean {
   if (kind.startsWith("msg.") || kind === "workspace.busy") return true;
   if (kind === "job.exited" || kind === "job.pattern_matched" || kind === "job.idle") return true;
@@ -302,7 +304,7 @@ export class RelayBridge {
 
     const recipients = event.target_agents.filter(
       (id) =>
-        this.activeAgents.has(id) &&
+        (this.activeAgents.has(id) || UUID_RE.test(id)) &&
         (event.kind.startsWith("job.") || event.source_agent !== id),
     );
     if (recipients.length === 0) return;

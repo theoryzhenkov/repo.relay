@@ -1,7 +1,10 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use relay::cli::CliClient;
-use relay::config::{DEFAULT_HUB_PORT, DEFAULT_NODE_PORT, default_db_path, default_host_name};
+use relay::config::{
+    DEFAULT_HUB_PORT, DEFAULT_NODE_PORT, default_db_path, default_host_name,
+    default_node_state_path,
+};
 use relay::hub::{HubCore, serve_hub};
 use relay::model::WakeTarget;
 use relay::node::{HubBackend, NodeState, serve_node};
@@ -189,7 +192,12 @@ async fn main() -> Result<()> {
                 }
             };
 
-            let state = Arc::new(NodeState::new(host, backend, default_wake));
+            let state = Arc::new(NodeState::new_with_state_file(
+                host,
+                backend,
+                default_wake,
+                Some(default_node_state_path()),
+            ));
             let addr: SocketAddr = bind.parse()?;
             serve_node(state, addr).await?;
         }

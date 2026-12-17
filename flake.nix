@@ -47,7 +47,6 @@
           antigravity-plugin = pkgs.runCommand "relay-antigravity-plugin" { } ''
             mkdir -p "$out/hooks" "$out/rules"
             cp ${./adapters/antigravity/plugin.json} "$out/plugin.json"
-            cp ${./adapters/antigravity/mcp_config.json} "$out/mcp_config.json"
             cp ${./adapters/antigravity/rules/AGENTS.md} "$out/rules/AGENTS.md"
             install -m 0755 ${./adapters/antigravity/hooks/session-start.py} "$out/hooks/session-start.py"
             install -m 0755 ${./adapters/antigravity/hooks/pre-invocation.py} "$out/hooks/pre-invocation.py"

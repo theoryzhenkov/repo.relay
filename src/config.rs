@@ -29,3 +29,17 @@ pub fn default_db_path() -> PathBuf {
     }
     PathBuf::from("./relay-hub.db")
 }
+
+pub fn default_node_state_path() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+        return PathBuf::from(xdg).join("relay").join("node-sessions.json");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("relay")
+            .join("node-sessions.json");
+    }
+    PathBuf::from("./relay-node-sessions.json")
+}

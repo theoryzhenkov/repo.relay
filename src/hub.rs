@@ -53,7 +53,7 @@ impl HubCore {
         let same_ws_peers: Vec<String> = awareness
             .peers_in_repo
             .iter()
-            .filter(|p| p.same_workspace)
+            .filter(|p| p.same_workspace && p.status == crate::model::AgentStatus::Working)
             .map(|p| p.id.clone())
             .collect();
 
