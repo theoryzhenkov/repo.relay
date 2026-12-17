@@ -51,6 +51,7 @@
             install -m 0755 ${./adapters/antigravity/hooks/session-start.py} "$out/hooks/session-start.py"
             install -m 0755 ${./adapters/antigravity/hooks/pre-invocation.py} "$out/hooks/pre-invocation.py"
             install -m 0755 ${./adapters/antigravity/hooks/block-run-cmd.py} "$out/hooks/block-run-cmd.py"
+            install -m 0755 ${./adapters/antigravity/hooks/block-internal-subagents.py} "$out/hooks/block-internal-subagents.py"
             substitute ${./adapters/antigravity/hooks.json} "$out/hooks.json" \
               --replace-fail "python3 ./hooks/" "${pkgs.python3}/bin/python3 ./hooks/"
           '';

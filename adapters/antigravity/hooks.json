@@ -24,6 +24,16 @@
             "timeout": 3
           }
         ]
+      },
+      {
+        "matcher": "invoke_subagent|define_subagent|swarm|run_workflow",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/block-internal-subagents.py",
+            "timeout": 3
+          }
+        ]
       }
     ]
   }
