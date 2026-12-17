@@ -1,4 +1,13 @@
-import type { PaseoApi } from "@getpaseo/client";
+export interface PaseoAgentSender {
+  agents: {
+    ref(agentId: string): {
+      send(
+        prompt: string,
+        options?: { activeTurnBehavior?: "steer" | "queue" | "interrupt" },
+      ): Promise<unknown>;
+    };
+  };
+}
 
 export interface RelayEvent {
   id: string;
@@ -16,7 +25,7 @@ const WAKE_EVENT_PREFIXES = ["msg.", "job.", "workspace.", "task."];
 
 export class RelayBridge {
   private readonly nodeUrl: string;
-  private paseo: PaseoApi | null = null;
+  private paseo: PaseoAgentSender | null = null;
   private readonly activeAgents = new Set<string>();
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -38,7 +47,7 @@ export class RelayBridge {
     return this.nodeUrl;
   }
 
-  attachPaseo(paseo: PaseoApi): void {
+  attachPaseo(paseo: PaseoAgentSender): void {
     this.paseo = paseo;
   }
 
