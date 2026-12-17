@@ -1,6 +1,6 @@
 use crate::config::{DEFAULT_WAIT_MS, MAX_WAIT_MS};
 use crate::model::{ExecRequest, JobSnapshot, JobStatus, RelayEvent};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
 
 const MAX_LOG_BYTES: usize = 512 * 1024;
+const MAX_FINISHED_JOBS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecResult {
@@ -122,7 +123,7 @@ impl JobRunner {
 
         let mut child = cmd
             .spawn()
-            .with_context(|| format!("failed to spawn command in '{}'", req.cwd))?;
+            .map_err(|e| anyhow::anyhow!("failed to spawn command in '{}': {}", req.cwd, e))?;
         let pid = child.id();
         let child_stdin = child.stdin.take();
         let child_stdout = child.stdout.take();
@@ -152,32 +153,33 @@ impl JobRunner {
             kill_tx: Mutex::new(Some(kill_tx)),
         });
 
-        self.jobs
-            .lock()
-            .expect("jobs lock")
-            .insert(job_id.clone(), managed.clone());
+        {
+            let mut jobs = self.jobs.lock().expect("jobs lock");
+            jobs.insert(job_id.clone(), managed.clone());
+            prune_finished_jobs(&mut jobs);
+        }
 
         // Subscribe before waiting so we don't miss urgent events arriving during grace window.
         let mut urgent_rx = self.event_tx.subscribe();
 
-        // Spawn stdout & stderr readers
+        // Spawn stdout & stderr readers and retain handles so pipe FDs are always closed on exit.
         let patterns = Arc::new(compiled_patterns);
-        if let Some(stdout) = child_stdout {
+        let stdout_handle = child_stdout.map(|stdout| {
             spawn_reader(
                 stdout,
                 state.clone(),
                 patterns.clone(),
                 self.event_tx.clone(),
-            );
-        }
-        if let Some(stderr) = child_stderr {
+            )
+        });
+        let stderr_handle = child_stderr.map(|stderr| {
             spawn_reader(
                 stderr,
                 state.clone(),
                 patterns.clone(),
                 self.event_tx.clone(),
-            );
-        }
+            )
+        });
 
         // Optional idle output monitor
         if let Some(idle_secs) = req.idle_notify_secs.filter(|s| *s > 0) {
@@ -226,6 +228,7 @@ impl JobRunner {
 
         // Spawn supervisor task for child exit or kill
         let sup_state = state.clone();
+        let sup_managed = managed.clone();
         let sup_tx = self.event_tx.clone();
         tokio::spawn(async move {
             let mut killed = false;
@@ -252,6 +255,23 @@ impl JobRunner {
                     }
                 }
             };
+
+            // Explicitly close stdin pipe FD and drop kill channel as soon as the child exits
+            // so completed jobs never retain OS pipe file descriptors.
+            *sup_managed.stdin.lock().await = None;
+            let _ = sup_managed.kill_tx.lock().expect("kill lock").take();
+
+            // Drain stdout/stderr readers briefly, then abort if a detached grandchild holds the
+            // write end open so this daemon never leaks read-end pipe FDs.
+            for handle in [stdout_handle, stderr_handle].into_iter().flatten() {
+                let mut handle = handle;
+                if tokio::time::timeout(Duration::from_millis(200), &mut handle)
+                    .await
+                    .is_err()
+                {
+                    handle.abort();
+                }
+            }
 
             let (should_emit, jid, aid, rid, cmd_s, exit_code, tail) = {
                 let mut g = sup_state.lock().expect("job state lock");
@@ -465,7 +485,8 @@ fn spawn_reader<R>(
     state: Arc<Mutex<JobState>>,
     patterns: Arc<Vec<(String, Regex)>>,
     event_tx: broadcast::Sender<RelayEvent>,
-) where
+) -> tokio::task::JoinHandle<()>
+where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
@@ -498,5 +519,27 @@ fn spawn_reader<R>(
                 }
             }
         }
-    });
+    })
+}
+
+fn prune_finished_jobs(jobs: &mut HashMap<String, Arc<ManagedJob>>) {
+    let mut finished: Vec<(String, DateTime<Utc>)> = jobs
+        .iter()
+        .filter_map(|(id, m)| {
+            let g = m.state.lock().expect("job state lock");
+            if g.status != JobStatus::Running {
+                Some((id.clone(), g.finished_at.unwrap_or(g.started_at)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if finished.len() <= MAX_FINISHED_JOBS {
+        return;
+    }
+    finished.sort_by_key(|(_, ts)| *ts);
+    let to_remove = finished.len() - MAX_FINISHED_JOBS;
+    for (id, _) in finished.into_iter().take(to_remove) {
+        jobs.remove(&id);
+    }
 }

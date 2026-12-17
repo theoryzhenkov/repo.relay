@@ -162,7 +162,7 @@ pub async fn handle_mcp_post(
                     jsonrpc: "2.0",
                     id,
                     result: Some(json!({
-                        "content": [{ "type": "text", "text": format!("error: {}", err) }],
+                        "content": [{ "type": "text", "text": format!("error: {:#}", err) }],
                         "isError": true
                     })),
                     error: None,

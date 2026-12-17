@@ -679,3 +679,102 @@ async fn mcp_session_identity_survives_node_restart() {
     assert_eq!(exec_res["job"]["agent_id"], json!(agent_uuid));
     assert_eq!(exec_res["job"]["exit_code"], json!(0));
 }
+
+fn count_open_fds() -> usize {
+    for dir in ["/dev/fd", "/proc/self/fd"] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            return entries.count();
+        }
+    }
+    0
+}
+
+#[tokio::test]
+async fn exec_300_sequential_jobs_does_not_leak_pipe_fds_and_surfaces_os_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+    let sid = mcp_init(&http, &url).await;
+
+    mcp_call(
+        &http,
+        &url,
+        &sid,
+        "checkin",
+        json!({ "agent_id": "fd-test-agent", "cwd": cwd }),
+    )
+    .await;
+
+    // Warm up one call so HTTP keep-alive sockets are established before baseline.
+    let warm = mcp_call(
+        &http,
+        &url,
+        &sid,
+        "exec",
+        json!({ "cmd": "true", "wait_ms": 2000 }),
+    )
+    .await;
+    assert_eq!(warm["job"]["exit_code"], json!(0));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let fds_before = count_open_fds();
+
+    for i in 0..300 {
+        let res = mcp_call(
+            &http,
+            &url,
+            &sid,
+            "exec",
+            json!({ "cmd": format!("echo job-{}", i), "wait_ms": 2000 }),
+        )
+        .await;
+        assert_eq!(res["job"]["status"], json!("exited"));
+        assert_eq!(res["job"]["exit_code"], json!(0));
+    }
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let fds_after = count_open_fds();
+    let delta = fds_after.saturating_sub(fds_before);
+    assert!(
+        delta <= 16,
+        "PIPE FD leak detected across 300 exec jobs: fds_before={}, fds_after={} (delta={})",
+        fds_before,
+        fds_after,
+        delta
+    );
+
+    // Verify spawn failure surfaces the underlying std::io::Error (e.g. os error 2).
+    let bad_cwd = format!("{}/does-not-exist-subdir", cwd);
+    let resp = http
+        .post(format!("{}/mcp", url))
+        .header("mcp-session-id", &sid)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "exec",
+                "arguments": { "cmd": "true", "cwd": bad_cwd }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["result"]["isError"], json!(true));
+    let err_text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        err_text.contains("failed to spawn command")
+            && (err_text.contains("No such file or directory") || err_text.contains("os error")),
+        "expected underlying io::Error in spawn error, got: {}",
+        err_text
+    );
+}

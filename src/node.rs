@@ -850,7 +850,7 @@ async fn handle_node_ws(mut socket: WebSocket, st: Arc<NodeState>, q: WsFilterQu
 fn err_resp(err: anyhow::Error) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "error": err.to_string() })),
+        Json(serde_json::json!({ "error": format!("{:#}", err) })),
     )
         .into_response()
 }
