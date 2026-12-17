@@ -33,6 +33,8 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sqlite ];
             # Integration tests bind localhost sockets and spawn /bin/sh; keep Nix sandbox check clean.
             checkFlags = [ "--lib" ];
             meta = with pkgs.lib; {
