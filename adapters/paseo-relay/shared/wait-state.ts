@@ -32,7 +32,7 @@ export type AgentWaitEntry = z.infer<typeof AgentWaitEntrySchema>;
 export type WaitStatesEvent = z.infer<typeof WaitStatesEventSchema>;
 
 export const waitStatesSubscription = defineSubscription({
-  name: "relay.waitStates",
+  name: "relay.wait_states",
   input: z.object({}),
   event: WaitStatesEventSchema,
 });
