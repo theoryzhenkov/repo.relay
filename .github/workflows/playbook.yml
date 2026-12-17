@@ -1,0 +1,86 @@
+# Drop this workflow into `.github/workflows/playbook.yml` in any producer repo
+# that has a `playbook/` directory (or distribute via `repo_template.base`).
+#
+# Required repository secrets:
+#   PLAYBOOK_DISPATCH_APP_ID
+#   PLAYBOOK_DISPATCH_APP_PRIVATE_KEY
+
+name: Publish Playbook Bundle
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "playbook/**"
+      - ".github/workflows/playbook.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Mint app.playbook.dispatch token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.PLAYBOOK_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.PLAYBOOK_DISPATCH_APP_PRIVATE_KEY }}
+          owner: theoryzhenkov
+          repositories: repo.playbook
+
+      - name: Download playbook CLI
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh release download cli-latest \
+            -R theoryzhenkov/repo.playbook \
+            -p playbook-linux-x86_64 \
+            -O /usr/local/bin/playbook
+          chmod +x /usr/local/bin/playbook
+
+      - name: Install ORAS CLI
+        uses: oras-project/setup-oras@v1
+
+      - name: Validate & pack playbook/
+        run: |
+          playbook validate playbook
+          playbook pack playbook \
+            --out bundle.tar.gz \
+            --manifest-out manifest.json \
+            --repo "${GITHUB_REPOSITORY}" \
+            --revision "${GITHUB_SHA}"
+
+      - name: Push OCI bundle to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::8}"
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "${GHCR_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+          DIGEST="$(oras push "ghcr.io/${REPO_LOWER}/playbook:main,sha-${SHORT_SHA}" \
+            --artifact-type application/vnd.theor.playbook.bundle.v1 \
+            --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --format go-template='{{.digest}}' \
+            bundle.tar.gz:application/vnd.theor.playbook.tar+gzip \
+            manifest.json:application/vnd.theor.playbook.manifest.v1+json)"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+        id: push
+
+      - name: Notify repo.playbook
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh api repos/theoryzhenkov/repo.playbook/dispatches \
+            -f event_type=playbook-bundle-updated \
+            -f "client_payload[repo]=${GITHUB_REPOSITORY}" \
+            -f "client_payload[digest]=${{ steps.push.outputs.digest }}" \
+            -f "client_payload[revision]=${GITHUB_SHA}"
