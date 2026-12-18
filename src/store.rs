@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-const AGENT_COLS: &str = "id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at";
+const AGENT_COLS: &str = "id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, turn_state, last_turn_at, pending_permission, last_activity, summary, claimed_paths, active_jobs, last_seen, created_at";
 
 #[derive(Clone)]
 pub struct Store {
@@ -55,6 +55,10 @@ impl Store {
                 bookmark TEXT,
                 cwd TEXT NOT NULL,
                 status TEXT NOT NULL,
+                turn_state TEXT,
+                last_turn_at TEXT,
+                pending_permission INTEGER NOT NULL DEFAULT 0,
+                last_activity TEXT,
                 summary TEXT,
                 claimed_paths TEXT NOT NULL DEFAULT '[]',
                 active_jobs TEXT NOT NULL DEFAULT '[]',
@@ -126,6 +130,13 @@ impl Store {
             "ALTER TABLE agents ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'",
             [],
         );
+        let _ = conn.execute("ALTER TABLE agents ADD COLUMN turn_state TEXT", []);
+        let _ = conn.execute("ALTER TABLE agents ADD COLUMN last_turn_at TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE agents ADD COLUMN pending_permission INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE agents ADD COLUMN last_activity TEXT", []);
         let _ = conn.execute(
             "ALTER TABLE messages ADD COLUMN resolved_targets TEXT NOT NULL DEFAULT '[]'",
             [],
@@ -179,6 +190,19 @@ impl Store {
             .status
             .or_else(|| existing.as_ref().map(|a| a.status.clone()))
             .unwrap_or(AgentStatus::Working);
+        let turn_state = req
+            .turn_state
+            .or_else(|| existing.as_ref().and_then(|a| a.turn_state.clone()));
+        let last_turn_at = req
+            .last_turn_at
+            .or_else(|| existing.as_ref().and_then(|a| a.last_turn_at));
+        let pending_permission = req
+            .pending_permission
+            .or_else(|| existing.as_ref().map(|a| a.pending_permission))
+            .unwrap_or(false);
+        let last_activity = req
+            .last_activity
+            .or_else(|| existing.as_ref().and_then(|a| a.last_activity.clone()));
         let summary = req
             .summary
             .or_else(|| existing.as_ref().and_then(|a| a.summary.clone()));
@@ -192,18 +216,46 @@ impl Store {
             .unwrap_or_default();
         let created_at = existing.as_ref().map(|a| a.created_at).unwrap_or(now);
 
+        let (host, repo_id, workspace_root, workspace_name, bookmark, cwd) = if req
+            .preserve_existing_workspace
+            && let Some(prev) = existing.as_ref()
+            && !prev.cwd.is_empty()
+        {
+            (
+                prev.host.clone(),
+                prev.repo_id.clone(),
+                prev.workspace_root.clone(),
+                prev.workspace_name.clone(),
+                prev.bookmark.clone(),
+                prev.cwd.clone(),
+            )
+        } else {
+            (
+                req.workspace.host,
+                req.workspace.repo_id,
+                req.workspace.workspace_root,
+                req.workspace.workspace_name,
+                req.workspace.bookmark,
+                req.workspace.cwd,
+            )
+        };
+
         let record = AgentRecord {
             id: req.id,
             name,
             aliases,
             role,
-            host: req.workspace.host,
-            repo_id: req.workspace.repo_id,
-            workspace_root: req.workspace.workspace_root,
-            workspace_name: req.workspace.workspace_name,
-            bookmark: req.workspace.bookmark,
-            cwd: req.workspace.cwd,
+            host,
+            repo_id,
+            workspace_root,
+            workspace_name,
+            bookmark,
+            cwd,
             status,
+            turn_state,
+            last_turn_at,
+            pending_permission,
+            last_activity,
             summary,
             claimed_paths,
             active_jobs,
@@ -215,8 +267,9 @@ impl Store {
             r#"
             INSERT INTO agents (
                 id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark,
-                cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                cwd, status, turn_state, last_turn_at, pending_permission, last_activity,
+                summary, claimed_paths, active_jobs, last_seen, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 aliases = excluded.aliases,
@@ -228,6 +281,10 @@ impl Store {
                 bookmark = excluded.bookmark,
                 cwd = excluded.cwd,
                 status = excluded.status,
+                turn_state = excluded.turn_state,
+                last_turn_at = excluded.last_turn_at,
+                pending_permission = excluded.pending_permission,
+                last_activity = excluded.last_activity,
                 summary = excluded.summary,
                 claimed_paths = excluded.claimed_paths,
                 active_jobs = excluded.active_jobs,
@@ -245,6 +302,10 @@ impl Store {
                 &record.bookmark,
                 &record.cwd,
                 enum_to_str(&record.status),
+                &record.turn_state,
+                record.last_turn_at.map(|d| d.to_rfc3339()),
+                if record.pending_permission { 1 } else { 0 },
+                &record.last_activity,
                 &record.summary,
                 serde_json::to_string(&record.claimed_paths)?,
                 serde_json::to_string(&record.active_jobs)?,
@@ -275,6 +336,18 @@ impl Store {
         {
             agent.status = status;
         }
+        if let Some(turn_state) = req.turn_state {
+            agent.turn_state = Some(turn_state);
+        }
+        if let Some(last_turn_at) = req.last_turn_at {
+            agent.last_turn_at = Some(last_turn_at);
+        }
+        if let Some(pending_permission) = req.pending_permission {
+            agent.pending_permission = pending_permission;
+        }
+        if let Some(last_activity) = req.last_activity {
+            agent.last_activity = Some(last_activity);
+        }
         if let Some(summary) = req.summary {
             agent.summary = Some(summary);
         }
@@ -290,15 +363,23 @@ impl Store {
             r#"
             UPDATE agents SET
                 status = ?2,
-                summary = ?3,
-                claimed_paths = ?4,
-                active_jobs = ?5,
-                last_seen = ?6
+                turn_state = ?3,
+                last_turn_at = ?4,
+                pending_permission = ?5,
+                last_activity = ?6,
+                summary = ?7,
+                claimed_paths = ?8,
+                active_jobs = ?9,
+                last_seen = ?10
             WHERE id = ?1
             "#,
             params![
                 &agent.id,
                 enum_to_str(&agent.status),
+                &agent.turn_state,
+                agent.last_turn_at.map(|d| d.to_rfc3339()),
+                if agent.pending_permission { 1 } else { 0 },
+                &agent.last_activity,
                 &agent.summary,
                 serde_json::to_string(&agent.claimed_paths)?,
                 serde_json::to_string(&agent.active_jobs)?,
@@ -330,6 +411,13 @@ impl Store {
         let mut all = Vec::new();
         for row in rows {
             all.push(row?);
+        }
+        if agent_id.len() >= 6 {
+            let prefix_matches: Vec<&AgentRecord> =
+                all.iter().filter(|a| a.id.starts_with(agent_id)).collect();
+            if prefix_matches.len() == 1 {
+                return Ok(Some(prefix_matches[0].clone()));
+            }
         }
         if let Some(found) = all.iter().find(|a| a.name.eq_ignore_ascii_case(agent_id)) {
             return Ok(Some(found.clone()));
@@ -459,6 +547,7 @@ impl Store {
 
     pub fn situational_awareness(&self, agent: &AgentRecord) -> Result<SituationalAwareness> {
         let peers_raw = self.list_agents(Some(&agent.repo_id), true)?;
+        let umbrella = is_umbrella_dir(&agent.repo_id, &agent.workspace_root);
         let mut peers_in_repo = Vec::new();
         let mut same_ws_names = Vec::new();
 
@@ -467,7 +556,11 @@ impl Store {
                 continue;
             }
             let same_workspace = p.host == agent.host && p.workspace_root == agent.workspace_root;
-            if same_workspace && p.status == AgentStatus::Working {
+            let overlapping = same_workspace
+                && !umbrella
+                && p.status == AgentStatus::Working
+                && !paths_disjoint(&agent.claimed_paths, &p.claimed_paths);
+            if overlapping {
                 same_ws_names.push(p.name.clone());
             }
             peers_in_repo.push(PeerSummary {
@@ -481,6 +574,10 @@ impl Store {
                 bookmark: p.bookmark,
                 same_workspace,
                 status: p.status,
+                turn_state: p.turn_state,
+                last_turn_at: p.last_turn_at,
+                pending_permission: p.pending_permission,
+                last_activity: p.last_activity,
                 summary: p.summary,
                 claimed_paths: p.claimed_paths,
                 active_jobs: p.active_jobs,
@@ -1290,7 +1387,84 @@ fn agent_matches_direct_target(a: &AgentRecord, target: &str) -> bool {
             .unwrap_or(false)
 }
 
+pub fn paths_disjoint(a: &[String], b: &[String]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let norm = |raw: &str| -> Option<String> {
+        let mut s = raw.trim().replace('\\', "/");
+        while let Some(rest) = s.strip_prefix("./") {
+            s = rest.to_string();
+        }
+        loop {
+            if let Some(rest) = s.strip_suffix("/**") {
+                s = rest.to_string();
+            } else if let Some(rest) = s.strip_suffix("/*") {
+                s = rest.to_string();
+            } else if let Some(rest) = s.strip_suffix('/') {
+                s = rest.to_string();
+            } else {
+                break;
+            }
+        }
+        if s.is_empty() || s == "." || s == "*" || s == "**" {
+            None
+        } else {
+            Some(s)
+        }
+    };
+    let na: Vec<Option<String>> = a.iter().map(|p| norm(p)).collect();
+    let nb: Vec<Option<String>> = b.iter().map(|p| norm(p)).collect();
+    if na.iter().any(|p| p.is_none()) || nb.iter().any(|p| p.is_none()) {
+        return false;
+    }
+    for pa in na.iter().flatten() {
+        for pb in nb.iter().flatten() {
+            if pa == pb
+                || pa
+                    .strip_prefix(pb.as_str())
+                    .map(|r| r.starts_with('/'))
+                    .unwrap_or(false)
+                || pb
+                    .strip_prefix(pa.as_str())
+                    .map(|r| r.starts_with('/'))
+                    .unwrap_or(false)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Detect non-git/non-jj container directories (e.g. `~/local`) holding multiple projects/repos.
+pub fn is_umbrella_dir(repo_id: &str, workspace_root: &str) -> bool {
+    if !repo_id.starts_with("dir:") {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(workspace_root) else {
+        return false;
+    };
+    for entry in entries.flatten().take(40) {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && (name.starts_with("prj.") || name.starts_with("repo."))
+        {
+            return true;
+        }
+        if path.join(".git").exists() || path.join(".jj").exists() {
+            return true;
+        }
+    }
+    false
+}
+
 fn row_to_agent(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRecord> {
+    let last_turn_raw: Option<String> = r.get(12)?;
+    let pending_perm_int: i64 = r.get(13)?;
     Ok(AgentRecord {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -1303,11 +1477,15 @@ fn row_to_agent(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRecord> {
         bookmark: r.get(8)?,
         cwd: r.get(9)?,
         status: str_to_enum(&r.get::<_, String>(10)?),
-        summary: r.get(11)?,
-        claimed_paths: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
-        active_jobs: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or_default(),
-        last_seen: parse_dt(&r.get::<_, String>(14)?),
-        created_at: parse_dt(&r.get::<_, String>(15)?),
+        turn_state: r.get(11)?,
+        last_turn_at: last_turn_raw.as_deref().map(parse_dt),
+        pending_permission: pending_perm_int != 0,
+        last_activity: r.get(14)?,
+        summary: r.get(15)?,
+        claimed_paths: serde_json::from_str(&r.get::<_, String>(16)?).unwrap_or_default(),
+        active_jobs: serde_json::from_str(&r.get::<_, String>(17)?).unwrap_or_default(),
+        last_seen: parse_dt(&r.get::<_, String>(18)?),
+        created_at: parse_dt(&r.get::<_, String>(19)?),
     })
 }
 

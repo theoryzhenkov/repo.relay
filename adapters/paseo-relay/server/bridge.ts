@@ -25,6 +25,9 @@ export interface PaseoAgentSnapshotLike {
   title?: string | null;
   status?: string;
   waitingOn?: number;
+  pendingPermissions?: unknown[];
+  activeTurn?: { startedAt?: string | null } | null;
+  updatedAt?: string | null;
   background?: boolean;
   archivedAt?: string | null;
 }
@@ -38,6 +41,9 @@ export interface PaseoAgentListEntryLike {
   title?: string | null;
   status?: string;
   waitingOn?: number;
+  pendingPermissions?: unknown[];
+  activeTurn?: { startedAt?: string | null } | null;
+  updatedAt?: string | null;
   background?: boolean;
   archivedAt?: string | null;
 }
@@ -126,6 +132,10 @@ export interface AgentSyncInfo {
   workspaceId?: string | null;
   provider?: string;
   status?: "working" | "waiting" | "idle" | "offline";
+  turnState?: string;
+  lastTurnAt?: string;
+  pendingPermission?: boolean;
+  lastActivity?: string;
 }
 
 async function fetchWithTimeout(
@@ -318,9 +328,14 @@ export class RelayBridge {
           name: preferredName,
           aliases,
           preserve_existing_name: true,
+          preserve_existing_workspace: true,
           merge_aliases: true,
           cwd: info.cwd,
           status: info.status,
+          turn_state: info.turnState,
+          last_turn_at: info.lastTurnAt,
+          pending_permission: info.pendingPermission,
+          last_activity: info.lastActivity,
         },
         1500,
       );
@@ -339,12 +354,15 @@ export class RelayBridge {
       for (const raw of res.entries ?? []) {
         const a = raw?.agent ?? raw;
         if (!a?.id || !a.cwd || a.background || a.archivedAt) continue;
+        const isWaitingSubagent = a.status === "running" && (a.waitingOn ?? 0) > 0;
         const status: "working" | "waiting" | "idle" =
-          a.status === "running"
-            ? (a.waitingOn ?? 0) > 0
-              ? "waiting"
-              : "working"
-            : "idle";
+          a.status === "running" ? (isWaitingSubagent ? "waiting" : "working") : "idle";
+        const turnState =
+          a.status === "running" ? (isWaitingSubagent ? "waiting_subagent" : "running") : "idle";
+        const pendingPermission = Array.isArray(a.pendingPermissions)
+          ? a.pendingPermissions.length > 0
+          : false;
+        const lastTurnAt = (a.activeTurn?.startedAt ?? a.updatedAt) || undefined;
         await this.syncAgentRegistration({
           id: a.id,
           cwd: a.cwd,
@@ -352,6 +370,9 @@ export class RelayBridge {
           workspaceId: a.workspaceId,
           provider: a.provider,
           status,
+          turnState,
+          lastTurnAt,
+          pendingPermission,
         });
         synced++;
       }
@@ -363,12 +384,20 @@ export class RelayBridge {
     }
   }
 
+  onPermissionPending(agentId: string, pending: boolean): void {
+    void postJson(
+      `${this.nodeUrl}/api/status`,
+      { agent_id: agentId, pending_permission: pending },
+      1000,
+    ).catch(() => {});
+  }
+
   onAgentClose(agentId: string): void {
     // Keep closed (but non-archived) agents addressable as idle so Relay can wake them on demand.
     this.activeTurns.delete(agentId);
     void postJson(
       `${this.nodeUrl}/api/status`,
-      { agent_id: agentId, status: "idle" },
+      { agent_id: agentId, status: "idle", turn_state: "closed", pending_permission: false },
       1000,
     ).catch(() => {});
     void this.refreshWaitStates();
@@ -381,7 +410,7 @@ export class RelayBridge {
     this.activeTurns.delete(agentId);
     void postJson(
       `${this.nodeUrl}/api/status`,
-      { agent_id: agentId, status: "offline" },
+      { agent_id: agentId, status: "offline", turn_state: "offline", pending_permission: false },
       1000,
     ).catch(() => {});
     void this.refreshWaitStates();
@@ -396,16 +425,35 @@ export class RelayBridge {
   ): void {
     this.trackAgent(agentId, provider, workspaceId);
     this.activeTurns.add(agentId);
-    if (cwd) {
-      void this.syncAgentRegistration({
-        id: agentId,
-        cwd,
-        title,
-        workspaceId,
-        provider,
+    const nowIso = new Date().toISOString();
+    // Prefer /api/status so an agent's explicit checkin(cwd) never gets snapped back to Paseo's initial cwd.
+    void postJson(
+      `${this.nodeUrl}/api/status`,
+      {
+        agent_id: agentId,
         status: "working",
-      });
-    }
+        turn_state: "running",
+        last_turn_at: nowIso,
+        pending_permission: false,
+      },
+      1000,
+    )
+      .then((resp) => {
+        if (!resp.ok && cwd) {
+          return this.syncAgentRegistration({
+            id: agentId,
+            cwd,
+            title,
+            workspaceId,
+            provider,
+            status: "working",
+            turnState: "running",
+            lastTurnAt: nowIso,
+            pendingPermission: false,
+          });
+        }
+      })
+      .catch(() => {});
     // Notify relay node so stale unanswered msg_ask threads clear from the waiting badge.
     void fetchWithTimeout(
       `${this.nodeUrl}/api/agents/${encodeURIComponent(agentId)}/turn-start`,
@@ -426,11 +474,24 @@ export class RelayBridge {
   ): Promise<void> {
     this.trackAgent(agentId, provider, workspaceId);
     this.activeTurns.delete(agentId);
+    const nowIso = new Date().toISOString();
+
+    const latestTurnText = await this.readLatestTurnText(agentId, turnId);
+    const lastActivity = latestTurnText ? summarizeActivity(latestTurnText) : undefined;
+
     // Automatically flip working -> idle so finished agents don't trigger WORKSPACE_BUSY
-    // (only_if_working preserves explicit waiting / offline states).
+    // (only_if_working preserves explicit waiting / offline states) and publish ground-truth turn_state + last_activity.
     void postJson(
       `${this.nodeUrl}/api/status`,
-      { agent_id: agentId, status: "idle", only_if_working: true },
+      {
+        agent_id: agentId,
+        status: "idle",
+        only_if_working: true,
+        turn_state: "idle",
+        last_turn_at: nowIso,
+        pending_permission: false,
+        ...(lastActivity ? { last_activity: lastActivity } : {}),
+      },
       1000,
     ).catch(() => {});
     void this.refreshWaitStates();
@@ -438,7 +499,7 @@ export class RelayBridge {
     if (!this.paseo) return;
 
     // 1. Fulfill any `msg_ask(..., notify_on_idle: true)` watchers if the agent didn't call msg_reply.
-    await this.fulfillAskWatchers(agentId, turnId);
+    await this.fulfillAskWatchers(agentId, latestTurnText);
 
     // 2. If an Antigravity agent received actionable events during its final step (after its last
     // PreInvocation hook ran), drain them now and wake the agent cleanly. Never wake an already-finished
@@ -462,7 +523,31 @@ export class RelayBridge {
     }
   }
 
-  private async fulfillAskWatchers(agentId: string, turnId?: string | null): Promise<void> {
+  private async readLatestTurnText(agentId: string, turnId?: string | null): Promise<string | null> {
+    if (!this.paseo) return null;
+    try {
+      const ref = this.paseo.agents.ref(agentId);
+      if (!ref.timeline?.refetch) return null;
+      const tl = await ref.timeline.refetch({
+        direction: "tail",
+        limit: 1,
+        wholeTurns: true,
+      });
+      const entries = tl?.entries ?? [];
+      const scoped = turnId ? entries.filter((e) => !e.turnId || e.turnId === turnId) : entries;
+      for (let i = scoped.length - 1; i >= 0; i--) {
+        const item = scoped[i]?.item;
+        if (item?.type === "assistant_message" && typeof item.text === "string" && item.text.trim()) {
+          return item.text.trim();
+        }
+      }
+    } catch {
+      // ignore timeline read failures
+    }
+    return null;
+  }
+
+  private async fulfillAskWatchers(agentId: string, latestTurnText: string | null): Promise<void> {
     if (!this.paseo) return;
     let watchers: AskWatcherRecord[] = [];
     try {
@@ -478,30 +563,7 @@ export class RelayBridge {
     }
     if (!Array.isArray(watchers) || watchers.length === 0) return;
 
-    let replyText = "(agent finished turn without a text response)";
-    try {
-      const ref = this.paseo.agents.ref(agentId);
-      if (ref.timeline?.refetch) {
-        const tl = await ref.timeline.refetch({
-          direction: "tail",
-          limit: 1,
-          wholeTurns: true,
-        });
-        const entries = tl?.entries ?? [];
-        const scoped = turnId
-          ? entries.filter((e) => !e.turnId || e.turnId === turnId)
-          : entries;
-        for (let i = scoped.length - 1; i >= 0; i--) {
-          const item = scoped[i]?.item;
-          if (item?.type === "assistant_message" && typeof item.text === "string" && item.text.trim()) {
-            replyText = item.text.trim();
-            break;
-          }
-        }
-      }
-    } catch (err) {
-      console.error(`[paseo-relay] failed to read timeline for notify_on_idle (${agentId}):`, err);
-    }
+    const replyText = latestTurnText ?? "(agent finished turn without a text response)";
 
     for (const w of watchers) {
       try {
@@ -809,6 +871,12 @@ export class RelayBridge {
       }
     }
   }
+}
+
+function summarizeActivity(text: string): string {
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= 220) return singleLine;
+  return `${singleLine.slice(0, 217)}...`;
 }
 
 function formatEventPrompt(event: RelayEvent): string {

@@ -51,22 +51,31 @@ impl HubCore {
         let agent = self.store.upsert_agent(req)?;
         let awareness = self.store.situational_awareness(&agent)?;
 
-        let same_ws_peers: Vec<String> = awareness
-            .peers_in_repo
-            .iter()
-            .filter(|p| p.same_workspace && p.status == crate::model::AgentStatus::Working)
-            .map(|p| p.id.clone())
-            .collect();
+        let umbrella = crate::store::is_umbrella_dir(&agent.repo_id, &agent.workspace_root);
+        let same_ws_peers: Vec<String> = if umbrella {
+            Vec::new()
+        } else {
+            awareness
+                .peers_in_repo
+                .iter()
+                .filter(|p| {
+                    p.same_workspace
+                        && p.status == crate::model::AgentStatus::Working
+                        && !crate::store::paths_disjoint(&agent.claimed_paths, &p.claimed_paths)
+                })
+                .map(|p| p.id.clone())
+                .collect()
+        };
 
         if agent.status == crate::model::AgentStatus::Working && !same_ws_peers.is_empty() {
-            // Immediately alert existing working agents in the same workspace that a working peer arrived.
+            // Inform existing working agents with overlapping scope (non-urgent so it never interrupts exec wait_ms).
             self.emit(RelayEvent {
                 id: new_evt_id(),
                 kind: "workspace.busy".to_string(),
                 repo_id: agent.repo_id.clone(),
                 source_agent: Some(agent.id.clone()),
                 target_agents: same_ws_peers,
-                urgent: true,
+                urgent: false,
                 summary: format!(
                     "WORKSPACE_BUSY: '{}' checked into your workspace ({}) — {}",
                     agent.name,
@@ -319,6 +328,7 @@ pub fn build_hub_router(core: Arc<HubCore>) -> Router {
         .route("/api/status", post(api_status))
         .route("/api/agents", get(api_list_agents))
         .route("/api/agents/query", post(api_query_agents))
+        .route("/api/agents/{agent_id}", get(api_get_agent))
         .route("/api/awareness/{agent_id}", get(api_awareness))
         .route("/api/messages", post(api_send_message))
         .route("/api/messages/query", post(api_list_messages))
@@ -443,6 +453,25 @@ async fn api_query_agents(
     }
     match core.query_agents(&q) {
         Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_get_agent(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(agent_id): Path<String>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.get_agent(&agent_id) {
+        Ok(Some(res)) => Json(res).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        )
+            .into_response(),
         Err(e) => err_resp(e),
     }
 }

@@ -111,6 +111,14 @@ impl JobRunner {
             .stderr(Stdio::piped())
             .envs(&req.env);
 
+        // Fallback SSH agent auto-discovery when daemon wasn't launched with SSH_AUTH_SOCK.
+        if !req.env.contains_key("SSH_AUTH_SOCK")
+            && std::env::var_os("SSH_AUTH_SOCK").is_none()
+            && let Some(sock) = discover_ssh_auth_sock()
+        {
+            cmd.env("SSH_AUTH_SOCK", sock);
+        }
+
         // Place child in its own session / process group so killpg terminates the whole tree.
         unsafe {
             cmd.pre_exec(|| {
@@ -344,8 +352,10 @@ impl JobRunner {
                         break;
                     }
                     evt = urgent_rx.recv() => {
+                        // Only urgent direct/ask/reply messages interrupt an exec grace window;
+                        // passive alerts like `workspace.busy` must never interrupt commands.
                         if let Ok(e) = evt
-                            && e.urgent && e.matches_agent(&req.agent_id, &repo_id) && !e.kind.starts_with("job.") {
+                            && e.urgent && e.matches_agent(&req.agent_id, &repo_id) && e.kind.starts_with("msg.") {
                                 interrupted_by_event = Some(e);
                                 break;
                             }
@@ -520,6 +530,15 @@ where
             }
         }
     })
+}
+
+fn discover_ssh_auth_sock() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let candidates = [
+        home.join("Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"),
+        home.join(".1password/agent.sock"),
+    ];
+    candidates.into_iter().find(|p| p.exists())
 }
 
 fn prune_finished_jobs(jobs: &mut HashMap<String, Arc<ManagedJob>>) {

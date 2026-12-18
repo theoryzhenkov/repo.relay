@@ -16,7 +16,7 @@ summary: "relay v1 architecture: Hub/Node topology, MCP tool surface, non-blocki
 
 | Category | Tools |
 | :--- | :--- |
-| Presence & Discovery | `checkin`, `peers_list`, `status_set` |
+| Presence & Discovery | `checkin`, `peers_list`, `peer_inspect`, `status_set` |
 | Messaging | `msg_send`, `msg_ask`, `msg_reply`, `msg_list` |
 | Durable Tasks | `task_create`, `task_update`, `task_list` |
 | Shared Context | `ctx_set`, `ctx_get`, `ctx_list` |

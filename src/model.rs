@@ -60,6 +60,16 @@ pub struct AgentRecord {
     pub bookmark: Option<String>,
     pub cwd: String,
     pub status: AgentStatus,
+    /// Ground-truth harness turn lifecycle (e.g. "running", "waiting_subagent", "idle", "closed", "offline").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub pending_permission: bool,
+    /// Auto-refreshed snippet/title of the peer's latest harness turn (separate from agent-written `summary`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default)]
@@ -87,12 +97,31 @@ pub struct PeerSummary {
     pub same_workspace: bool,
     pub status: AgentStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub pending_permission: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default)]
     pub claimed_paths: Vec<String>,
     #[serde(default)]
     pub active_jobs: Vec<String>,
     pub last_seen: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerInspectResponse {
+    pub peer: AgentRecord,
+    #[serde(default)]
+    pub running_jobs: Vec<JobSnapshot>,
+    #[serde(default)]
+    pub recent_jobs: Vec<JobSnapshot>,
+    #[serde(default)]
+    pub pending_asks: Vec<PendingAsk>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +311,9 @@ pub struct CheckinRequest {
     /// If true, keep an existing non-UUID agent name instead of replacing it (used by background sync).
     #[serde(default)]
     pub preserve_existing_name: bool,
+    /// If true, keep an existing checked-in workspace/cwd/repo_id instead of overwriting with orchestrator's initial cwd.
+    #[serde(default)]
+    pub preserve_existing_workspace: bool,
     /// If true, merge supplied aliases into existing aliases instead of replacing.
     #[serde(default)]
     pub merge_aliases: bool,
@@ -290,6 +322,14 @@ pub struct CheckinRequest {
     pub workspace: WorkspaceInfo,
     #[serde(default)]
     pub status: Option<AgentStatus>,
+    #[serde(default)]
+    pub turn_state: Option<String>,
+    #[serde(default)]
+    pub last_turn_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub pending_permission: Option<bool>,
+    #[serde(default)]
+    pub last_activity: Option<String>,
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
@@ -330,6 +370,14 @@ pub struct StatusUpdateRequest {
     /// If true, only apply `status` when the agent's current status is `Working` (preserves explicit `Waiting`/`Offline`).
     #[serde(default)]
     pub only_if_working: bool,
+    #[serde(default)]
+    pub turn_state: Option<String>,
+    #[serde(default)]
+    pub last_turn_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub pending_permission: Option<bool>,
+    #[serde(default)]
+    pub last_activity: Option<String>,
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]

@@ -35,6 +35,7 @@ export default function contribute(server: PluginServerContext) {
       workspaceId: request.workspaceId,
       provider: request.provider,
       status: "idle",
+      turnState: "idle",
     });
 
     return {
@@ -49,7 +50,7 @@ export default function contribute(server: PluginServerContext) {
         ? {
             appendSystemPrompt: [
               ...(request.appendSystemPrompt ?? []),
-              `Your relay coordination agent_id is "${request.agentId}". Use Relay MCP (\`peers_list\`, \`msg_send\`, \`msg_ask\`, \`msg_reply\`) for all peer discovery and agent-to-agent messaging, and \`exec\` for commands so you stay reachable for live messages.`,
+              `Your relay coordination agent_id is "${request.agentId}". Use Relay MCP (\`peers_list\`, \`peer_inspect\`, \`msg_send\`, \`msg_ask\`, \`msg_reply\`) for all peer discovery and agent-to-agent messaging, and \`exec\` for commands so you stay reachable for live messages.`,
             ],
           }
         : {}),
@@ -80,6 +81,18 @@ export default function contribute(server: PluginServerContext) {
     await bridge.onTurnEnd(agent.id, agent.provider, agent.workspaceId, turnId);
   });
 
+  const stopPermBefore = server.addHook("agent.permission.before", async ({ agent }, { paseo }) => {
+    bridge.attachPaseo(paseo);
+    if (agent.background) return;
+    bridge.onPermissionPending(agent.id, true);
+  });
+
+  const stopPermAfter = server.addHook("agent.permission.after", async ({ agent }, { paseo }) => {
+    bridge.attachPaseo(paseo);
+    if (agent.background) return;
+    bridge.onPermissionPending(agent.id, false);
+  });
+
   const stopClose = server.addHook("agent.close.after", async ({ agent }) => {
     if (agent.background) return;
     bridge.onAgentClose(agent.id);
@@ -94,6 +107,8 @@ export default function contribute(server: PluginServerContext) {
     stopOpen();
     stopTurnBefore();
     stopTurnAfter();
+    stopPermBefore();
+    stopPermAfter();
     stopClose();
     stopArchive();
     bridge.stop();

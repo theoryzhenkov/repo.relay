@@ -1184,3 +1184,173 @@ async fn wake_status_receipts_reconnect_replay_and_notify_on_idle_watchers() {
 
     adapter_task.abort();
 }
+
+#[tokio::test]
+async fn peer_inspect_turn_state_sticky_cwd_disjoint_busy_and_ask_wait_ms() {
+    let umbrella = tempfile::tempdir().unwrap();
+    // Create a child project dir so `umbrella` is recognized as an umbrella container dir.
+    std::fs::create_dir_all(umbrella.path().join("prj.alpha")).unwrap();
+    let repo_dir = tempfile::tempdir().unwrap();
+    let umbrella_cwd = umbrella.path().to_string_lossy().to_string();
+    let repo_cwd = repo_dir.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let sid_a = mcp_init(&http, &url).await;
+    let sid_b = mcp_init(&http, &url).await;
+
+    // 1. Umbrella dir: two working agents in an umbrella container dir do NOT trigger WORKSPACE_BUSY.
+    mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "checkin",
+        json!({ "agent_id": "aaaa1111-0000-0000-0000-000000000001", "name": "alpha", "cwd": umbrella_cwd }),
+    )
+    .await;
+    let b_umb = mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "checkin",
+        json!({ "agent_id": "bbbb2222-0000-0000-0000-000000000002", "name": "beta", "cwd": umbrella_cwd }),
+    )
+    .await;
+    assert_eq!(
+        b_umb["awareness"]["workspace_busy"],
+        json!(false),
+        "umbrella container dir must not trigger WORKSPACE_BUSY"
+    );
+
+    // 2. Sticky cwd: Agent A checks into repo_cwd; background sync with preserve_existing_workspace=true
+    // passing umbrella_cwd must NOT snap Agent A's cwd/repo_id back to umbrella_cwd!
+    mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "checkin",
+        json!({
+            "agent_id": "aaaa1111-0000-0000-0000-000000000001",
+            "cwd": repo_cwd,
+            "claimed_paths": ["packages/brand/**"]
+        }),
+    )
+    .await;
+    let synced: Value = http
+        .post(format!("{}/api/checkin", url))
+        .json(&json!({
+            "agent_id": "aaaa1111-0000-0000-0000-000000000001",
+            "name": "umbrella-alias",
+            "aliases": ["brand-ws", "workspace:brand-ws"],
+            "preserve_existing_name": true,
+            "preserve_existing_workspace": true,
+            "merge_aliases": true,
+            "cwd": umbrella_cwd,
+            "turn_state": "running",
+            "pending_permission": true,
+            "last_activity": "Building brand CSS tokens"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let repo_cwd_canon = std::fs::canonicalize(repo_dir.path())
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(synced["agent"]["cwd"], json!(repo_cwd_canon));
+    assert_eq!(synced["agent"]["turn_state"], json!("running"));
+    assert_eq!(synced["agent"]["pending_permission"], json!(true));
+    assert_eq!(
+        synced["agent"]["last_activity"],
+        json!("Building brand CSS tokens")
+    );
+
+    // 3. Disjoint claimed_paths in the same non-umbrella directory suppresses WORKSPACE_BUSY!
+    let b_disjoint = mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "checkin",
+        json!({
+            "agent_id": "bbbb2222-0000-0000-0000-000000000002",
+            "cwd": repo_cwd,
+            "claimed_paths": ["apps/docs/**"]
+        }),
+    )
+    .await;
+    assert_eq!(
+        b_disjoint["awareness"]["workspace_busy"],
+        json!(false),
+        "disjoint claimed_paths must not trigger WORKSPACE_BUSY"
+    );
+
+    // 4. peer_inspect resolves by short ID prefix and returns turn_state, last_activity, and jobs.
+    let inspected = mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "peer_inspect",
+        json!({ "to": "aaaa1111" }),
+    )
+    .await;
+    assert_eq!(inspected["peer"]["name"], json!("alpha"));
+    assert_eq!(inspected["peer"]["turn_state"], json!("running"));
+    assert_eq!(inspected["peer"]["pending_permission"], json!(true));
+    assert_eq!(
+        inspected["peer"]["last_activity"],
+        json!("Building brand CSS tokens")
+    );
+
+    // 5. msg_ask with wait_ms returns a fast reply inline in 1 call!
+    let http_b = http.clone();
+    let url_b = url.clone();
+    let sid_b_clone = sid_b.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let inbox = mcp_call(
+            &http_b,
+            &url_b,
+            &sid_b_clone,
+            "msg_list",
+            json!({ "unread_only": true }),
+        )
+        .await;
+        let tid = inbox["messages"][0]["thread_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        mcp_call(
+            &http_b,
+            &url_b,
+            &sid_b_clone,
+            "msg_reply",
+            json!({ "thread_id": tid, "body": "Fast inline answer!" }),
+        )
+        .await;
+    });
+
+    let asked = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "msg_ask",
+        json!({
+            "to": "beta",
+            "question": "Quick diagnostic?",
+            "wait_ms": 4000
+        }),
+    )
+    .await;
+    assert_eq!(asked["reply"]["body"], json!("Fast inline answer!"));
+}

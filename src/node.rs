@@ -3,10 +3,10 @@ use crate::mcp;
 use crate::model::{
     AgentRecord, AgentStatus, AgentWaitState, AskWatcherRecord, CheckinRequest, CheckinResponse,
     ContextEntry, ContextSummary, CreateTaskRequest, ExecRequest, HubSendMessageResult,
-    JobSnapshot, ListMessagesQuery, ListTasksQuery, MessagePriority, MessageRecord, PeersListQuery,
-    PendingAsk, RelayEvent, SendMessageRequest, SendMessageResponse, SetContextRequest,
-    SituationalAwareness, StatusUpdateRequest, TaskRecord, UnreadWakeup, UpdateTaskRequest,
-    WaitingJob, WakeReceiptRequest, WakeStatus, WakeTarget,
+    JobSnapshot, JobStatus, ListMessagesQuery, ListTasksQuery, MessagePriority, MessageRecord,
+    PeerInspectResponse, PeersListQuery, PendingAsk, RelayEvent, SendMessageRequest,
+    SendMessageResponse, SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord,
+    UnreadWakeup, UpdateTaskRequest, WaitingJob, WakeReceiptRequest, WakeStatus, WakeTarget,
 };
 use crate::repo;
 use crate::runner::{ExecResult, JobRunner};
@@ -50,6 +50,40 @@ struct PersistedNodeState {
     local_agents: HashMap<String, String>,
     #[serde(default)]
     agent_cwds: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct NodeCheckinInput {
+    pub agent_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub aliases: Option<Vec<String>>,
+    #[serde(default)]
+    pub preserve_existing_name: bool,
+    #[serde(default)]
+    pub preserve_existing_workspace: bool,
+    #[serde(default)]
+    pub merge_aliases: bool,
+    #[serde(default)]
+    pub role: Option<String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub status: Option<AgentStatus>,
+    #[serde(default)]
+    pub turn_state: Option<String>,
+    #[serde(default)]
+    pub last_turn_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub pending_permission: Option<bool>,
+    #[serde(default)]
+    pub last_activity: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub claimed_paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub wake: Option<WakeTarget>,
 }
 
 #[derive(Clone)]
@@ -200,34 +234,26 @@ impl NodeState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn checkin(
-        &self,
-        agent_id: String,
-        name: Option<String>,
-        aliases: Option<Vec<String>>,
-        preserve_existing_name: bool,
-        merge_aliases: bool,
-        role: Option<String>,
-        cwd: String,
-        status: Option<AgentStatus>,
-        summary: Option<String>,
-        claimed_paths: Option<Vec<String>>,
-        wake_target: Option<WakeTarget>,
-    ) -> Result<CheckinResponse> {
-        let ws = repo::inspect_workspace(&cwd, &self.host).await;
-        let active_jobs = self.runner.active_job_summaries(&agent_id);
+    pub async fn checkin(&self, input: NodeCheckinInput) -> Result<CheckinResponse> {
+        let ws = repo::inspect_workspace(&input.cwd, &self.host).await;
+        let active_jobs = self.runner.active_job_summaries(&input.agent_id);
+        let agent_id = input.agent_id.clone();
         let req = CheckinRequest {
-            id: agent_id.clone(),
-            name,
-            aliases,
-            preserve_existing_name,
-            merge_aliases,
-            role,
-            workspace: ws.clone(),
-            status,
-            summary,
-            claimed_paths,
+            id: input.agent_id,
+            name: input.name,
+            aliases: input.aliases,
+            preserve_existing_name: input.preserve_existing_name,
+            preserve_existing_workspace: input.preserve_existing_workspace,
+            merge_aliases: input.merge_aliases,
+            role: input.role,
+            workspace: ws,
+            status: input.status,
+            turn_state: input.turn_state,
+            last_turn_at: input.last_turn_at,
+            pending_permission: input.pending_permission,
+            last_activity: input.last_activity,
+            summary: input.summary,
+            claimed_paths: input.claimed_paths,
             active_jobs: Some(active_jobs),
         };
 
@@ -240,12 +266,108 @@ impl NodeState {
             } => remote_post(http, base_url, token.as_deref(), "/api/checkin", &req).await?,
         };
 
-        self.ensure_local_agent(&agent_id, Some(&resp.agent.repo_id), Some(&cwd));
-        if let Some(wt) = wake_target {
+        // Use the persisted agent's effective repo_id and cwd (honoring preserve_existing_workspace).
+        self.ensure_local_agent(&agent_id, Some(&resp.agent.repo_id), Some(&resp.agent.cwd));
+        if let Some(wt) = input.wake {
             self.wake.set_target(&agent_id, wt);
         }
 
         Ok(resp)
+    }
+
+    pub async fn get_agent(&self, identifier: &str) -> Result<Option<AgentRecord>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.get_agent(identifier),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let url = format!(
+                    "{}/api/agents/{}",
+                    base_url.trim_end_matches('/'),
+                    url_encode(identifier)
+                );
+                let mut builder = http.get(&url);
+                if let Some(tok) = token.as_deref() {
+                    builder = builder.bearer_auth(tok);
+                }
+                let resp = builder.send().await?;
+                if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                Ok(Some(parse_response(resp).await?))
+            }
+        }
+    }
+
+    pub async fn inspect_peer(&self, identifier: &str) -> Result<PeerInspectResponse> {
+        let peer = self
+            .get_agent(identifier)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("peer '{}' not found", identifier))?;
+        let all_jobs = self.runner.list_jobs(Some(&peer.id), false);
+        let mut running_jobs = Vec::new();
+        let mut recent_jobs = Vec::new();
+        for j in all_jobs {
+            if j.status == JobStatus::Running {
+                running_jobs.push(j);
+            } else {
+                recent_jobs.push(j);
+            }
+        }
+        recent_jobs.truncate(5);
+        let pending_asks = self.list_pending_asks(&peer.id).await.unwrap_or_default();
+        Ok(PeerInspectResponse {
+            peer,
+            running_jobs,
+            recent_jobs,
+            pending_asks,
+        })
+    }
+
+    pub async fn ask_with_grace(
+        &self,
+        req: SendMessageRequest,
+        wait_ms: u64,
+    ) -> Result<(SendMessageResponse, Option<MessageRecord>)> {
+        let capped = wait_ms.min(30_000);
+        if capped == 0 {
+            let res = self.send_message(req).await?;
+            return Ok((res, None));
+        }
+
+        let from_agent = req.from_agent.clone();
+        let mut rx = self.event_tx.subscribe();
+        let res = self.send_message(req).await?;
+        let Some(ref thread_id) = res.message.thread_id else {
+            return Ok((res, None));
+        };
+
+        let deadline = tokio::time::sleep(Duration::from_millis(capped));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = &mut deadline => return Ok((res, None)),
+                evt = rx.recv() => {
+                    match evt {
+                        Ok(e) if e.kind == "msg.reply" => {
+                            let et = e.payload.get("thread_id").and_then(|v| v.as_str());
+                            let from_other = e.source_agent.as_deref() != Some(from_agent.as_str());
+                            if et == Some(thread_id.as_str()) && from_other
+                                && let Ok(reply_msg) = serde_json::from_value::<MessageRecord>(e.payload)
+                            {
+                                // Drain the duplicate alert for this reply since we're returning it inline.
+                                let _ = self.wake.drain_alerts(&from_agent);
+                                return Ok((res, Some(reply_msg)));
+                            }
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => return Ok((res, None)),
+                    }
+                }
+            }
+        }
     }
 
     pub async fn update_status(&self, mut req: StatusUpdateRequest) -> Result<AgentRecord> {
@@ -817,6 +939,10 @@ impl NodeState {
                 agent_id,
                 status: None,
                 only_if_working: false,
+                turn_state: None,
+                last_turn_at: None,
+                pending_permission: None,
+                last_activity: None,
                 summary: None,
                 claimed_paths: None,
                 active_jobs: Some(active_jobs),
@@ -949,6 +1075,7 @@ pub fn build_node_router(state: Arc<NodeState>) -> Router {
         .route("/api/agents/{agent_id}/turn-start", post(node_turn_start))
         .route("/api/agents", get(node_list_agents))
         .route("/api/agents/query", post(node_query_agents))
+        .route("/api/peers/{identifier}/inspect", get(node_inspect_peer))
         .route("/api/messages", post(node_send_message))
         .route("/api/messages/query", post(node_list_messages))
         .route("/api/messages/{message_id}/ack-wake", post(node_ack_wake))
@@ -1149,50 +1276,21 @@ fn err_resp(err: anyhow::Error) -> Response {
         .into_response()
 }
 
-#[derive(Deserialize)]
-struct NodeCheckinBody {
-    agent_id: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    aliases: Option<Vec<String>>,
-    #[serde(default)]
-    preserve_existing_name: bool,
-    #[serde(default)]
-    merge_aliases: bool,
-    #[serde(default)]
-    role: Option<String>,
-    cwd: String,
-    #[serde(default)]
-    status: Option<AgentStatus>,
-    #[serde(default)]
-    summary: Option<String>,
-    #[serde(default)]
-    claimed_paths: Option<Vec<String>>,
-    #[serde(default)]
-    wake: Option<WakeTarget>,
-}
-
 async fn node_checkin(
     State(st): State<Arc<NodeState>>,
-    Json(req): Json<NodeCheckinBody>,
+    Json(req): Json<NodeCheckinInput>,
 ) -> Response {
-    match st
-        .checkin(
-            req.agent_id,
-            req.name,
-            req.aliases,
-            req.preserve_existing_name,
-            req.merge_aliases,
-            req.role,
-            req.cwd,
-            req.status,
-            req.summary,
-            req.claimed_paths,
-            req.wake,
-        )
-        .await
-    {
+    match st.checkin(req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_inspect_peer(
+    State(st): State<Arc<NodeState>>,
+    Path(identifier): Path<String>,
+) -> Response {
+    match st.inspect_peer(&identifier).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => err_resp(e),
     }
