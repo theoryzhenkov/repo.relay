@@ -330,6 +330,7 @@ export class RelayBridge {
     if (!this.paseo.agents?.list) return;
     try {
       const res = await this.paseo.agents.list({ limit: 100 });
+      let synced = 0;
       for (const raw of res.entries ?? []) {
         const a = raw?.agent ?? raw;
         if (!a?.id || !a.cwd || a.background || a.archivedAt) continue;
@@ -342,9 +343,13 @@ export class RelayBridge {
           provider: a.provider,
           status,
         });
+        synced++;
       }
-    } catch {
-      // ignore transient paseo RPC errors
+      console.log(
+        `[paseo-relay] synced ${synced} agent(s) across ${this.workspaceCache.size} workspace(s)`,
+      );
+    } catch (err) {
+      console.error("[paseo-relay] syncAllPaseoAgents failed:", err);
     }
   }
 

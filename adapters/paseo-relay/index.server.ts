@@ -6,7 +6,8 @@ export default function contribute(server: PluginServerContext) {
   const bridge = new RelayBridge();
   bridge.start();
 
-  server.handle(waitStatesSubscription, (_input, { push, signal }) => {
+  server.handle(waitStatesSubscription, (_input, { paseo, push, signal }) => {
+    bridge.attachPaseo(paseo);
     const unsub = bridge.subscribeWaitStates((event) => {
       if (!signal.aborted) {
         void push(event);
