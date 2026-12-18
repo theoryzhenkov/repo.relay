@@ -100,7 +100,11 @@ impl WakeManager {
                                         .map(|s| s.to_string()),
                                 },
                             );
-                            mgr.trigger_wake(&aid, &evt);
+                            // `workspace.busy` is passive-only (piggybacked in `_alerts`),
+                            // never an active push-wake that interrupts idle or waiting agents.
+                            if evt.kind != "workspace.busy" {
+                                mgr.trigger_wake(&aid, &evt);
+                            }
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {

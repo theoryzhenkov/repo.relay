@@ -24,6 +24,7 @@ export interface PaseoAgentSnapshotLike {
   provider?: string;
   title?: string | null;
   status?: string;
+  waitingOn?: number;
   background?: boolean;
   archivedAt?: string | null;
 }
@@ -36,6 +37,7 @@ export interface PaseoAgentListEntryLike {
   provider?: string;
   title?: string | null;
   status?: string;
+  waitingOn?: number;
   background?: boolean;
   archivedAt?: string | null;
 }
@@ -156,7 +158,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_DELIVERED_CACHE = 500;
 
 function isWakeableEventKind(kind: string): boolean {
-  if (kind.startsWith("msg.") || kind === "workspace.busy") return true;
+  // Never push-wake agents on `workspace.busy`: newcomers get it synchronously in `checkin`,
+  // and actively running peers see it passively via MCP `_alerts` / PreInvocation without
+  // waking idle agents or orchestrators waiting on subagents.
+  if (kind.startsWith("msg.")) return true;
   if (kind === "job.exited" || kind === "job.pattern_matched" || kind === "job.idle") return true;
   if (kind === "task.created") return true;
   return false;
@@ -334,7 +339,12 @@ export class RelayBridge {
       for (const raw of res.entries ?? []) {
         const a = raw?.agent ?? raw;
         if (!a?.id || !a.cwd || a.background || a.archivedAt) continue;
-        const status: "working" | "idle" = a.status === "running" ? "working" : "idle";
+        const status: "working" | "waiting" | "idle" =
+          a.status === "running"
+            ? (a.waitingOn ?? 0) > 0
+              ? "waiting"
+              : "working"
+            : "idle";
         await this.syncAgentRegistration({
           id: a.id,
           cwd: a.cwd,
@@ -768,10 +778,6 @@ export class RelayBridge {
       }
 
       const isMidTurn = this.activeTurns.has(agentId);
-      // Never wake an idle agent just because another peer checked into the workspace.
-      if (event.kind === "workspace.busy" && !isMidTurn) {
-        continue;
-      }
       const provider = this.agentProviders.get(agentId) ?? "";
       const hasPreInvocationHook = provider.startsWith("antigravity");
 

@@ -18,7 +18,12 @@ interface RelayEvent {
   payload: Record<string, unknown>;
 }
 
-const WAKE_PREFIXES = ["msg.", "job.", "workspace.", "task."];
+function isWakeableEventKind(kind: string): boolean {
+  if (kind.startsWith("msg.")) return true;
+  if (kind === "job.exited" || kind === "job.pattern_matched" || kind === "job.idle") return true;
+  if (kind === "task.created") return true;
+  return false;
+}
 
 export default function relayExtension(pi: any) {
   const nodeUrl = (process.env.RELAY_NODE_URL ?? "http://127.0.0.1:7421").replace(/\/+$/, "");
@@ -38,7 +43,7 @@ export default function relayExtension(pi: any) {
         const text = typeof ev.data === "string" ? ev.data : String(ev.data);
         try {
           const event = JSON.parse(text) as RelayEvent;
-          if (!WAKE_PREFIXES.some((p) => event.kind.startsWith(p))) return;
+          if (!isWakeableEventKind(event.kind)) return;
           const body =
             typeof event.payload?.body === "string" ? `\n\n${event.payload.body}` : "";
           const tail =
