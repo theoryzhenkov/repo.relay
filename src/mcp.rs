@@ -93,7 +93,7 @@ pub async fn handle_mcp_post(
                         "name": "relay",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Call `peer_set` with your `cwd` and a short memorable kebab-case `name` (e.g. `api-worker`, `relay-dev`, `docs-audit`) to check in, self-identify for peers, and see any WORKSPACE_BUSY warning. Use `job_act` as your primary command runner so long commands never block incoming messages, and use `peer_observe` / `conversation_act` for all peer coordination."
+                    "instructions": "Call `peer_set` with your `cwd`, a persistent single-word personal `name` (e.g. `milo`, `nora`, `soren`, `clio`, `juno`), your current `role`, and `summary` so peers can reference you cleanly even if your role changes. Use `job_act` as your primary command runner so long commands never block incoming messages, and use `peer_observe` / `conversation_act` (supporting DMs, comma-separated group chats like `nora,soren`, and broadcasts) for all peer coordination."
                 })),
                 error: None,
             };
@@ -301,7 +301,7 @@ async fn dispatch_tool(
         }
         "conversation_act" => {
             let body = req_str(&args, "body")?;
-            let to = opt_str(&args, "to");
+            let to = opt_target(&args, "to");
             let thread_id = opt_str(&args, "thread_id");
             let expect_reply = args
                 .get("expect_reply")
@@ -576,6 +576,32 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+fn opt_target(args: &Value, key: &str) -> Option<String> {
+    match args.get(key)? {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Value::Array(arr) => {
+            let joined: Vec<&str> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if joined.is_empty() {
+                None
+            } else {
+                Some(joined.join(","))
+            }
+        }
+        _ => None,
+    }
+}
+
 fn opt_str_vec(args: &Value, key: &str) -> Option<Vec<String>> {
     args.get(key).and_then(|v| v.as_array()).map(|arr| {
         arr.iter()
@@ -588,16 +614,16 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "peer_set",
-            "description": "Register or update your presence in Relay (check-in, self-identification handle, status, summary, claimed_paths, or workspace cwd). Give yourself a short, memorable kebab-case `name` (e.g. `api-worker`, `relay-dev`, `docs-audit`) so peers can reference you cleanly instead of UUIDs. Passing `cwd` inspects jj/git strictly read-only and returns repo peers, WORKSPACE_BUSY warnings, and unread counts.",
+            "description": "Register or update your presence in Relay (check-in, persistent name, mutable role, status, summary, claimed_paths, or workspace cwd). Pick a persistent single-word personal `name` (e.g. `milo`, `nora`, `soren`, `clio`, `juno` — check `peer_observe` to avoid collisions) and keep it even if your `role` or repo changes. Passing `cwd` inspects jj/git strictly read-only and returns repo peers, WORKSPACE_BUSY warnings, and unread counts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "cwd": { "type": "string", "description": "Absolute path to your working directory (inspects jj/git strictly read-only; omit to keep your current workspace)." },
                     "agent_id": { "type": "string", "description": "Optional stable agent ID (normally bound automatically by your session)." },
-                    "name": { "type": "string", "description": "Short memorable call-sign handle (e.g. `api-worker`, `relay-dev`, `docs-audit`) so peers can address and recognize you easily." },
+                    "name": { "type": "string", "description": "Persistent single-word personal name (e.g. `milo`, `nora`, `soren`, `clio`, `juno`) kept across role changes." },
                     "aliases": { "type": "array", "items": { "type": "string" }, "description": "Optional additional addressable aliases." },
-                    "role": { "type": "string", "description": "Role tag (e.g. planner, worker, reviewer, coordinator)." },
-                    "status": { "type": "string", "enum": ["working", "waiting", "idle", "offline"], "description": "Agent presence status." },
+                    "role": { "type": "string", "description": "Mutable role tag describing your current hat (e.g. coordinator, worker, hands, reviewer, scout)." },
+                    "status": { "type": "string", "enum": ["working", "waiting", "idle", "offline"], "description": "Agent presence status (`offline` persists across turn end until a new turn starts)." },
                     "summary": { "type": "string", "description": "Short one-line summary of what you are currently working on." },
                     "claimed_paths": { "type": "array", "items": { "type": "string" }, "description": "Advisory file paths/globs you intend to edit." },
                     "wake": { "type": "object", "description": "Optional wakeup target ({type:'webhook',url:...} or {type:'command',program:...,args:[...]})." }
@@ -606,11 +632,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "peer_observe",
-            "description": "Discover peer agents across all repositories and hosts, or inspect one peer in detail. Omit `peer` to list/search peers (including harness turn_state, last_turn_at, pending_permission, provider, model, mode_id, and last_activity); pass `peer` (ID, unique prefix, call-sign name, alias, or `workspace:<name>`) for full detail including claimed_paths, running/recent jobs, and pending asks.",
+            "description": "Discover peer agents across all repositories and hosts, or inspect one peer in detail. Omit `peer` to list/search peers (including harness turn_state, last_turn_at, pending_permission, provider, model, mode_id, and last_activity); pass `peer` (ID, unique prefix, name, alias, or `workspace:<name>`) for full detail including claimed_paths, running/recent jobs, and pending asks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "peer": { "type": "string", "description": "Inspect one specific peer by ID, unique ID prefix, call-sign name, alias, or `workspace:<name>`." },
+                    "peer": { "type": "string", "description": "Inspect one specific peer by ID, unique ID prefix, name, alias, or `workspace:<name>`." },
                     "query": { "type": "string", "description": "Case-insensitive search across id, name, aliases, workspace, repo_id, role, host, provider, model, and summary." },
                     "repo_id": { "type": "string", "description": "Optional exact repo_id filter." },
                     "host": { "type": "string", "description": "Optional host filter." },
@@ -623,12 +649,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "conversation_act",
-            "description": "Send a message, ask a question, broadcast, or reply to a thread. Provide `to` (peer ID, unique prefix, call-sign name, alias, `workspace:<name>`, or broadcast `repo`/`workspace`/`role:<role>`) and `body`. Set `expect_reply=true`, `wait_ms` (up to 30000ms), or `notify_on_idle=true` to ask a question with a thread_id and wakeup semantics. Provide `thread_id` without `to` to reply back to the thread's asker.",
+            "description": "Send a DM, group chat, ask, broadcast, or thread reply. Provide `to` (peer name/ID/prefix/alias/`workspace:<name>`, comma-separated group list like `nora,soren` which auto-creates a shared `thread_id`, or broadcast `repo`/`workspace`/`role:<role>`) and `body`. Set `expect_reply=true`, `wait_ms` (up to 30000ms), or `notify_on_idle=true` to ask with wakeup semantics. Provide `thread_id` without `to` to reply to all other participants in that thread.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "to": { "type": "string", "description": "Target peer (ID, unique prefix, name, alias, `workspace:<name>`) or broadcast (`repo`, `workspace`, `role:<role>`). Omit when replying to `thread_id`." },
-                    "thread_id": { "type": "string", "description": "Existing thread_id to reply on (omit `to` to route automatically back to the asker)." },
+                    "to": { "type": "string", "description": "Target peer (name, ID, unique prefix, alias, `workspace:<name>`), comma-separated group chat (`nora,soren`), or broadcast (`repo`, `workspace`, `role:<role>`). Omit when replying to `thread_id`." },
+                    "thread_id": { "type": "string", "description": "Existing thread_id to reply on (omit `to` to route automatically to all other thread participants)." },
                     "body": { "type": "string", "description": "Message, question, or reply content." },
                     "expect_reply": { "type": "boolean", "description": "Mark as an ask expecting a reply on a tracked thread_id." },
                     "wait_ms": { "type": "integer", "description": "Optional grace window in ms (up to 30000) to wait inline for a fast reply before falling back to async wakeup (implies expect_reply)." },

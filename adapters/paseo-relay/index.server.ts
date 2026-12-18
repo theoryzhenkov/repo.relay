@@ -49,7 +49,7 @@ export default function contribute(server: PluginServerContext) {
         ? {
             appendSystemPrompt: [
               ...(request.appendSystemPrompt ?? []),
-              `Your relay coordination agent_id is "${request.agentId}". Early in your session, self-identify with a short memorable kebab-case handle via \`peer_set\` (e.g. \`name: "api-worker"\` or \`name: "relay-dev"\`, plus \`summary\`) so peers and humans can address you cleanly instead of UUIDs. Use Relay MCP (\`peer_observe\`, \`conversation_act\`, \`conversation_observe\`) for all peer discovery and messaging, and \`job_act\` for commands so you stay reachable for live messages.`,
+              `Your relay coordination agent_id is "${request.agentId}". Early in your session, self-identify with a persistent single-word personal name via \`peer_set\` (e.g. \`name: "milo"\`, \`"nora"\`, \`"soren"\`, \`"clio"\`, \`"juno"\`, plus mutable \`role\` and \`summary\`) so peers and humans can address you cleanly even as your role changes. Use Relay MCP (\`peer_observe\`, \`conversation_act\` including group chats like \`to: "nora,soren"\`, \`conversation_observe\`) for all peer discovery and messaging, and \`job_act\` for commands so you stay reachable for live messages.`,
             ],
           }
         : {}),

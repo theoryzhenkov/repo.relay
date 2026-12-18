@@ -1734,3 +1734,181 @@ async fn harness_provider_model_mode_roundtrip_and_preserved_across_peer_set() {
     assert_eq!(inspected2["peer"]["mode_id"], json!("bypassPermissions"));
     assert_eq!(inspected2["peer"]["thinking_option_id"], json!("high"));
 }
+
+#[tokio::test]
+async fn group_chat_threads_participant_replies_and_sticky_offline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "host-a".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let sid_milo = mcp_init(&http, &url).await;
+    let sid_nora = mcp_init(&http, &url).await;
+    let sid_soren = mcp_init(&http, &url).await;
+    let sid_bystander = mcp_init(&http, &url).await;
+
+    for (sid, id, name) in [
+        (&sid_milo, "milo-1111", "milo"),
+        (&sid_nora, "nora-2222", "nora"),
+        (&sid_soren, "soren-3333", "soren"),
+        (&sid_bystander, "clio-4444", "clio"),
+    ] {
+        mcp_call(
+            &http,
+            &url,
+            sid,
+            "peer_set",
+            json!({ "agent_id": id, "name": name, "cwd": cwd }),
+        )
+        .await;
+    }
+
+    // 1. Milo starts a 3-agent group chat with `to: "nora,soren"` -> auto-creates a shared thread_id
+    let start = mcp_call(
+        &http,
+        &url,
+        &sid_milo,
+        "conversation_act",
+        json!({ "to": "nora,soren", "body": "Let's align on the API shape." }),
+    )
+    .await;
+    let tid = start["thread_id"]
+        .as_str()
+        .expect("group chat must auto-create thread_id")
+        .to_string();
+    let mut targets = start["resolved_targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    targets.sort();
+    assert_eq!(targets, vec!["nora-2222", "soren-3333"]);
+
+    // 2. Nora replies on `thread_id` without `to` -> routes to BOTH milo AND soren (not clio!)
+    let nora_reply = mcp_call(
+        &http,
+        &url,
+        &sid_nora,
+        "conversation_act",
+        json!({ "thread_id": tid, "body": "I'll own the schema." }),
+    )
+    .await;
+    let mut nora_targets = nora_reply["resolved_targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    nora_targets.sort();
+    assert_eq!(nora_targets, vec!["milo-1111", "soren-3333"]);
+
+    // 3. Milo (original thread creator) replies on `thread_id` without `to` -> routes to nora + soren,
+    //    NEVER falling back to a "repo" broadcast that would wake bystander clio!
+    let milo_followup = mcp_call(
+        &http,
+        &url,
+        &sid_milo,
+        "conversation_act",
+        json!({ "thread_id": tid, "body": "Great, Soren please review." }),
+    )
+    .await;
+    let mut milo_targets = milo_followup["resolved_targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    milo_targets.sort();
+    assert_eq!(milo_targets, vec!["nora-2222", "soren-3333"]);
+
+    let clio_inbox = mcp_call(
+        &http,
+        &url,
+        &sid_bystander,
+        "conversation_observe",
+        json!({ "unread_only": true }),
+    )
+    .await;
+    assert_eq!(
+        clio_inbox["messages"].as_array().unwrap().len(),
+        0,
+        "bystander outside the group chat must receive zero messages"
+    );
+
+    // 4. Sticky explicit `offline` survives harness onTurnEnd (turn_state=idle/closed),
+    //    and clears only when a brand-new turn starts (turn_started=true).
+    mcp_call(
+        &http,
+        &url,
+        &sid_bystander,
+        "peer_set",
+        json!({ "status": "offline", "summary": "Retired worker" }),
+    )
+    .await;
+    let after_idle: Value = http
+        .post(format!("{}/api/adapter/runtime", url))
+        .json(&json!({
+            "agent_id": "clio-4444",
+            "turn_state": "idle"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        after_idle["status"],
+        json!("offline"),
+        "explicit offline must stay offline when harness reports turn_state=idle"
+    );
+
+    // Hidden from default peer_observe (include_offline defaults to false)
+    let visible = mcp_call(
+        &http,
+        &url,
+        &sid_milo,
+        "peer_observe",
+        json!({ "query": "clio" }),
+    )
+    .await;
+    assert_eq!(visible["peers"].as_array().unwrap().len(), 0);
+
+    // Human starts a new turn -> clears sticky offline back to working/idle lifecycle
+    let resumed: Value = http
+        .post(format!("{}/api/adapter/runtime", url))
+        .json(&json!({
+            "agent_id": "clio-4444",
+            "turn_state": "running",
+            "turn_started": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resumed["status"], json!("working"));
+    let back_to_idle: Value = http
+        .post(format!("{}/api/adapter/runtime", url))
+        .json(&json!({
+            "agent_id": "clio-4444",
+            "turn_state": "idle"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(back_to_idle["status"], json!("idle"));
+}

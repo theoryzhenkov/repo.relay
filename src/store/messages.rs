@@ -1,7 +1,7 @@
 use super::{Store, enum_to_str, parse_dt, str_to_enum};
 use crate::model::{
     AskWatcherRecord, ListMessagesQuery, MessageKind, MessageRecord, PendingAsk,
-    SendMessageRequest, UnreadWakeup,
+    SendMessageRequest, Target, UnreadWakeup,
 };
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
@@ -72,9 +72,14 @@ impl Store {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let id = format!("msg_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let is_group = Target::parse(&req.to_target).is_group();
         let thread_id = match (&req.kind, req.thread_id) {
             (_, Some(t)) => Some(t),
             (MessageKind::Ask, None) => Some(format!(
+                "thr_{}",
+                &Uuid::new_v4().simple().to_string()[..10]
+            )),
+            (_, None) if is_group => Some(format!(
                 "thr_{}",
                 &Uuid::new_v4().simple().to_string()[..10]
             )),
@@ -255,16 +260,48 @@ impl Store {
         Ok(updated > 0)
     }
 
-    pub fn resolve_thread_origin(&self, thread_id: &str) -> Result<Option<(String, String)>> {
+    /// Resolve a thread's repo_id and all distinct participant agent IDs (senders + resolved targets).
+    pub fn resolve_thread_participants(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<(String, Vec<String>)>> {
         let conn = self.conn.lock().expect("store lock poisoned");
-        let row = conn
+        let root_repo: Option<String> = conn
             .query_row(
-                "SELECT repo_id, from_agent FROM messages WHERE thread_id = ?1 ORDER BY created_at ASC LIMIT 1",
+                "SELECT repo_id FROM messages WHERE thread_id = ?1 ORDER BY created_at ASC LIMIT 1",
                 params![thread_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                |r| r.get::<_, String>(0),
             )
             .optional()?;
-        Ok(row)
+        let Some(repo_id) = root_repo else {
+            return Ok(None);
+        };
+
+        let mut seen = std::collections::HashSet::new();
+        let mut participants = Vec::new();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT agent_id FROM (
+                SELECT from_agent AS agent_id, created_at AS ts
+                FROM messages
+                WHERE thread_id = ?1
+                UNION ALL
+                SELECT mt.agent_id AS agent_id, m.created_at AS ts
+                FROM messages m
+                INNER JOIN message_targets mt ON mt.message_id = m.id
+                WHERE m.thread_id = ?1
+            )
+            ORDER BY ts ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![thread_id], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            let aid = r?;
+            if !aid.is_empty() && seen.insert(aid.clone()) {
+                participants.push(aid);
+            }
+        }
+        Ok(Some((repo_id, participants)))
     }
 
     pub fn list_pending_asks(

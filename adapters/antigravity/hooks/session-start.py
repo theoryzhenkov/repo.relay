@@ -45,7 +45,7 @@ def main() -> None:
     awareness = data.get("awareness") or {}
     lines = [
         f"[relay] Checked in as `{handle}` (`{agent_id}`) in repo `{awareness.get('repo_id', '')}`.",
-        "Call `peer_set` early with a short kebab-case `name` (e.g. `api-worker`, `relay-dev`, `docs-audit`) and `summary` so peers can reference you easily. Use `job_act` for commands and `peer_observe` / `conversation_act` for peer coordination.",
+        "Call `peer_set` early with a persistent single-word personal `name` (e.g. `milo`, `nora`, `soren`, `clio`, `juno`) plus mutable `role` and `summary` so peers can reference you cleanly even if your role changes. Use `job_act` for commands and `peer_observe` / `conversation_act` (including group chats like `to: \"nora,soren\"`) for peer coordination.",
     ]
     warning = awareness.get("warning")
     if warning:

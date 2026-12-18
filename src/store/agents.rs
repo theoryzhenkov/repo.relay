@@ -93,13 +93,11 @@ fn derive_effective_status(turn_state: Option<&str>, explicit_status: AgentStatu
         Some("offline") => AgentStatus::Offline,
         Some("running") => AgentStatus::Working,
         Some("waiting_subagent") => AgentStatus::Waiting,
-        Some("idle") | Some("closed") => {
-            if explicit_status == AgentStatus::Waiting {
-                AgentStatus::Waiting
-            } else {
-                AgentStatus::Idle
-            }
-        }
+        Some("idle") | Some("closed") => match explicit_status {
+            AgentStatus::Waiting => AgentStatus::Waiting,
+            AgentStatus::Offline => AgentStatus::Offline,
+            _ => AgentStatus::Idle,
+        },
         _ => explicit_status,
     }
 }
@@ -309,10 +307,15 @@ impl Store {
             .map(|a| a.agent_aliases.clone())
             .unwrap_or_default();
         let role = existing.as_ref().and_then(|a| a.role.clone());
-        let explicit_status = existing
+        let mut explicit_status = existing
             .as_ref()
             .map(|a| a.explicit_status.clone())
             .unwrap_or(AgentStatus::Idle);
+        // When a user or wake starts a brand-new turn on a previously-offline agent, clear the
+        // sticky offline flag so it returns to normal working/idle lifecycle unless it opts out again.
+        if req.turn_started && explicit_status == AgentStatus::Offline {
+            explicit_status = AgentStatus::Working;
+        }
         let summary = existing.as_ref().and_then(|a| a.summary.clone());
         let claimed_paths = existing
             .as_ref()
@@ -638,7 +641,7 @@ impl Store {
         })
     }
 
-    /// Single canonical target resolver used by messaging and inspection.
+    /// Single canonical target resolver used by messaging and inspection (supports comma-separated groups).
     pub(crate) fn resolve_targets(
         &self,
         repo_id: &str,
@@ -646,7 +649,35 @@ impl Store {
         raw_target: &str,
     ) -> Result<Vec<String>> {
         let target = Target::parse(raw_target);
+        self.resolve_parsed_target(repo_id, from_agent, &target, raw_target)
+    }
+
+    fn resolve_parsed_target(
+        &self,
+        repo_id: &str,
+        from_agent: &str,
+        target: &Target,
+        raw_target: &str,
+    ) -> Result<Vec<String>> {
         match target {
+            Target::Group(items) => {
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::new();
+                for sub in items {
+                    let sub_raw = match sub {
+                        Target::Direct(s) | Target::Workspace(s) | Target::BroadcastRole(s) => {
+                            s.as_str()
+                        }
+                        _ => raw_target,
+                    };
+                    for id in self.resolve_parsed_target(repo_id, from_agent, sub, sub_raw)? {
+                        if id != from_agent && seen.insert(id.clone()) {
+                            out.push(id);
+                        }
+                    }
+                }
+                Ok(out)
+            }
             Target::BroadcastRepo => {
                 let repo_agents = self.query_agents(&PeersListQuery {
                     repo_id: Some(repo_id.to_string()),
@@ -683,7 +714,7 @@ impl Store {
             Target::BroadcastRole(role) => {
                 let repo_agents = self.query_agents(&PeersListQuery {
                     repo_id: Some(repo_id.to_string()),
-                    role: Some(role),
+                    role: Some(role.clone()),
                     include_idle: Some(true),
                     include_offline: Some(false),
                     ..Default::default()
@@ -694,7 +725,7 @@ impl Store {
                     .map(|a| a.id)
                     .collect())
             }
-            Target::Workspace(ref ws) => {
+            Target::Workspace(ws) => {
                 let conn = self.conn.lock().expect("store lock poisoned");
                 let all = load_all_agents_ordered(&conn)?;
                 let matches: Vec<String> = all
@@ -709,15 +740,15 @@ impl Store {
                 if !matches.is_empty() {
                     return Ok(matches);
                 }
-                if let Some(found) = match_single_agent(&all, &target) {
+                if let Some(found) = match_single_agent(&all, target) {
                     return Ok(vec![found.id]);
                 }
                 Ok(vec![raw_target.to_string()])
             }
-            Target::Direct(ref needle) => {
+            Target::Direct(needle) => {
                 let conn = self.conn.lock().expect("store lock poisoned");
                 let all = load_all_agents_ordered(&conn)?;
-                if let Some(found) = match_single_agent(&all, &target) {
+                if let Some(found) = match_single_agent(&all, target) {
                     return Ok(vec![found.id]);
                 }
                 Ok(vec![needle.clone()])

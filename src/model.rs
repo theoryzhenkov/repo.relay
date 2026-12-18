@@ -66,11 +66,30 @@ pub enum Target {
     BroadcastRole(String),
     Workspace(String),
     Direct(String),
+    Group(Vec<Target>),
 }
 
 impl Target {
     pub fn parse(raw: &str) -> Self {
         let trimmed = raw.trim();
+        if trimmed.contains(',') {
+            let parts: Vec<Target> = trimmed
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(Self::parse_single)
+                .collect();
+            if parts.len() > 1 {
+                return Self::Group(parts);
+            }
+            if let Some(only) = parts.into_iter().next() {
+                return only;
+            }
+        }
+        Self::parse_single(trimmed)
+    }
+
+    fn parse_single(trimmed: &str) -> Self {
         if trimmed.eq_ignore_ascii_case("repo") || trimmed.eq_ignore_ascii_case("all") {
             return Self::BroadcastRepo;
         }
@@ -91,6 +110,10 @@ impl Target {
             self,
             Self::BroadcastRepo | Self::BroadcastWorkspace | Self::BroadcastRole(_)
         )
+    }
+
+    pub fn is_group(&self) -> bool {
+        matches!(self, Self::Group(_))
     }
 }
 

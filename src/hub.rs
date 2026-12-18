@@ -219,15 +219,21 @@ impl HubCore {
         body: &str,
         priority: MessagePriority,
     ) -> Result<HubSendMessageResult> {
-        let (repo_id, origin_agent) = self
+        let (repo_id, participants) = self
             .store
-            .resolve_thread_origin(thread_id)?
+            .resolve_thread_participants(thread_id)?
             .ok_or_else(|| anyhow::anyhow!("thread '{}' not found", thread_id))?;
-        let to_target = if origin_agent == from_agent {
-            "repo".to_string()
-        } else {
-            origin_agent
-        };
+        let recipients: Vec<String> = participants
+            .into_iter()
+            .filter(|id| id != from_agent)
+            .collect();
+        if recipients.is_empty() {
+            anyhow::bail!(
+                "thread '{}' has no other participants to reply to; pass explicit 'to'",
+                thread_id
+            );
+        }
+        let to_target = recipients.join(",");
         self.send_message(SendMessageRequest {
             repo_id,
             from_agent: from_agent.to_string(),
