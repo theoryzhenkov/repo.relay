@@ -1134,5 +1134,53 @@ async fn wake_status_receipts_reconnect_replay_and_notify_on_idle_watchers() {
         .unwrap();
     assert_eq!(watchers_after_reply.as_array().unwrap().len(), 0);
 
+    // 5. only_if_working transitions Working -> Idle without clobbering explicit Waiting,
+    // and an Idle peer does NOT trigger workspace_busy for a new peer checking in.
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "status_set",
+        json!({ "status": "waiting", "summary": "Waiting on external CI" }),
+    )
+    .await;
+    let preserved: Value = http
+        .post(format!("{}/api/status", url))
+        .json(&json!({
+            "agent_id": "worker-1",
+            "status": "idle",
+            "only_if_working": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(preserved["status"], json!("waiting"));
+
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "status_set",
+        json!({ "status": "working" }),
+    )
+    .await;
+    let transitioned: Value = http
+        .post(format!("{}/api/status", url))
+        .json(&json!({
+            "agent_id": "worker-1",
+            "status": "idle",
+            "only_if_working": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(transitioned["status"], json!("idle"));
+
     adapter_task.abort();
 }

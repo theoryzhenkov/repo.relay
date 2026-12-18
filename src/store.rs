@@ -270,7 +270,9 @@ impl Store {
                 anyhow::anyhow!("agent '{}' not found; call checkin first", req.agent_id)
             })?;
 
-        if let Some(status) = req.status {
+        if let Some(status) = req.status
+            && (!req.only_if_working || agent.status == AgentStatus::Working)
+        {
             agent.status = status;
         }
         if let Some(summary) = req.summary {

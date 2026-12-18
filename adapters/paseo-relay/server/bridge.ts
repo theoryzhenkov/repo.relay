@@ -416,6 +416,13 @@ export class RelayBridge {
   ): Promise<void> {
     this.trackAgent(agentId, provider, workspaceId);
     this.activeTurns.delete(agentId);
+    // Automatically flip working -> idle so finished agents don't trigger WORKSPACE_BUSY
+    // (only_if_working preserves explicit waiting / offline states).
+    void postJson(
+      `${this.nodeUrl}/api/status`,
+      { agent_id: agentId, status: "idle", only_if_working: true },
+      1000,
+    ).catch(() => {});
     void this.refreshWaitStates();
 
     if (!this.paseo) return;
@@ -424,8 +431,11 @@ export class RelayBridge {
     await this.fulfillAskWatchers(agentId, turnId);
 
     // 2. If an Antigravity agent received actionable events during its final step (after its last
-    // PreInvocation hook ran), drain them now and wake the agent cleanly.
-    const alerts = (await this.drainAlerts(agentId)).filter((a) => isWakeableEventKind(a.kind));
+    // PreInvocation hook ran), drain them now and wake the agent cleanly. Never wake an already-finished
+    // turn for `workspace.busy`.
+    const alerts = (await this.drainAlerts(agentId)).filter(
+      (a) => a.kind !== "workspace.busy" && isWakeableEventKind(a.kind),
+    );
     if (alerts.length === 0) return;
 
     const lines = ["[relay] Unread events arrived before turn ended:"];
@@ -758,6 +768,10 @@ export class RelayBridge {
       }
 
       const isMidTurn = this.activeTurns.has(agentId);
+      // Never wake an idle agent just because another peer checked into the workspace.
+      if (event.kind === "workspace.busy" && !isMidTurn) {
+        continue;
+      }
       const provider = this.agentProviders.get(agentId) ?? "";
       const hasPreInvocationHook = provider.startsWith("antigravity");
 

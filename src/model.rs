@@ -327,6 +327,9 @@ pub struct StatusUpdateRequest {
     pub agent_id: String,
     #[serde(default)]
     pub status: Option<AgentStatus>,
+    /// If true, only apply `status` when the agent's current status is `Working` (preserves explicit `Waiting`/`Offline`).
+    #[serde(default)]
+    pub only_if_working: bool,
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]

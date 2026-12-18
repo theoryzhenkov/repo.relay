@@ -816,6 +816,7 @@ impl NodeState {
             .update_status(StatusUpdateRequest {
                 agent_id,
                 status: None,
+                only_if_working: false,
                 summary: None,
                 claimed_paths: None,
                 active_jobs: Some(active_jobs),

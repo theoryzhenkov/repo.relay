@@ -194,6 +194,7 @@ pub async fn handle_mcp_delete(
                 .update_status(StatusUpdateRequest {
                     agent_id,
                     status: Some(AgentStatus::Offline),
+                    only_if_working: false,
                     summary: None,
                     claimed_paths: None,
                     active_jobs: Some(vec![]),
@@ -307,6 +308,7 @@ async fn dispatch_tool(
             let req = StatusUpdateRequest {
                 agent_id: agent_id.to_string(),
                 status,
+                only_if_working: false,
                 summary: opt_str(&args, "summary"),
                 claimed_paths: opt_str_vec(&args, "claimed_paths"),
                 active_jobs: None,
