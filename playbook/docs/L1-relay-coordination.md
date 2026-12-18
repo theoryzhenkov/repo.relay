@@ -89,3 +89,12 @@ Use Relay `job_act` as your primary command runner so long builds, test suites, 
 ### Waiting for Async Events {#wakeups}
 
 When push wakeups are active (Paseo `paseo-relay`, Antigravity `PreInvocation` hook, or standalone Pi extension), finish your turn after launching background work or calling `conversation_act(..., expect_reply: true)` — the adapter wakes you when `job.exited`, `msg.received`, or a reply arrives. In harnesses without push wakeups, call `wait_events` (`timeout_ms` default `30000`, optional `kinds` prefixes such as `msg.` / `job.` / `workspace.`, `job_ids`, `thread_id`) as an interruptible wait. Never poll with shell `sleep`.
+
+## Persistent System-1 ("Hands") Sidekick Pattern {#hands-sidekick}
+
+To avoid burning high-reasoning System-2 ("Brain") limits or polluting Brain's context with raw build/test logs, pair Brain with **one long-lived fast/cheap worker** over Relay rather than spawning ephemeral subagents for iterative mechanical work:
+
+1. **Register with a predictable call sign:** The fast/cheap worker calls `peer_set(name="hands")` (or `hands-<project>` across multi-repo sessions) with its `cwd` and summary so Brain can address it cleanly and keep its KV cache warm across turns.
+2. **Inspect model/effort before spawning:** Call `peer_observe` to check whether a warm fast-model peer already exists (`provider`, `model`, `mode_id`, `thinking_option_id` are published on every peer record) before creating a new one.
+3. **Delegate mechanical loops via `conversation_act`:** Send build/test/lint loops, server restarts, or CSS/mechanical edits with `conversation_act(to="hands", body="...", expect_reply=true, wait_ms=30000)` (or `notify_on_idle: true` to forward the worker's final turn summary automatically). Brain receives only concise summaries and diffs.
+4. **Keep writes single-owner:** If Brain and Hands share a workspace, keep Brain read-only (planning, tough debugging, diff review) while Hands owns edits and `claimed_paths`, or give parallel writers isolated `jj` workspaces.

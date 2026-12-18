@@ -50,6 +50,7 @@ Read `{{AGENT_HOME}}/docs/relay/L0-relay.md` and `{{AGENT_HOME}}/docs/relay/L1-r
 ## Call Signs and Roles
 
 - `coordinator` / `planner` — owns `main`, decomposes tasks, integrates approved bookmarks.
+- `hands` / `hands-<project>` — persistent warm System-1 worker (fast/cheap model) paired with a high-reasoning System-2 peer to absorb mechanical loops (builds, tests, restarts, lint/CSS fixes) and return concise summaries.
 - `worker-<name>` — owns one bounded task, workspace, and bookmark.
 - `reviewer-<task>` — validates completed work against specs and tests before integration.
 - `scout-<topic>` — read-only exploration; publishes findings to `context_set`.
