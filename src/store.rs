@@ -465,7 +465,7 @@ impl Store {
                 continue;
             }
             let same_workspace = p.host == agent.host && p.workspace_root == agent.workspace_root;
-            if same_workspace {
+            if same_workspace && p.status == AgentStatus::Working {
                 same_ws_names.push(p.name.clone());
             }
             peers_in_repo.push(PeerSummary {

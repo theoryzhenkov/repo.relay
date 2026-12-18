@@ -58,8 +58,8 @@ impl HubCore {
             .map(|p| p.id.clone())
             .collect();
 
-        if !same_ws_peers.is_empty() {
-            // Immediately alert existing agents in the same workspace that a peer arrived.
+        if agent.status == crate::model::AgentStatus::Working && !same_ws_peers.is_empty() {
+            // Immediately alert existing working agents in the same workspace that a working peer arrived.
             self.emit(RelayEvent {
                 id: new_evt_id(),
                 kind: "workspace.busy".to_string(),
