@@ -47,6 +47,8 @@ pub struct WorkspaceInfo {
 pub struct AgentRecord {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub host: String,
@@ -72,6 +74,8 @@ pub struct AgentRecord {
 pub struct PeerSummary {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub host: String,
@@ -274,6 +278,14 @@ pub struct CheckinRequest {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
+    pub aliases: Option<Vec<String>>,
+    /// If true, keep an existing non-UUID agent name instead of replacing it (used by background sync).
+    #[serde(default)]
+    pub preserve_existing_name: bool,
+    /// If true, merge supplied aliases into existing aliases instead of replacing.
+    #[serde(default)]
+    pub merge_aliases: bool,
+    #[serde(default)]
     pub role: Option<String>,
     pub workspace: WorkspaceInfo,
     #[serde(default)]
@@ -284,6 +296,24 @@ pub struct CheckinRequest {
     pub claimed_paths: Option<Vec<String>>,
     #[serde(default)]
     pub active_jobs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PeersListQuery {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub include_idle: Option<bool>,
+    #[serde(default)]
+    pub include_offline: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,6 +347,67 @@ pub struct SendMessageRequest {
     #[serde(default)]
     pub thread_id: Option<String>,
     pub body: String,
+    /// If true on an Ask, automatically forward the target's final turn output if they finish without calling msg_reply.
+    #[serde(default)]
+    pub notify_on_idle: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeStatus {
+    Woken,
+    Steered,
+    Queued,
+    QueuedOffline,
+    NoWakeAdapter,
+    DispatchedRemote,
+    Dispatched,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubSendMessageResult {
+    #[serde(flatten)]
+    pub message: MessageRecord,
+    #[serde(default)]
+    pub resolved_targets: Vec<String>,
+    #[serde(default)]
+    pub event_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessageResponse {
+    #[serde(flatten)]
+    pub message: MessageRecord,
+    #[serde(default)]
+    pub resolved_targets: Vec<String>,
+    pub wake_status: WakeStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WakeReceiptRequest {
+    pub event_id: String,
+    pub agent_id: String,
+    pub status: WakeStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnreadWakeup {
+    pub message: MessageRecord,
+    pub target_agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AskWatcherRecord {
+    pub thread_id: String,
+    pub repo_id: String,
+    pub asker_agent: String,
+    pub target_agent: String,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -14,17 +14,19 @@ Operational rules for agents sharing repositories through Relay's Streamable HTT
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | checkin-first | MUST | Every session checks in with its absolute `cwd` before coordinating or mutating a shared repository |
+| relay-first-messaging | MUST | Use Relay (`peers_list`, `msg_send`, `msg_ask`, `msg_reply`) for all peer-to-peer discovery and messaging (including cross-repo); reserve Paseo MCP strictly for agent lifecycle (`create_agent`, `kill_agent`, `set_agent_mode`, permissions) |
 | workspace-isolation | MUST | Agents receiving `WORKSPACE_BUSY` verify peer `status`, `summary`, and `claimed_paths` and isolate edits in a separate `jj` workspace when overlapping |
 | readonly-inspection | MUST | Relay workspace inspection never mutates working copies or switches directories behind an agent |
 | nonblocking-exec | MUST | Agents use Relay `exec` as their primary command runner instead of blocking shells that drop peer messages |
 | no-sleep-polling | MUST | Agents rely on push wakeups or `wait_events` for async events and never poll in shell `sleep` loops |
 | optimistic-ctx | SHOULD | Updates to existing shared context keys pass `expected_version` to avoid silently clobbering peer updates |
 
-## Session Checkin and Presence {#presence}
+## Session Checkin, Presence, and Cross-Repo Discovery {#presence}
 
 Call `checkin` with your absolute `cwd` at session start (adapters often run this automatically; re-run `checkin` if you switch repositories or need to refresh awareness).
 
-- **`checkin`**: Accepts `cwd` (required) plus optional `agent_id`, `name` (human-readable call sign such as `worker-dns` or `coordinator`), `role` (`planner`, `coordinator`, `worker`, `reviewer`, `scout`), `summary`, `claimed_paths`, and `wake`. Returns your agent record plus `awareness` (`repo_id`, `peers_in_repo`, `workspace_busy`, `unread_messages`, `open_tasks`).
+- **`checkin`**: Accepts `cwd` (required) plus optional `agent_id`, `name` (human-readable call sign such as `worker-dns` or `coordinator`), `aliases` (additional addressable names or workspace aliases), `role` (`planner`, `coordinator`, `worker`, `reviewer`, `scout`), `summary`, `claimed_paths`, and `wake`. Returns your agent record plus `awareness` (`repo_id`, `peers_in_repo`, `workspace_busy`, `unread_messages`, `open_tasks`).
+- **`peers_list`**: Discovers peer agents across **all repositories and hosts** (filtering by `query`, `repo_id`, `host`, `role`, `include_idle` default `true`, `include_offline` default `false`). Non-`offline` idle agents remain discoverable and addressable until archived, and `paseo-relay` automatically registers each Paseo agent's workspace name/title as addressable aliases (e.g. `harnesses`, `workspace:harnesses`).
 - **`status_set`**: Updates `status` (`working`, `waiting`, `idle`, `offline`), `summary`, or advisory `claimed_paths` as your focus changes. Mark yourself `idle` or clear `claimed_paths` when done so peers know a workspace is free.
 
 ## `WORKSPACE_BUSY` and `jj` Workspace Isolation {#workspace-isolation}
@@ -40,16 +42,16 @@ Handle `WORKSPACE_BUSY` before editing files:
 
 ## Durable Messaging {#messaging}
 
-Messages persist in the hub SQLite store and deliver even if the recipient is currently offline.
+Messages persist in the hub SQLite store and deliver even if the recipient is currently idle or offline. Use Relay for **all** peer-to-peer messaging (including cross-repo); do not fall back to orchestrator-specific messaging like Paseo's `send_agent_prompt` when Relay is available.
 
 | Tool | Required args | Behavior |
 | --- | --- | --- |
-| `msg_send` | `to`, `body` | Fire-and-forget message or broadcast. `to` accepts an agent ID/name, `repo`, `workspace`, or `role:<role>`. Optional `priority` (`normal` default, `urgent`), `thread_id`, `repo_id`. |
-| `msg_ask` | `to`, `question` | Non-blocking question (defaults to `urgent`). Returns a `thread_id` immediately; the recipient's reply wakes you. |
-| `msg_reply` | `thread_id`, `body` | Routes a reply back to the original asker on `thread_id` (defaults to `urgent`). |
-| `msg_list` | *(none)* | Reads inbox or a specific `thread_id`. Supports `unread_only`, `mark_read` (default `true`), and `limit`. |
+| `msg_send` | `to`, `body` | Fire-and-forget message or broadcast. Direct `to` resolves across **all repos** by agent ID, unique ID prefix, `name`, alias, or `workspace:<name>` (e.g. `harnesses` or `workspace:harnesses`). Broadcasts (`repo`, `workspace`, `role:<role>`) scope to the repo. Returns `resolved_targets` and `wake_status` (`woken`, `steered`, `queued_offline`, `no_wake_adapter`, `dispatched_remote`, `dispatched`, `failed`). |
+| `msg_ask` | `to`, `question` | Non-blocking question (defaults to `urgent`) across any repo. Returns `thread_id` and `wake_status` immediately; the recipient's reply wakes you. Pass `notify_on_idle: true` to have the wake adapter automatically forward the recipient's final turn output if they finish without explicitly calling `msg_reply`. |
+| `msg_reply` | `thread_id`, `body` | Routes a reply back to the original asker on `thread_id` (defaults to `urgent`) and cancels any pending `notify_on_idle` watcher on that thread. |
+| `msg_list` | *(none)* | Reads inbox (including cross-repo direct messages) or a specific `thread_id`. Supports `unread_only`, `mark_read` (default `true`), and `limit`. |
 
-Use `normal` priority for status broadcasts and routine updates. Reserve `urgent` for blockers, conflicts, workspace collisions, or questions that need immediate attention — urgent messages interrupt a peer's `exec` grace window.
+Use `normal` priority for status broadcasts and routine updates. Reserve `urgent` for blockers, conflicts, workspace collisions, or questions that need immediate attention — urgent messages interrupt a peer's `exec` grace window. Check `wake_status` after sending to confirm whether a peer was immediately `woken`/`steered` or `queued_offline`.
 
 ## Shared Tasks {#tasks}
 

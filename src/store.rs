@@ -1,9 +1,9 @@
 use crate::config::PEER_ACTIVE_TTL_SECS;
 use crate::model::{
-    AgentRecord, AgentStatus, CheckinRequest, ContextEntry, ContextSummary, CreateTaskRequest,
-    ListMessagesQuery, ListTasksQuery, MessageKind, MessageRecord, PeerSummary, PendingAsk,
-    SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord,
-    TaskStatus, UpdateTaskRequest, WorkspaceInfo,
+    AgentRecord, AgentStatus, AskWatcherRecord, CheckinRequest, ContextEntry, ContextSummary,
+    CreateTaskRequest, ListMessagesQuery, ListTasksQuery, MessageKind, MessageRecord, PeerSummary,
+    PeersListQuery, PendingAsk, SendMessageRequest, SetContextRequest, SituationalAwareness,
+    StatusUpdateRequest, TaskRecord, TaskStatus, UnreadWakeup, UpdateTaskRequest, WorkspaceInfo,
 };
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Duration, Utc};
@@ -11,6 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+const AGENT_COLS: &str = "id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at";
 
 #[derive(Clone)]
 pub struct Store {
@@ -44,6 +46,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS agents (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
+                aliases TEXT NOT NULL DEFAULT '[]',
                 role TEXT,
                 host TEXT NOT NULL,
                 repo_id TEXT NOT NULL,
@@ -71,10 +74,23 @@ impl Store {
                 priority TEXT NOT NULL,
                 body TEXT NOT NULL,
                 read_by TEXT NOT NULL DEFAULT '[]',
+                resolved_targets TEXT NOT NULL DEFAULT '[]',
+                delivered_to TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_messages_repo ON messages(repo_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS ask_watchers (
+                thread_id TEXT NOT NULL,
+                repo_id TEXT NOT NULL,
+                asker_agent TEXT NOT NULL,
+                target_agent TEXT NOT NULL,
+                notified INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (thread_id, target_agent)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ask_watchers_target ON ask_watchers(target_agent, notified);
 
             CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT PRIMARY KEY,
@@ -105,6 +121,19 @@ impl Store {
             );
             "#,
         )?;
+        // Forward-compatible migrations for existing SQLite databases.
+        let _ = conn.execute(
+            "ALTER TABLE agents ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN resolved_targets TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN delivered_to TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -115,16 +144,34 @@ impl Store {
         let conn = self.conn.lock().expect("store lock poisoned");
         let existing: Option<AgentRecord> = conn
             .query_row(
-                "SELECT id, name, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at FROM agents WHERE id = ?1",
+                &format!("SELECT {} FROM agents WHERE id = ?1", AGENT_COLS),
                 params![&req.id],
                 row_to_agent,
             )
             .optional()?;
 
-        let name = req
-            .name
-            .or_else(|| existing.as_ref().map(|a| a.name.clone()))
-            .unwrap_or_else(|| req.id.clone());
+        let name = if req.preserve_existing_name {
+            existing
+                .as_ref()
+                .map(|a| a.name.clone())
+                .filter(|n| !n.is_empty() && n != &req.id)
+                .or(req.name)
+                .unwrap_or_else(|| req.id.clone())
+        } else {
+            req.name
+                .or_else(|| existing.as_ref().map(|a| a.name.clone()))
+                .unwrap_or_else(|| req.id.clone())
+        };
+        let aliases = match (req.aliases, existing.as_ref()) {
+            (Some(new_aliases), Some(prev)) if req.merge_aliases => {
+                let mut combined = prev.aliases.clone();
+                combined.extend(new_aliases);
+                normalize_aliases(combined)
+            }
+            (Some(new_aliases), _) => normalize_aliases(new_aliases),
+            (None, Some(prev)) => prev.aliases.clone(),
+            (None, None) => Vec::new(),
+        };
         let role = req
             .role
             .or_else(|| existing.as_ref().and_then(|a| a.role.clone()));
@@ -148,6 +195,7 @@ impl Store {
         let record = AgentRecord {
             id: req.id,
             name,
+            aliases,
             role,
             host: req.workspace.host,
             repo_id: req.workspace.repo_id,
@@ -166,11 +214,12 @@ impl Store {
         conn.execute(
             r#"
             INSERT INTO agents (
-                id, name, role, host, repo_id, workspace_root, workspace_name, bookmark,
+                id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark,
                 cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
+                aliases = excluded.aliases,
                 role = excluded.role,
                 host = excluded.host,
                 repo_id = excluded.repo_id,
@@ -187,6 +236,7 @@ impl Store {
             params![
                 &record.id,
                 &record.name,
+                serde_json::to_string(&record.aliases)?,
                 &record.role,
                 &record.host,
                 &record.repo_id,
@@ -211,12 +261,14 @@ impl Store {
         let conn = self.conn.lock().expect("store lock poisoned");
         let mut agent: AgentRecord = conn
             .query_row(
-                "SELECT id, name, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at FROM agents WHERE id = ?1",
+                &format!("SELECT {} FROM agents WHERE id = ?1", AGENT_COLS),
                 params![&req.agent_id],
                 row_to_agent,
             )
             .optional()?
-            .ok_or_else(|| anyhow::anyhow!("agent '{}' not found; call checkin first", req.agent_id))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("agent '{}' not found; call checkin first", req.agent_id)
+            })?;
 
         if let Some(status) = req.status {
             agent.status = status;
@@ -257,14 +309,36 @@ impl Store {
 
     pub fn get_agent(&self, agent_id: &str) -> Result<Option<AgentRecord>> {
         let conn = self.conn.lock().expect("store lock poisoned");
-        let agent = conn
+        let exact = conn
             .query_row(
-                "SELECT id, name, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at FROM agents WHERE id = ?1 OR name = ?1",
+                &format!("SELECT {} FROM agents WHERE id = ?1", AGENT_COLS),
                 params![agent_id],
                 row_to_agent,
             )
             .optional()?;
-        Ok(agent)
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        // Fallback: match by name, alias, or workspace:<name> across all agents (prefer non-offline).
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM agents ORDER BY CASE WHEN status = 'offline' THEN 1 ELSE 0 END, last_seen DESC",
+            AGENT_COLS
+        ))?;
+        let rows = stmt.query_map([], row_to_agent)?;
+        let mut all = Vec::new();
+        for row in rows {
+            all.push(row?);
+        }
+        if let Some(found) = all.iter().find(|a| a.name.eq_ignore_ascii_case(agent_id)) {
+            return Ok(Some(found.clone()));
+        }
+        if let Some(found) = all
+            .iter()
+            .find(|a| agent_matches_direct_target(a, agent_id))
+        {
+            return Ok(Some(found.clone()));
+        }
+        Ok(None)
     }
 
     pub fn list_agents(
@@ -275,12 +349,14 @@ impl Store {
         let conn = self.conn.lock().expect("store lock poisoned");
         let cutoff = Utc::now() - Duration::seconds(PEER_ACTIVE_TTL_SECS);
         let mut stmt = match repo_id {
-            Some(_) => conn.prepare(
-                "SELECT id, name, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at FROM agents WHERE repo_id = ?1 ORDER BY last_seen DESC",
-            )?,
-            None => conn.prepare(
-                "SELECT id, name, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, summary, claimed_paths, active_jobs, last_seen, created_at FROM agents ORDER BY last_seen DESC",
-            )?,
+            Some(_) => conn.prepare(&format!(
+                "SELECT {} FROM agents WHERE repo_id = ?1 ORDER BY last_seen DESC",
+                AGENT_COLS
+            ))?,
+            None => conn.prepare(&format!(
+                "SELECT {} FROM agents ORDER BY last_seen DESC",
+                AGENT_COLS
+            ))?,
         };
         let rows = match repo_id {
             Some(r) => stmt.query_map(params![r], row_to_agent)?,
@@ -293,6 +369,88 @@ impl Store {
                 continue;
             }
             out.push(a);
+        }
+        Ok(out)
+    }
+
+    /// Cross-repo peer discovery that keeps non-Offline idle agents discoverable and addressable.
+    pub fn query_agents(&self, q: &PeersListQuery) -> Result<Vec<AgentRecord>> {
+        let conn = self.conn.lock().expect("store lock poisoned");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM agents ORDER BY last_seen DESC",
+            AGENT_COLS
+        ))?;
+        let rows = stmt.query_map([], row_to_agent)?;
+
+        let include_idle = q.include_idle.unwrap_or(true);
+        let include_offline = q.include_offline.unwrap_or(false);
+        let limit = q.limit.unwrap_or(100);
+        let needle = q
+            .query
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let mut out = Vec::new();
+        for row in rows {
+            let a = row?;
+            if !include_offline && a.status == AgentStatus::Offline {
+                continue;
+            }
+            if !include_idle && a.status == AgentStatus::Idle {
+                continue;
+            }
+            if let Some(ref repo) = q.repo_id
+                && !a.repo_id.eq_ignore_ascii_case(repo)
+            {
+                continue;
+            }
+            if let Some(ref host) = q.host
+                && !a.host.eq_ignore_ascii_case(host)
+            {
+                continue;
+            }
+            if let Some(ref role) = q.role
+                && a.role
+                    .as_deref()
+                    .map(|r| !r.eq_ignore_ascii_case(role))
+                    .unwrap_or(true)
+            {
+                continue;
+            }
+            if let Some(ref n) = needle {
+                let matches = a.id.to_ascii_lowercase().contains(n)
+                    || a.name.to_ascii_lowercase().contains(n)
+                    || a.aliases
+                        .iter()
+                        .any(|al| al.to_ascii_lowercase().contains(n))
+                    || a.repo_id.to_ascii_lowercase().contains(n)
+                    || a.host.to_ascii_lowercase().contains(n)
+                    || a.workspace_root.to_ascii_lowercase().contains(n)
+                    || a.workspace_name
+                        .as_deref()
+                        .map(|w| w.to_ascii_lowercase().contains(n))
+                        .unwrap_or(false)
+                    || a.role
+                        .as_deref()
+                        .map(|r| r.to_ascii_lowercase().contains(n))
+                        .unwrap_or(false)
+                    || a.bookmark
+                        .as_deref()
+                        .map(|b| b.to_ascii_lowercase().contains(n))
+                        .unwrap_or(false)
+                    || a.summary
+                        .as_deref()
+                        .map(|s| s.to_ascii_lowercase().contains(n))
+                        .unwrap_or(false);
+                if !matches {
+                    continue;
+                }
+            }
+            out.push(a);
+            if out.len() >= limit {
+                break;
+            }
         }
         Ok(out)
     }
@@ -313,6 +471,7 @@ impl Store {
             peers_in_repo.push(PeerSummary {
                 id: p.id,
                 name: p.name,
+                aliases: p.aliases,
                 role: p.role,
                 host: p.host,
                 workspace_root: p.workspace_root,
@@ -391,8 +550,9 @@ impl Store {
             )),
             _ => None,
         };
+        let notify_on_idle = req.notify_on_idle.unwrap_or(false);
 
-        // Resolve target agent IDs for live push routing.
+        // Resolve target agent IDs for live push routing (cross-repo for direct/alias/workspace:<name>).
         let targets = self.resolve_targets(&req.repo_id, &req.from_agent, &req.to_target)?;
 
         let rec = MessageRecord {
@@ -412,8 +572,8 @@ impl Store {
         conn.execute(
             r#"
             INSERT INTO messages (
-                id, repo_id, thread_id, from_agent, to_target, kind, priority, body, read_by, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                id, repo_id, thread_id, from_agent, to_target, kind, priority, body, read_by, resolved_targets, delivered_to, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             "#,
             params![
                 &rec.id,
@@ -425,11 +585,141 @@ impl Store {
                 enum_to_str(&rec.priority),
                 &rec.body,
                 serde_json::to_string(&rec.read_by)?,
+                serde_json::to_string(&targets)?,
+                "[]",
                 rec.created_at.to_rfc3339(),
             ],
         )?;
 
+        if rec.kind == MessageKind::Ask
+            && notify_on_idle
+            && let Some(ref tid) = rec.thread_id
+        {
+            for target in &targets {
+                if target != &rec.from_agent {
+                    conn.execute(
+                        r#"
+                        INSERT OR REPLACE INTO ask_watchers (
+                            thread_id, repo_id, asker_agent, target_agent, notified, created_at
+                        ) VALUES (?1, ?2, ?3, ?4, 0, ?5)
+                        "#,
+                        params![
+                            tid,
+                            &rec.repo_id,
+                            &rec.from_agent,
+                            target,
+                            rec.created_at.to_rfc3339(),
+                        ],
+                    )?;
+                }
+            }
+        } else if rec.kind == MessageKind::Reply
+            && let Some(ref tid) = rec.thread_id
+        {
+            // Explicit reply cancels any pending notify_on_idle watcher for this thread.
+            let _ = conn.execute(
+                "UPDATE ask_watchers SET notified = 1 WHERE thread_id = ?1",
+                params![tid],
+            );
+        }
+
         Ok((rec, targets))
+    }
+
+    pub fn ack_message_wake(&self, message_id: &str, agent_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store lock poisoned");
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT delivered_to FROM messages WHERE id = ?1",
+                params![message_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = existing {
+            let mut delivered: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+            if !delivered.iter().any(|a| a == agent_id) {
+                delivered.push(agent_id.to_string());
+                conn.execute(
+                    "UPDATE messages SET delivered_to = ?2 WHERE id = ?1",
+                    params![message_id, serde_json::to_string(&delivered)?],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_recent_unread_wakeups(&self, since_secs: i64) -> Result<Vec<UnreadWakeup>> {
+        let cutoff = Utc::now() - Duration::seconds(since_secs.clamp(10, 86_400));
+        let conn = self.conn.lock().expect("store lock poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, repo_id, thread_id, from_agent, to_target, kind, priority, body, read_by, created_at, resolved_targets, delivered_to FROM messages ORDER BY created_at DESC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let msg = row_to_message(r)?;
+            let resolved: Vec<String> =
+                serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default();
+            let delivered: Vec<String> =
+                serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default();
+            Ok((msg, resolved, delivered))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (msg, resolved, delivered) = row?;
+            if msg.created_at < cutoff {
+                break;
+            }
+            let pending_targets: Vec<String> = resolved
+                .into_iter()
+                .filter(|t| {
+                    t != &msg.from_agent
+                        && !msg.read_by.iter().any(|r| r == t)
+                        && !delivered.iter().any(|d| d == t)
+                })
+                .collect();
+            if !pending_targets.is_empty() {
+                out.push(UnreadWakeup {
+                    message: msg,
+                    target_agents: pending_targets,
+                });
+            }
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn list_pending_ask_watchers(&self, target_agent: &str) -> Result<Vec<AskWatcherRecord>> {
+        let cutoff = Utc::now() - Duration::seconds(3600);
+        let conn = self.conn.lock().expect("store lock poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT thread_id, repo_id, asker_agent, target_agent, created_at FROM ask_watchers WHERE target_agent = ?1 AND notified = 0 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![target_agent], |r| {
+            Ok(AskWatcherRecord {
+                thread_id: r.get(0)?,
+                repo_id: r.get(1)?,
+                asker_agent: r.get(2)?,
+                target_agent: r.get(3)?,
+                created_at: parse_dt(&r.get::<_, String>(4)?),
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let w = r?;
+            if w.created_at >= cutoff {
+                out.push(w);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn consume_ask_watcher(&self, thread_id: &str, target_agent: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("store lock poisoned");
+        let updated = conn.execute(
+            "UPDATE ask_watchers SET notified = 1 WHERE thread_id = ?1 AND target_agent = ?2 AND notified = 0",
+            params![thread_id, target_agent],
+        )?;
+        Ok(updated > 0)
     }
 
     pub fn resolve_thread_origin(&self, thread_id: &str) -> Result<Option<(String, String)>> {
@@ -501,7 +791,6 @@ impl Store {
 
     pub fn list_messages(&self, q: &ListMessagesQuery) -> Result<Vec<MessageRecord>> {
         let agent = self.get_agent(&q.agent_id)?;
-        let agent_name = agent.as_ref().map(|a| a.name.clone());
         let agent_role = agent.as_ref().and_then(|a| a.role.clone());
         let agent_ws = agent
             .as_ref()
@@ -513,9 +802,14 @@ impl Store {
 
         let conn = self.conn.lock().expect("store lock poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, repo_id, thread_id, from_agent, to_target, kind, priority, body, read_by, created_at FROM messages ORDER BY created_at DESC LIMIT 500",
+            "SELECT id, repo_id, thread_id, from_agent, to_target, kind, priority, body, read_by, created_at, resolved_targets FROM messages ORDER BY created_at DESC LIMIT 500",
         )?;
-        let rows = stmt.query_map([], row_to_message)?;
+        let rows = stmt.query_map([], |r| {
+            let msg = row_to_message(r)?;
+            let resolved: Vec<String> =
+                serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default();
+            Ok((msg, resolved))
+        })?;
 
         // Map sender workspace if needed for "workspace" broadcasts
         let mut sender_ws_cache: std::collections::HashMap<String, (String, String)> =
@@ -526,46 +820,55 @@ impl Store {
         let mut matched = Vec::new();
 
         for r in rows {
-            let msg = r?;
+            let (msg, resolved_targets) = r?;
             if let Some(ref tid) = q.thread_id {
                 if msg.thread_id.as_deref() != Some(tid.as_str()) {
                     continue;
                 }
             } else {
-                if let Some(ref repo) = effective_repo
-                    && &msg.repo_id != repo
-                {
-                    continue;
-                }
-                let targeted = msg.to_target == q.agent_id
-                    || agent_name.as_deref() == Some(msg.to_target.as_str())
-                    || msg.to_target == "repo"
-                    || msg.to_target == "all"
+                let direct_match = msg.to_target == q.agent_id
                     || msg.from_agent == q.agent_id
-                    || (msg.to_target.starts_with("role:")
-                        && agent_role.as_deref() == msg.to_target.strip_prefix("role:"))
-                    || (msg.to_target == "workspace" && {
-                        if let Some(ref my_ws) = agent_ws {
-                            let sws = sender_ws_cache
-                                .entry(msg.from_agent.clone())
-                                .or_insert_with(|| {
-                                    conn.query_row(
-                                        "SELECT host, workspace_root FROM agents WHERE id = ?1",
-                                        params![&msg.from_agent],
-                                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                                    )
-                                    .optional()
-                                    .ok()
-                                    .flatten()
-                                    .unwrap_or_default()
-                                });
-                            sws == my_ws
-                        } else {
-                            false
-                        }
-                    });
-                if !targeted {
-                    continue;
+                    || resolved_targets.iter().any(|t| t == &q.agent_id)
+                    || agent
+                        .as_ref()
+                        .map(|a| agent_matches_direct_target(a, &msg.to_target))
+                        .unwrap_or(false);
+
+                if !direct_match {
+                    if let Some(ref repo) = effective_repo
+                        && &msg.repo_id != repo
+                    {
+                        continue;
+                    }
+                    let broadcast_match = msg.to_target == "repo"
+                        || msg.to_target == "all"
+                        || (msg.to_target.starts_with("role:")
+                            && agent_role.as_deref() == msg.to_target.strip_prefix("role:"))
+                        || (msg.to_target == "workspace" && {
+                            if let Some(ref my_ws) = agent_ws {
+                                let sws = sender_ws_cache
+                                    .entry(msg.from_agent.clone())
+                                    .or_insert_with(|| {
+                                        conn.query_row(
+                                            "SELECT host, workspace_root FROM agents WHERE id = ?1",
+                                            params![&msg.from_agent],
+                                            |r| {
+                                                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                                            },
+                                        )
+                                        .optional()
+                                        .ok()
+                                        .flatten()
+                                        .unwrap_or_default()
+                                    });
+                                sws == my_ws
+                            } else {
+                                false
+                            }
+                        });
+                    if !broadcast_match {
+                        continue;
+                    }
                 }
             }
 
@@ -600,18 +903,29 @@ impl Store {
         from_agent: &str,
         to_target: &str,
     ) -> Result<Vec<String>> {
-        let agents = self.list_agents(Some(repo_id), true)?;
         if to_target == "repo" || to_target == "all" {
-            return Ok(agents
+            let repo_agents = self.query_agents(&PeersListQuery {
+                repo_id: Some(repo_id.to_string()),
+                include_idle: Some(true),
+                include_offline: Some(false),
+                ..Default::default()
+            })?;
+            return Ok(repo_agents
                 .into_iter()
                 .filter(|a| a.id != from_agent)
                 .map(|a| a.id)
                 .collect());
         }
         if to_target == "workspace" {
-            let sender = agents.iter().find(|a| a.id == from_agent).cloned();
+            let repo_agents = self.query_agents(&PeersListQuery {
+                repo_id: Some(repo_id.to_string()),
+                include_idle: Some(true),
+                include_offline: Some(false),
+                ..Default::default()
+            })?;
+            let sender = repo_agents.iter().find(|a| a.id == from_agent).cloned();
             if let Some(s) = sender {
-                return Ok(agents
+                return Ok(repo_agents
                     .into_iter()
                     .filter(|a| {
                         a.id != from_agent
@@ -624,19 +938,81 @@ impl Store {
             return Ok(vec![]);
         }
         if let Some(role) = to_target.strip_prefix("role:") {
-            return Ok(agents
+            let repo_agents = self.query_agents(&PeersListQuery {
+                repo_id: Some(repo_id.to_string()),
+                role: Some(role.to_string()),
+                include_idle: Some(true),
+                include_offline: Some(false),
+                ..Default::default()
+            })?;
+            return Ok(repo_agents
                 .into_iter()
-                .filter(|a| a.id != from_agent && a.role.as_deref() == Some(role))
+                .filter(|a| a.id != from_agent)
                 .map(|a| a.id)
                 .collect());
         }
-        // Direct target by id or name (fall back to raw to_target even if agent isn't online yet)
-        if let Some(found) = agents
-            .into_iter()
-            .find(|a| a.id == to_target || a.name == to_target)
-        {
-            return Ok(vec![found.id]);
+
+        // Cross-repo resolution for workspace:<name> and direct agent targets (id, prefix, name, alias).
+        let all_agents = self.query_agents(&PeersListQuery {
+            include_idle: Some(true),
+            include_offline: Some(true),
+            limit: Some(500),
+            ..Default::default()
+        })?;
+        let non_offline: Vec<&AgentRecord> = all_agents
+            .iter()
+            .filter(|a| a.status != AgentStatus::Offline)
+            .collect();
+
+        if let Some(ws) = to_target.strip_prefix("workspace:") {
+            let ws_matches: Vec<String> = non_offline
+                .iter()
+                .filter(|a| a.id != from_agent && agent_matches_workspace(a, ws))
+                .map(|a| a.id.clone())
+                .collect();
+            if !ws_matches.is_empty() {
+                return Ok(ws_matches);
+            }
         }
+
+        // 1. Exact ID match (prefer non-offline, fallback to offline so wake_status reports queued_offline)
+        if let Some(found) = non_offline.iter().find(|a| a.id == to_target) {
+            return Ok(vec![found.id.clone()]);
+        }
+        // 2. Unique ID prefix match (>= 6 chars) among non-offline
+        if to_target.len() >= 6 {
+            let prefix_matches: Vec<&AgentRecord> = non_offline
+                .iter()
+                .copied()
+                .filter(|a| a.id.starts_with(to_target))
+                .collect();
+            if prefix_matches.len() == 1 {
+                return Ok(vec![prefix_matches[0].id.clone()]);
+            }
+        }
+        // 3. Exact case-insensitive name match among non-offline
+        if let Some(found) = non_offline
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(to_target))
+        {
+            return Ok(vec![found.id.clone()]);
+        }
+        // 4. Alias or workspace_name match among non-offline
+        if let Some(found) = non_offline
+            .iter()
+            .find(|a| a.id != from_agent && agent_matches_direct_target(a, to_target))
+        {
+            return Ok(vec![found.id.clone()]);
+        }
+        // 5. Fallback to offline agents so message is stored with their real ID and wake_status is queued_offline
+        if let Some(found) = all_agents.iter().find(|a| {
+            a.id == to_target
+                || a.name.eq_ignore_ascii_case(to_target)
+                || agent_matches_direct_target(a, to_target)
+        }) {
+            return Ok(vec![found.id.clone()]);
+        }
+
         Ok(vec![to_target.to_string()])
     }
 
@@ -868,23 +1244,68 @@ fn parse_dt(s: &str) -> DateTime<Utc> {
         .unwrap_or_else(|_| Utc::now())
 }
 
+fn normalize_aliases(raw: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn agent_matches_workspace(a: &AgentRecord, ws: &str) -> bool {
+    let ws_prefixed = format!("workspace:{}", ws);
+    a.workspace_name
+        .as_deref()
+        .map(|w| w.eq_ignore_ascii_case(ws))
+        .unwrap_or(false)
+        || a.aliases
+            .iter()
+            .any(|al| al.eq_ignore_ascii_case(ws) || al.eq_ignore_ascii_case(&ws_prefixed))
+}
+
+fn agent_matches_direct_target(a: &AgentRecord, target: &str) -> bool {
+    if a.id == target || a.name.eq_ignore_ascii_case(target) {
+        return true;
+    }
+    if let Some(ws) = target.strip_prefix("workspace:") {
+        return agent_matches_workspace(a, ws);
+    }
+    let ws_prefixed = format!("workspace:{}", target);
+    a.aliases
+        .iter()
+        .any(|al| al.eq_ignore_ascii_case(target) || al.eq_ignore_ascii_case(&ws_prefixed))
+        || a.workspace_name
+            .as_deref()
+            .map(|w| w.eq_ignore_ascii_case(target))
+            .unwrap_or(false)
+}
+
 fn row_to_agent(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRecord> {
     Ok(AgentRecord {
         id: r.get(0)?,
         name: r.get(1)?,
-        role: r.get(2)?,
-        host: r.get(3)?,
-        repo_id: r.get(4)?,
-        workspace_root: r.get(5)?,
-        workspace_name: r.get(6)?,
-        bookmark: r.get(7)?,
-        cwd: r.get(8)?,
-        status: str_to_enum(&r.get::<_, String>(9)?),
-        summary: r.get(10)?,
-        claimed_paths: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
-        active_jobs: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
-        last_seen: parse_dt(&r.get::<_, String>(13)?),
-        created_at: parse_dt(&r.get::<_, String>(14)?),
+        aliases: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+        role: r.get(3)?,
+        host: r.get(4)?,
+        repo_id: r.get(5)?,
+        workspace_root: r.get(6)?,
+        workspace_name: r.get(7)?,
+        bookmark: r.get(8)?,
+        cwd: r.get(9)?,
+        status: str_to_enum(&r.get::<_, String>(10)?),
+        summary: r.get(11)?,
+        claimed_paths: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
+        active_jobs: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or_default(),
+        last_seen: parse_dt(&r.get::<_, String>(14)?),
+        created_at: parse_dt(&r.get::<_, String>(15)?),
     })
 }
 

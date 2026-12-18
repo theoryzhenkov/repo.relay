@@ -40,11 +40,12 @@ Read `{{AGENT_HOME}}/docs/relay/L0-relay.md` and `{{AGENT_HOME}}/docs/relay/L1-r
 
 ## Coordinator Workflow
 
-1. Publish shared scope, interfaces, or plans with `ctx_set` so workers do not duplicate discovery.
-2. Create bounded tasks with `task_create` (explicit dependencies via `depends_on`, clear boundaries, and bookmarks).
-3. Ensure each writer has a dedicated `jj` workspace or strictly disjoint `claimed_paths`.
-4. Use `msg_send` (`to: "repo"` or `to: "role:worker"`) for broadcasts; use `msg_ask` when you need a response.
-5. Verify completed work (directly or by assigning a `reviewer` task), integrate approved bookmarks onto `main`, and notify peers via `msg_send` so they can rebase.
+1. Use `peers_list` to discover existing peers across all repositories and hosts (addressable by ID, name, alias, or `workspace:<name>`). Route all peer-to-peer messaging through Relay (`msg_send`, `msg_ask`, `msg_reply`), reserving Paseo MCP strictly for agent lifecycle (`create_agent`, `kill_agent`, `set_agent_mode`, permissions).
+2. Publish shared scope, interfaces, or plans with `ctx_set` so workers do not duplicate discovery.
+3. Create bounded tasks with `task_create` (explicit dependencies via `depends_on`, clear boundaries, and bookmarks).
+4. Ensure each writer has a dedicated `jj` workspace or strictly disjoint `claimed_paths`.
+5. Use `msg_send` (`to: "repo"` or `to: "role:worker"`) for broadcasts; use `msg_ask` (optionally with `notify_on_idle: true` for delegated turns) when you need a response, and inspect `wake_status` to confirm live delivery.
+6. Verify completed work (directly or by assigning a `reviewer` task), integrate approved bookmarks onto `main`, and notify peers via `msg_send` so they can rebase.
 
 ## Call Signs and Roles
 

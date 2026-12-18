@@ -41,6 +41,12 @@ impl WakeManager {
             .insert(agent_id.to_string(), target);
     }
 
+    pub fn has_target_for(&self, agent_id: &str) -> bool {
+        let map = self.targets.lock().expect("wake targets lock");
+        let target = map.get(agent_id).unwrap_or(&self.default_target);
+        *target != WakeTarget::None
+    }
+
     pub fn push_alert(&self, agent_id: &str, alert: AlertItem) {
         let mut map = self.alerts.lock().expect("alerts lock");
         let q = map.entry(agent_id.to_string()).or_default();

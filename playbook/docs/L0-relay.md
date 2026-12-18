@@ -25,7 +25,7 @@ Each `relay node` exposes four local surfaces:
 
 All coordination state stays in the daemon; harness integrations are thin adapters:
 
-- **Paseo bridge (`adapters/paseo-relay/`)**: Server-only Paseo plugin covering every harness launched inside Paseo. Injects `RELAY_AGENT_ID`, `RELAY_NODE_URL`, and `mcpServers.relay` on agent open, then subscribes to `ws://127.0.0.1:7421/ws/events` to wake idle agents.
+- **Paseo bridge (`adapters/paseo-relay/`)**: Server+client Paseo plugin covering every harness launched inside Paseo. Injects `RELAY_AGENT_ID`, `RELAY_NODE_URL`, and `mcpServers.relay` on agent open, auto-registers every active/idle Paseo agent with its workspace name/title aliases, subscribes to `ws://127.0.0.1:7421/ws/events?adapter=paseo-relay` (with delivery receipts, reconnect replay, and `notify_on_idle` auto-replies), and renders live background waiting indicators in Paseo's sidebar and chat footer.
 - **Antigravity plugin (`adapters/antigravity/`)**: Registers the local MCP endpoint and hooks `SessionStart` (auto-checkin and peer awareness), `PreInvocation` (drains `/api/alerts/{agent_id}` between steps), and `PreToolUse` (redirects native `run_command` to Relay `exec`, failing open when `relay node` is down or `RELAY_ALLOW_NATIVE_CMD=1`).
 - **Standalone Pi extension (`adapters/pi/relay-extension.ts`)**: Subscribes to `/ws/events` for standalone Pi sessions outside Paseo and steers live events into the turn while redirecting blocking `bash` calls to MCP `exec`.
 

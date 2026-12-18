@@ -423,6 +423,7 @@ async fn nonblocking_exec_fast_slow_and_urgent_interrupt() {
                 priority: MessagePriority::Urgent,
                 thread_id: None,
                 body: "Stop and check auth.rs!".to_string(),
+                notify_on_idle: None,
             })
             .unwrap();
     });
@@ -777,4 +778,361 @@ async fn exec_300_sequential_jobs_does_not_leak_pipe_fds_and_surfaces_os_errors(
         "expected underlying io::Error in spawn error, got: {}",
         err_text
     );
+}
+
+#[tokio::test]
+async fn cross_repo_peers_list_alias_addressing_and_idle_persistence() {
+    let repo_a = tempfile::tempdir().unwrap();
+    let repo_b = tempfile::tempdir().unwrap();
+    let cwd_a = repo_a.path().to_string_lossy().to_string();
+    let cwd_b = repo_b.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let sid_a = mcp_init(&http, &url).await;
+    let sid_b = mcp_init(&http, &url).await;
+
+    // Agent A in repo_a (posthaste)
+    mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "checkin",
+        json!({
+            "agent_id": "11111111-1111-1111-1111-111111111111",
+            "name": "posthaste-coord",
+            "role": "coordinator",
+            "cwd": cwd_a,
+            "summary": "Coordinating posthaste"
+        }),
+    )
+    .await;
+
+    // Agent B in repo_b (ops_atlas) auto-registered with workspace aliases, then idle
+    let checkin_b: Value = http
+        .post(format!("{}/api/checkin", url))
+        .json(&json!({
+            "agent_id": "22222222-2222-2222-2222-222222222222",
+            "name": "harnesses",
+            "aliases": ["harnesses", "workspace:harnesses", "Ops Atlas Harnesses"],
+            "preserve_existing_name": true,
+            "merge_aliases": true,
+            "role": "worker",
+            "cwd": cwd_b,
+            "status": "idle",
+            "summary": "Maintaining harnesses"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(checkin_b["agent"]["status"], json!("idle"));
+
+    // 1. Cross-repo peers_list discovers idle Agent B from Agent A's session!
+    let peers = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "peers_list",
+        json!({ "query": "harnesses" }),
+    )
+    .await;
+    let list = peers["peers"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["id"], json!("22222222-2222-2222-2222-222222222222"));
+    assert!(
+        list[0]["aliases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "workspace:harnesses")
+    );
+
+    // Filter out idle peers
+    let active_only = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "peers_list",
+        json!({ "query": "harnesses", "include_idle": false }),
+    )
+    .await;
+    assert_eq!(active_only["peers"].as_array().unwrap().len(), 0);
+
+    // 2. Cross-repo DM via workspace:<name> alias resolves Agent B across repos!
+    let sent = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "msg_send",
+        json!({
+            "to": "workspace:harnesses",
+            "body": "Please bump relay flake input"
+        }),
+    )
+    .await;
+    assert_eq!(
+        sent["resolved_targets"],
+        json!(["22222222-2222-2222-2222-222222222222"])
+    );
+    assert_eq!(sent["wake_status"], json!("no_wake_adapter"));
+
+    // 3. Agent B (in repo_b) reads its inbox and sees the cross-repo message from repo_a!
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "checkin",
+        json!({
+            "agent_id": "22222222-2222-2222-2222-222222222222",
+            "cwd": cwd_b
+        }),
+    )
+    .await;
+    let inbox_b = mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "msg_list",
+        json!({ "unread_only": true }),
+    )
+    .await;
+    let msgs = inbox_b["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0]["body"], json!("Please bump relay flake input"));
+}
+
+#[tokio::test]
+async fn wake_status_receipts_reconnect_replay_and_notify_on_idle_watchers() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "astra".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let sid_a = mcp_init(&http, &url).await;
+    let sid_b = mcp_init(&http, &url).await;
+
+    mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "checkin",
+        json!({ "agent_id": "asker-1", "name": "asker", "cwd": cwd }),
+    )
+    .await;
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "checkin",
+        json!({ "agent_id": "worker-1", "name": "worker", "cwd": cwd }),
+    )
+    .await;
+
+    // 1. Offline target returns wake_status = queued_offline
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "status_set",
+        json!({ "status": "offline" }),
+    )
+    .await;
+    let offline_send = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "msg_send",
+        json!({ "to": "worker", "body": "Offline ping" }),
+    )
+    .await;
+    assert_eq!(offline_send["wake_status"], json!("queued_offline"));
+
+    // Bring worker back to idle
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "status_set",
+        json!({ "status": "idle" }),
+    )
+    .await;
+
+    // 2. Connect a simulated wake adapter on /ws/events?adapter=paseo-relay that posts wake receipts!
+    let ws_url = url.replacen("http://", "ws://", 1) + "/ws/events?adapter=paseo-relay";
+    let (ws_stream, _) = tokio_tungstenite::connect_async(ws_url.into_client_request().unwrap())
+        .await
+        .unwrap();
+    let (_, mut ws_read) = ws_stream.split();
+    let http_receipt = http.clone();
+    let url_receipt = url.clone();
+    let adapter_task = tokio::spawn(async move {
+        while let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) =
+            ws_read.next().await
+        {
+            if let Ok(evt) = serde_json::from_str::<Value>(&txt)
+                && evt["kind"]
+                    .as_str()
+                    .map(|k| k.starts_with("msg."))
+                    .unwrap_or(false)
+            {
+                let evt_id = evt["id"].as_str().unwrap().to_string();
+                let target = evt["target_agents"][0].as_str().unwrap().to_string();
+                let _ = http_receipt
+                    .post(format!("{}/api/wake-receipt", url_receipt))
+                    .json(&json!({
+                        "event_id": evt_id,
+                        "agent_id": target,
+                        "status": "woken",
+                        "detail": "delivered via test adapter"
+                    }))
+                    .send()
+                    .await;
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // 3. msg_ask with notify_on_idle=true returns wake_status = woken and creates an ask_watcher!
+    let ask = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "msg_ask",
+        json!({
+            "to": "worker",
+            "question": "What is the status?",
+            "notify_on_idle": true
+        }),
+    )
+    .await;
+    assert_eq!(ask["wake_status"], json!("woken"));
+    let ask_msg_id = ask["id"].as_str().unwrap().to_string();
+    let ask_tid = ask["thread_id"].as_str().unwrap().to_string();
+
+    // Unread wakeups lists the ask message before ack-wake, then excludes it after ack-wake.
+    let wakeups_before: Value = http
+        .get(format!("{}/api/unread-wakeups?since_secs=600", url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        wakeups_before
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["message"]["id"] == ask_msg_id)
+    );
+    http.post(format!("{}/api/messages/{}/ack-wake", url, ask_msg_id))
+        .json(&json!({ "agent_id": "worker-1" }))
+        .send()
+        .await
+        .unwrap();
+    let wakeups_after: Value = http
+        .get(format!("{}/api/unread-wakeups?since_secs=600", url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !wakeups_after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["message"]["id"] == ask_msg_id)
+    );
+
+    // Watcher exists for worker-1
+    let watchers: Value = http
+        .get(format!("{}/api/ask-watchers/worker-1", url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(watchers.as_array().unwrap().len(), 1);
+    assert_eq!(watchers[0]["thread_id"], json!(ask_tid));
+
+    // Consuming watcher is atomic (true first time, false second time)
+    let c1: Value = http
+        .post(format!("{}/api/ask-watchers/{}/consume", url, ask_tid))
+        .json(&json!({ "target_agent": "worker-1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(c1["consumed"], json!(true));
+    let c2: Value = http
+        .post(format!("{}/api/ask-watchers/{}/consume", url, ask_tid))
+        .json(&json!({ "target_agent": "worker-1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(c2["consumed"], json!(false));
+
+    // 4. Explicit msg_reply automatically cancels a notify_on_idle watcher!
+    let ask2 = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "msg_ask",
+        json!({
+            "to": "worker",
+            "question": "Second check",
+            "notify_on_idle": true
+        }),
+    )
+    .await;
+    let ask2_tid = ask2["thread_id"].as_str().unwrap().to_string();
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "msg_reply",
+        json!({ "thread_id": ask2_tid, "body": "All green!" }),
+    )
+    .await;
+    let watchers_after_reply: Value = http
+        .get(format!("{}/api/ask-watchers/worker-1", url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(watchers_after_reply.as_array().unwrap().len(), 0);
+
+    adapter_task.abort();
 }

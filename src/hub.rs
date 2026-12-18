@@ -1,8 +1,9 @@
 use crate::model::{
-    AgentRecord, CheckinRequest, CheckinResponse, ContextEntry, ContextSummary, CreateTaskRequest,
-    ListMessagesQuery, ListTasksQuery, MessageKind, MessagePriority, MessageRecord, PendingAsk,
-    RelayEvent, SendMessageRequest, SetContextRequest, SituationalAwareness, StatusUpdateRequest,
-    TaskRecord, UpdateTaskRequest,
+    AgentRecord, AskWatcherRecord, CheckinRequest, CheckinResponse, ContextEntry, ContextSummary,
+    CreateTaskRequest, HubSendMessageResult, ListMessagesQuery, ListTasksQuery, MessageKind,
+    MessagePriority, MessageRecord, PeersListQuery, PendingAsk, RelayEvent, SendMessageRequest,
+    SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord, UnreadWakeup,
+    UpdateTaskRequest,
 };
 use crate::store::Store;
 use anyhow::Result;
@@ -134,6 +135,14 @@ impl HubCore {
         self.store.list_agents(repo_id, active_only)
     }
 
+    pub fn query_agents(&self, q: &PeersListQuery) -> Result<Vec<AgentRecord>> {
+        self.store.query_agents(q)
+    }
+
+    pub fn get_agent(&self, agent_id: &str) -> Result<Option<AgentRecord>> {
+        self.store.get_agent(agent_id)
+    }
+
     pub fn get_awareness(&self, agent_id: &str) -> Result<SituationalAwareness> {
         let agent = self
             .store
@@ -142,13 +151,14 @@ impl HubCore {
         self.store.situational_awareness(&agent)
     }
 
-    pub fn send_message(&self, req: SendMessageRequest) -> Result<MessageRecord> {
+    pub fn send_message(&self, req: SendMessageRequest) -> Result<HubSendMessageResult> {
         let (msg, targets) = self.store.create_message(req)?;
         let urgent = matches!(msg.priority, MessagePriority::Urgent)
             || matches!(msg.kind, MessageKind::Ask | MessageKind::Reply);
         let preview: String = msg.body.chars().take(120).collect();
+        let event_id = new_evt_id();
         self.emit(RelayEvent {
-            id: new_evt_id(),
+            id: event_id.clone(),
             kind: match msg.kind {
                 MessageKind::Ask => "msg.ask".to_string(),
                 MessageKind::Reply => "msg.reply".to_string(),
@@ -156,7 +166,7 @@ impl HubCore {
             },
             repo_id: msg.repo_id.clone(),
             source_agent: Some(msg.from_agent.clone()),
-            target_agents: targets,
+            target_agents: targets.clone(),
             urgent,
             summary: format!(
                 "Message from {} to {}: {}",
@@ -165,7 +175,11 @@ impl HubCore {
             payload: serde_json::to_value(&msg)?,
             timestamp: Utc::now(),
         });
-        Ok(msg)
+        Ok(HubSendMessageResult {
+            message: msg,
+            resolved_targets: targets,
+            event_id,
+        })
     }
 
     pub fn reply_thread(
@@ -174,7 +188,7 @@ impl HubCore {
         from_agent: &str,
         body: &str,
         priority: MessagePriority,
-    ) -> Result<MessageRecord> {
+    ) -> Result<HubSendMessageResult> {
         let (repo_id, origin_agent) = self
             .store
             .resolve_thread_origin(thread_id)?
@@ -192,7 +206,24 @@ impl HubCore {
             priority,
             thread_id: Some(thread_id.to_string()),
             body: body.to_string(),
+            notify_on_idle: None,
         })
+    }
+
+    pub fn ack_message_wake(&self, message_id: &str, agent_id: &str) -> Result<()> {
+        self.store.ack_message_wake(message_id, agent_id)
+    }
+
+    pub fn list_recent_unread_wakeups(&self, since_secs: i64) -> Result<Vec<UnreadWakeup>> {
+        self.store.list_recent_unread_wakeups(since_secs)
+    }
+
+    pub fn list_pending_ask_watchers(&self, target_agent: &str) -> Result<Vec<AskWatcherRecord>> {
+        self.store.list_pending_ask_watchers(target_agent)
+    }
+
+    pub fn consume_ask_watcher(&self, thread_id: &str, target_agent: &str) -> Result<bool> {
+        self.store.consume_ask_watcher(thread_id, target_agent)
     }
 
     pub fn list_messages(&self, q: &ListMessagesQuery) -> Result<Vec<MessageRecord>> {
@@ -287,10 +318,18 @@ pub fn build_hub_router(core: Arc<HubCore>) -> Router {
         .route("/api/checkin", post(api_checkin))
         .route("/api/status", post(api_status))
         .route("/api/agents", get(api_list_agents))
+        .route("/api/agents/query", post(api_query_agents))
         .route("/api/awareness/{agent_id}", get(api_awareness))
         .route("/api/messages", post(api_send_message))
         .route("/api/messages/query", post(api_list_messages))
+        .route("/api/messages/{message_id}/ack-wake", post(api_ack_wake))
+        .route("/api/unread-wakeups", get(api_unread_wakeups))
         .route("/api/pending-asks/{agent_id}", get(api_pending_asks))
+        .route("/api/ask-watchers/{agent_id}", get(api_list_ask_watchers))
+        .route(
+            "/api/ask-watchers/{thread_id}/consume",
+            post(api_consume_ask_watcher),
+        )
         .route("/api/threads/{thread_id}/reply", post(api_reply_thread))
         .route("/api/tasks", post(api_create_task))
         .route("/api/tasks/{task_id}", patch(api_update_task))
@@ -390,6 +429,93 @@ async fn api_list_agents(
     }
     match core.list_agents(q.repo_id.as_deref(), q.active_only.unwrap_or(true)) {
         Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_query_agents(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Json(q): Json<PeersListQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.query_agents(&q) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct AckWakeBody {
+    agent_id: String,
+}
+
+async fn api_ack_wake(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    Json(req): Json<AckWakeBody>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.ack_message_wake(&message_id, &req.agent_id) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UnreadWakeupsQuery {
+    since_secs: Option<i64>,
+}
+
+async fn api_unread_wakeups(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Query(q): Query<UnreadWakeupsQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.list_recent_unread_wakeups(q.since_secs.unwrap_or(600)) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn api_list_ask_watchers(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(agent_id): Path<String>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.list_pending_ask_watchers(&agent_id) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConsumeWatcherBody {
+    target_agent: String,
+}
+
+async fn api_consume_ask_watcher(
+    State(core): State<Arc<HubCore>>,
+    headers: HeaderMap,
+    Path(thread_id): Path<String>,
+    Json(req): Json<ConsumeWatcherBody>,
+) -> Response {
+    if let Err(r) = check_auth(&core, &headers, None) {
+        return r;
+    }
+    match core.consume_ask_watcher(&thread_id, &req.target_agent) {
+        Ok(consumed) => Json(serde_json::json!({ "consumed": consumed })).into_response(),
         Err(e) => err_resp(e),
     }
 }

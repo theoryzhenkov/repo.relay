@@ -1,6 +1,7 @@
 use crate::model::{
     AgentRecord, ContextEntry, ContextSummary, JobSnapshot, ListMessagesQuery, ListTasksQuery,
-    MessageKind, MessagePriority, MessageRecord, RelayEvent, SendMessageRequest, TaskRecord,
+    MessageKind, MessagePriority, MessageRecord, PeersListQuery, RelayEvent, SendMessageRequest,
+    SendMessageResponse, TaskRecord,
 };
 use crate::repo;
 use anyhow::{Context, Result, bail};
@@ -21,11 +22,15 @@ impl CliClient {
     }
 
     pub async fn peers(&self, repo_id: Option<&str>, all: bool) -> Result<()> {
-        let mut url = format!("{}/api/agents?active_only={}", self.node_url, !all);
-        if let Some(r) = repo_id {
-            url.push_str(&format!("&repo_id={}", r));
-        }
-        let agents: Vec<AgentRecord> = self.get_json(&url).await?;
+        let q = PeersListQuery {
+            repo_id: repo_id.map(|s| s.to_string()),
+            include_idle: Some(true),
+            include_offline: Some(all),
+            ..Default::default()
+        };
+        let agents: Vec<AgentRecord> = self
+            .post_json(&format!("{}/api/agents/query", self.node_url), &q)
+            .await?;
         if agents.is_empty() {
             println!("No active agents.");
             return Ok(());
@@ -78,11 +83,15 @@ impl CliClient {
             },
             thread_id: None,
             body: body.to_string(),
+            notify_on_idle: None,
         };
-        let msg: MessageRecord = self
+        let res: SendMessageResponse = self
             .post_json(&format!("{}/api/messages", self.node_url), &req)
             .await?;
-        println!("Sent {} -> {}: {}", msg.id, msg.to_target, msg.body);
+        println!(
+            "Sent {} -> {} ({:?}): {}",
+            res.message.id, res.message.to_target, res.wake_status, res.message.body
+        );
         Ok(())
     }
 

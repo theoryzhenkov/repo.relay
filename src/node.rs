@@ -1,11 +1,12 @@
 use crate::hub::HubCore;
 use crate::mcp;
 use crate::model::{
-    AgentRecord, AgentStatus, AgentWaitState, CheckinRequest, CheckinResponse, ContextEntry,
-    ContextSummary, CreateTaskRequest, ExecRequest, JobSnapshot, ListMessagesQuery, ListTasksQuery,
-    MessagePriority, MessageRecord, PendingAsk, RelayEvent, SendMessageRequest, SetContextRequest,
-    SituationalAwareness, StatusUpdateRequest, TaskRecord, UpdateTaskRequest, WaitingJob,
-    WakeTarget,
+    AgentRecord, AgentStatus, AgentWaitState, AskWatcherRecord, CheckinRequest, CheckinResponse,
+    ContextEntry, ContextSummary, CreateTaskRequest, ExecRequest, HubSendMessageResult,
+    JobSnapshot, ListMessagesQuery, ListTasksQuery, MessagePriority, MessageRecord, PeersListQuery,
+    PendingAsk, RelayEvent, SendMessageRequest, SendMessageResponse, SetContextRequest,
+    SituationalAwareness, StatusUpdateRequest, TaskRecord, UnreadWakeup, UpdateTaskRequest,
+    WaitingJob, WakeReceiptRequest, WakeStatus, WakeTarget,
 };
 use crate::repo;
 use crate::runner::{ExecResult, JobRunner};
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -57,6 +59,10 @@ pub struct NodeState {
     pub runner: JobRunner,
     pub wake: WakeManager,
     pub event_tx: broadcast::Sender<RelayEvent>,
+    /// Live wake-delivery receipts posted by connected wake adapters (e.g. paseo-relay).
+    pub receipt_tx: broadcast::Sender<WakeReceiptRequest>,
+    /// Number of currently connected wake adapters on `/ws/events?adapter=...`.
+    pub connected_wake_adapters: Arc<AtomicUsize>,
     /// MCP session_id -> agent_id
     pub sessions: Arc<Mutex<HashMap<String, String>>>,
     /// Local agent_id -> repo_id (for event routing & wakeups)
@@ -87,6 +93,7 @@ impl NodeState {
             .unwrap_or_default();
 
         let (event_tx, _) = broadcast::channel(1024);
+        let (receipt_tx, _) = broadcast::channel(256);
         let runner = JobRunner::new(event_tx.clone());
         let wake = WakeManager::new(default_wake);
         let local_agents = Arc::new(Mutex::new(loaded.local_agents));
@@ -126,6 +133,8 @@ impl NodeState {
             runner,
             wake,
             event_tx,
+            receipt_tx,
+            connected_wake_adapters: Arc::new(AtomicUsize::new(0)),
             sessions: Arc::new(Mutex::new(loaded.sessions)),
             local_agents,
             agent_cwds: Arc::new(Mutex::new(loaded.agent_cwds)),
@@ -196,8 +205,12 @@ impl NodeState {
         &self,
         agent_id: String,
         name: Option<String>,
+        aliases: Option<Vec<String>>,
+        preserve_existing_name: bool,
+        merge_aliases: bool,
         role: Option<String>,
         cwd: String,
+        status: Option<AgentStatus>,
         summary: Option<String>,
         claimed_paths: Option<Vec<String>>,
         wake_target: Option<WakeTarget>,
@@ -207,9 +220,12 @@ impl NodeState {
         let req = CheckinRequest {
             id: agent_id.clone(),
             name,
+            aliases,
+            preserve_existing_name,
+            merge_aliases,
             role,
             workspace: ws.clone(),
-            status: None,
+            status,
             summary,
             claimed_paths,
             active_jobs: Some(active_jobs),
@@ -271,6 +287,17 @@ impl NodeState {
         }
     }
 
+    pub async fn query_agents(&self, q: &PeersListQuery) -> Result<Vec<AgentRecord>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.query_agents(q),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => remote_post(http, base_url, token.as_deref(), "/api/agents/query", q).await,
+        }
+    }
+
     pub async fn get_awareness(&self, agent_id: &str) -> Result<SituationalAwareness> {
         match &self.hub {
             HubBackend::Embedded(core) => core.get_awareness(agent_id),
@@ -289,15 +316,17 @@ impl NodeState {
         }
     }
 
-    pub async fn send_message(&self, req: SendMessageRequest) -> Result<MessageRecord> {
-        match &self.hub {
-            HubBackend::Embedded(core) => core.send_message(req),
+    pub async fn send_message(&self, req: SendMessageRequest) -> Result<SendMessageResponse> {
+        let receipt_rx = self.receipt_tx.subscribe();
+        let hub_res: HubSendMessageResult = match &self.hub {
+            HubBackend::Embedded(core) => core.send_message(req)?,
             HubBackend::Remote {
                 base_url,
                 token,
                 http,
-            } => remote_post(http, base_url, token.as_deref(), "/api/messages", &req).await,
-        }
+            } => remote_post(http, base_url, token.as_deref(), "/api/messages", &req).await?,
+        };
+        Ok(self.finalize_send_response(hub_res, receipt_rx).await)
     }
 
     pub async fn reply_thread(
@@ -306,9 +335,12 @@ impl NodeState {
         from_agent: &str,
         body: &str,
         priority: MessagePriority,
-    ) -> Result<MessageRecord> {
-        match &self.hub {
-            HubBackend::Embedded(core) => core.reply_thread(thread_id, from_agent, body, priority),
+    ) -> Result<SendMessageResponse> {
+        let receipt_rx = self.receipt_tx.subscribe();
+        let hub_res: HubSendMessageResult = match &self.hub {
+            HubBackend::Embedded(core) => {
+                core.reply_thread(thread_id, from_agent, body, priority)?
+            }
             HubBackend::Remote {
                 base_url,
                 token,
@@ -320,7 +352,222 @@ impl NodeState {
                     "body": body,
                     "priority": priority,
                 });
-                remote_post(http, base_url, token.as_deref(), &path, &payload).await
+                remote_post(http, base_url, token.as_deref(), &path, &payload).await?
+            }
+        };
+        Ok(self.finalize_send_response(hub_res, receipt_rx).await)
+    }
+
+    async fn finalize_send_response(
+        &self,
+        hub_res: HubSendMessageResult,
+        mut receipt_rx: broadcast::Receiver<WakeReceiptRequest>,
+    ) -> SendMessageResponse {
+        let targets = hub_res.resolved_targets.clone();
+        if targets.is_empty() {
+            return SendMessageResponse {
+                message: hub_res.message,
+                resolved_targets: targets,
+                wake_status: WakeStatus::QueuedOffline,
+                wake_detail: Some("no active target matched".to_string()),
+            };
+        }
+
+        // Look up target records across all repos (including offline) to determine host & status.
+        let all_agents = self
+            .query_agents(&PeersListQuery {
+                include_idle: Some(true),
+                include_offline: Some(true),
+                limit: Some(500),
+                ..Default::default()
+            })
+            .await
+            .unwrap_or_default();
+        let by_id: HashMap<&str, &AgentRecord> =
+            all_agents.iter().map(|a| (a.id.as_str(), a)).collect();
+
+        let mut any_online_local = false;
+        let mut any_online_remote = false;
+        let mut any_known_offline = false;
+        let mut any_unknown = false;
+        for tid in &targets {
+            match by_id.get(tid.as_str()) {
+                Some(a) if a.status == AgentStatus::Offline => {
+                    any_known_offline = true;
+                }
+                Some(a) if a.host == self.host => {
+                    any_online_local = true;
+                }
+                Some(_) => {
+                    any_online_remote = true;
+                }
+                None => {
+                    any_unknown = true;
+                }
+            }
+        }
+
+        if !any_online_local && !any_online_remote {
+            let detail = if any_known_offline {
+                Some("target agent is offline; stored durably for when it returns".to_string())
+            } else if any_unknown {
+                Some("target agent not registered yet; stored durably".to_string())
+            } else {
+                None
+            };
+            return SendMessageResponse {
+                message: hub_res.message,
+                resolved_targets: targets,
+                wake_status: WakeStatus::QueuedOffline,
+                wake_detail: detail,
+            };
+        }
+
+        if !any_online_local && any_online_remote {
+            return SendMessageResponse {
+                message: hub_res.message,
+                resolved_targets: targets,
+                wake_status: WakeStatus::DispatchedRemote,
+                wake_detail: Some("target is on a remote host; dispatched via hub".to_string()),
+            };
+        }
+
+        let adapters = self.connected_wake_adapters.load(Ordering::Relaxed);
+        let has_hook_wake = targets.iter().any(|t| self.wake.has_target_for(t));
+
+        if adapters == 0 && !has_hook_wake {
+            return SendMessageResponse {
+                message: hub_res.message,
+                resolved_targets: targets,
+                wake_status: WakeStatus::NoWakeAdapter,
+                wake_detail: Some(
+                    "stored in hub, but no local wake adapter is connected on /ws/events"
+                        .to_string(),
+                ),
+            };
+        }
+
+        if adapters > 0 && !hub_res.event_id.is_empty() {
+            let deadline = tokio::time::sleep(Duration::from_millis(450));
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    _ = &mut deadline => {
+                        return SendMessageResponse {
+                            message: hub_res.message,
+                            resolved_targets: targets,
+                            wake_status: WakeStatus::Dispatched,
+                            wake_detail: Some("dispatched to local wake adapter; receipt timed out".to_string()),
+                        };
+                    }
+                    res = receipt_rx.recv() => {
+                        match res {
+                            Ok(r) if r.event_id == hub_res.event_id => {
+                                return SendMessageResponse {
+                                    message: hub_res.message,
+                                    resolved_targets: targets,
+                                    wake_status: r.status,
+                                    wake_detail: r.detail,
+                                };
+                            }
+                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+        }
+
+        SendMessageResponse {
+            message: hub_res.message,
+            resolved_targets: targets,
+            wake_status: WakeStatus::Dispatched,
+            wake_detail: Some("dispatched via configured wake target".to_string()),
+        }
+    }
+
+    pub async fn ack_message_wake(&self, message_id: &str, agent_id: &str) -> Result<()> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.ack_message_wake(message_id, agent_id),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let path = format!("/api/messages/{}/ack-wake", url_encode(message_id));
+                let _: serde_json::Value = remote_post(
+                    http,
+                    base_url,
+                    token.as_deref(),
+                    &path,
+                    &serde_json::json!({ "agent_id": agent_id }),
+                )
+                .await?;
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn list_recent_unread_wakeups(&self, since_secs: i64) -> Result<Vec<UnreadWakeup>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.list_recent_unread_wakeups(since_secs),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let url = format!(
+                    "{}/api/unread-wakeups?since_secs={}",
+                    base_url.trim_end_matches('/'),
+                    since_secs
+                );
+                remote_get_url(http, &url, token.as_deref()).await
+            }
+        }
+    }
+
+    pub async fn list_pending_ask_watchers(
+        &self,
+        target_agent: &str,
+    ) -> Result<Vec<AskWatcherRecord>> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.list_pending_ask_watchers(target_agent),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let url = format!(
+                    "{}/api/ask-watchers/{}",
+                    base_url.trim_end_matches('/'),
+                    url_encode(target_agent)
+                );
+                remote_get_url(http, &url, token.as_deref()).await
+            }
+        }
+    }
+
+    pub async fn consume_ask_watcher(&self, thread_id: &str, target_agent: &str) -> Result<bool> {
+        match &self.hub {
+            HubBackend::Embedded(core) => core.consume_ask_watcher(thread_id, target_agent),
+            HubBackend::Remote {
+                base_url,
+                token,
+                http,
+            } => {
+                let path = format!("/api/ask-watchers/{}/consume", url_encode(thread_id));
+                let val: serde_json::Value = remote_post(
+                    http,
+                    base_url,
+                    token.as_deref(),
+                    &path,
+                    &serde_json::json!({ "target_agent": target_agent }),
+                )
+                .await?;
+                Ok(val
+                    .get("consumed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false))
             }
         }
     }
@@ -695,12 +942,23 @@ pub fn build_node_router(state: Arc<NodeState>) -> Router {
         .route("/ws/events", get(node_ws_events))
         // Local convenience endpoints for CLI & adapters
         .route("/api/checkin", post(node_checkin))
+        .route("/api/status", post(node_status))
         .route("/api/alerts/{agent_id}", get(node_drain_alerts))
         .route("/api/wait-states", get(node_wait_states))
         .route("/api/agents/{agent_id}/turn-start", post(node_turn_start))
         .route("/api/agents", get(node_list_agents))
+        .route("/api/agents/query", post(node_query_agents))
         .route("/api/messages", post(node_send_message))
         .route("/api/messages/query", post(node_list_messages))
+        .route("/api/messages/{message_id}/ack-wake", post(node_ack_wake))
+        .route("/api/unread-wakeups", get(node_unread_wakeups))
+        .route("/api/wake-receipt", post(node_wake_receipt))
+        .route("/api/ask-watchers/{agent_id}", get(node_list_ask_watchers))
+        .route(
+            "/api/ask-watchers/{thread_id}/consume",
+            post(node_consume_ask_watcher),
+        )
+        .route("/api/threads/{thread_id}/reply", post(node_reply_thread))
         .route("/api/tasks", post(node_create_task))
         .route("/api/tasks/{task_id}", patch(node_update_task))
         .route("/api/tasks/query", post(node_list_tasks))
@@ -799,6 +1057,7 @@ async fn node_health(State(st): State<Arc<NodeState>>) -> impl IntoResponse {
         "role": "node",
         "host": st.host,
         "mode": mode,
+        "wake_adapters": st.connected_wake_adapters.load(Ordering::Relaxed),
     }))
 }
 
@@ -806,6 +1065,15 @@ async fn node_health(State(st): State<Arc<NodeState>>) -> impl IntoResponse {
 struct WsFilterQuery {
     agent_id: Option<String>,
     repo_id: Option<String>,
+    adapter: Option<String>,
+}
+
+struct WakeAdapterGuard(Arc<AtomicUsize>);
+
+impl Drop for WakeAdapterGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 async fn node_ws_events(
@@ -817,32 +1085,57 @@ async fn node_ws_events(
 }
 
 async fn handle_node_ws(mut socket: WebSocket, st: Arc<NodeState>, q: WsFilterQuery) {
+    let _adapter_guard = q
+        .adapter
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|name| {
+            st.connected_wake_adapters.fetch_add(1, Ordering::Relaxed);
+            info!("wake adapter '{}' connected on /ws/events", name);
+            WakeAdapterGuard(st.connected_wake_adapters.clone())
+        });
+
     let mut rx = st.event_tx.subscribe();
     loop {
-        match rx.recv().await {
-            Ok(evt) => {
-                if let Some(ref aid) = q.agent_id {
-                    let repo_id = q
-                        .repo_id
-                        .clone()
-                        .or_else(|| st.resolve_repo_for_agent(aid))
-                        .unwrap_or_default();
-                    if !evt.matches_agent(aid, &repo_id) {
-                        continue;
+        tokio::select! {
+            evt = rx.recv() => {
+                match evt {
+                    Ok(evt) => {
+                        if let Some(ref aid) = q.agent_id {
+                            let repo_id = q
+                                .repo_id
+                                .clone()
+                                .or_else(|| st.resolve_repo_for_agent(aid))
+                                .unwrap_or_default();
+                            if !evt.matches_agent(aid, &repo_id) {
+                                continue;
+                            }
+                        } else if let Some(ref rid) = q.repo_id
+                            && &evt.repo_id != rid
+                        {
+                            continue;
+                        }
+                        if let Ok(txt) = serde_json::to_string(&evt)
+                            && socket.send(WsMessage::Text(txt.into())).await.is_err()
+                        {
+                            break;
+                        }
                     }
-                } else if let Some(ref rid) = q.repo_id
-                    && &evt.repo_id != rid
-                {
-                    continue;
-                }
-                if let Ok(txt) = serde_json::to_string(&evt)
-                    && socket.send(WsMessage::Text(txt.into())).await.is_err()
-                {
-                    break;
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => break,
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(WsMessage::Ping(p))) => {
+                        if socket.send(WsMessage::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                }
+            }
         }
     }
 }
@@ -861,8 +1154,16 @@ struct NodeCheckinBody {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    aliases: Option<Vec<String>>,
+    #[serde(default)]
+    preserve_existing_name: bool,
+    #[serde(default)]
+    merge_aliases: bool,
+    #[serde(default)]
     role: Option<String>,
     cwd: String,
+    #[serde(default)]
+    status: Option<AgentStatus>,
     #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
@@ -879,14 +1180,28 @@ async fn node_checkin(
         .checkin(
             req.agent_id,
             req.name,
+            req.aliases,
+            req.preserve_existing_name,
+            req.merge_aliases,
             req.role,
             req.cwd,
+            req.status,
             req.summary,
             req.claimed_paths,
             req.wake,
         )
         .await
     {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_status(
+    State(st): State<Arc<NodeState>>,
+    Json(req): Json<StatusUpdateRequest>,
+) -> Response {
+    match st.update_status(req).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => err_resp(e),
     }
@@ -934,12 +1249,112 @@ async fn node_list_agents(
     }
 }
 
+async fn node_query_agents(
+    State(st): State<Arc<NodeState>>,
+    Json(q): Json<PeersListQuery>,
+) -> Response {
+    match st.query_agents(&q).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
 async fn node_send_message(
     State(st): State<Arc<NodeState>>,
     Json(req): Json<SendMessageRequest>,
 ) -> Response {
     match st.send_message(req).await {
         Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct NodeReplyBody {
+    from_agent: String,
+    body: String,
+    #[serde(default)]
+    priority: MessagePriority,
+}
+
+async fn node_reply_thread(
+    State(st): State<Arc<NodeState>>,
+    Path(thread_id): Path<String>,
+    Json(req): Json<NodeReplyBody>,
+) -> Response {
+    match st
+        .reply_thread(&thread_id, &req.from_agent, &req.body, req.priority)
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_wake_receipt(
+    State(st): State<Arc<NodeState>>,
+    Json(req): Json<WakeReceiptRequest>,
+) -> impl IntoResponse {
+    let _ = st.receipt_tx.send(req);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct AckWakeBody {
+    agent_id: String,
+}
+
+async fn node_ack_wake(
+    State(st): State<Arc<NodeState>>,
+    Path(message_id): Path<String>,
+    Json(req): Json<AckWakeBody>,
+) -> Response {
+    match st.ack_message_wake(&message_id, &req.agent_id).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UnreadWakeupsQuery {
+    since_secs: Option<i64>,
+}
+
+async fn node_unread_wakeups(
+    State(st): State<Arc<NodeState>>,
+    Query(q): Query<UnreadWakeupsQuery>,
+) -> Response {
+    match st
+        .list_recent_unread_wakeups(q.since_secs.unwrap_or(600))
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+async fn node_list_ask_watchers(
+    State(st): State<Arc<NodeState>>,
+    Path(agent_id): Path<String>,
+) -> Response {
+    match st.list_pending_ask_watchers(&agent_id).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConsumeWatcherBody {
+    target_agent: String,
+}
+
+async fn node_consume_ask_watcher(
+    State(st): State<Arc<NodeState>>,
+    Path(thread_id): Path<String>,
+    Json(req): Json<ConsumeWatcherBody>,
+) -> Response {
+    match st.consume_ask_watcher(&thread_id, &req.target_agent).await {
+        Ok(consumed) => Json(serde_json::json!({ "consumed": consumed })).into_response(),
         Err(e) => err_resp(e),
     }
 }

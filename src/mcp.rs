@@ -1,7 +1,7 @@
 use crate::model::{
     AgentStatus, CreateTaskRequest, ExecRequest, ListMessagesQuery, ListTasksQuery, MessageKind,
-    MessagePriority, SendMessageRequest, SetContextRequest, StatusUpdateRequest, TaskStatus,
-    UpdateTaskRequest, WakeTarget,
+    MessagePriority, PeersListQuery, SendMessageRequest, SetContextRequest, StatusUpdateRequest,
+    TaskStatus, UpdateTaskRequest, WakeTarget,
 };
 use crate::node::NodeState;
 use anyhow::{Result, bail};
@@ -256,6 +256,7 @@ async fn dispatch_tool(
                 state.bind_session(sid, &id);
             }
             let name = opt_str(&args, "name");
+            let aliases = opt_str_vec(&args, "aliases");
             let role = opt_str(&args, "role");
             let summary = opt_str(&args, "summary");
             let claimed_paths = opt_str_vec(&args, "claimed_paths");
@@ -265,9 +266,37 @@ async fn dispatch_tool(
                 .map(serde_json::from_value)
                 .transpose()?;
             let res = state
-                .checkin(id, name, role, cwd, summary, claimed_paths, wake_target)
+                .checkin(
+                    id,
+                    name,
+                    aliases,
+                    false,
+                    true,
+                    role,
+                    cwd,
+                    None,
+                    summary,
+                    claimed_paths,
+                    wake_target,
+                )
                 .await?;
             Ok(serde_json::to_value(res)?)
+        }
+        "peers_list" => {
+            let q = PeersListQuery {
+                query: opt_str(&args, "query"),
+                repo_id: opt_str(&args, "repo_id"),
+                host: opt_str(&args, "host"),
+                role: opt_str(&args, "role"),
+                include_idle: args.get("include_idle").and_then(|v| v.as_bool()),
+                include_offline: args.get("include_offline").and_then(|v| v.as_bool()),
+                limit: args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize),
+            };
+            let peers = state.query_agents(&q).await?;
+            Ok(json!({ "peers": peers }))
         }
         "status_set" => {
             let status: Option<AgentStatus> = args
@@ -314,6 +343,7 @@ async fn dispatch_tool(
                     priority,
                     thread_id,
                     body,
+                    notify_on_idle: None,
                 })
                 .await?;
             Ok(serde_json::to_value(msg)?)
@@ -328,6 +358,7 @@ async fn dispatch_tool(
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or(MessagePriority::Urgent);
+            let notify_on_idle = args.get("notify_on_idle").and_then(|v| v.as_bool());
             let msg = state
                 .send_message(SendMessageRequest {
                     repo_id,
@@ -337,6 +368,7 @@ async fn dispatch_tool(
                     priority,
                     thread_id: None,
                     body,
+                    notify_on_idle,
                 })
                 .await?;
             Ok(serde_json::to_value(msg)?)
@@ -563,10 +595,27 @@ pub fn tool_definitions() -> Value {
                     "cwd": { "type": "string", "description": "Absolute path to your current working directory." },
                     "agent_id": { "type": "string", "description": "Optional stable agent ID/call-sign (bound to this MCP session)." },
                     "name": { "type": "string", "description": "Human-readable call sign (e.g. worker-dns, planner)." },
+                    "aliases": { "type": "array", "items": { "type": "string" }, "description": "Optional additional addressable names/workspace aliases." },
                     "role": { "type": "string", "description": "Role tag (e.g. planner, worker, reviewer)." },
                     "summary": { "type": "string", "description": "Short summary of what you are currently working on." },
                     "claimed_paths": { "type": "array", "items": { "type": "string" }, "description": "Advisory file paths/globs you intend to edit." },
                     "wake": { "type": "object", "description": "Optional wakeup target ({type:'webhook',url:...} or {type:'command',program:...,args:[...]})." }
+                }
+            }
+        },
+        {
+            "name": "peers_list",
+            "description": "Discover peer agents across ALL repositories and hosts. Idle agents remain discoverable and addressable until archived/offline.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Case-insensitive search across id, name, aliases, workspace, repo_id, role, host, and summary." },
+                    "repo_id": { "type": "string", "description": "Optional exact repo_id filter." },
+                    "host": { "type": "string", "description": "Optional host filter." },
+                    "role": { "type": "string", "description": "Optional role filter." },
+                    "include_idle": { "type": "boolean", "default": true, "description": "Include idle agents (default true)." },
+                    "include_offline": { "type": "boolean", "default": false, "description": "Include offline/archived agents (default false)." },
+                    "limit": { "type": "integer", "default": 100 }
                 }
             }
         },
@@ -584,7 +633,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "msg_send",
-            "description": "Send a durable message to an agent (by id/name), 'repo', 'workspace', or 'role:<role>'. Works even if the recipient is offline.",
+            "description": "Send a durable message to an agent (across any repo by id, unique id prefix, name, alias, or 'workspace:<name>') or broadcast to 'repo', 'workspace', or 'role:<role>'. Returns wake_status indicating whether the recipient was woken/steered or queued.",
             "inputSchema": {
                 "type": "object",
                 "required": ["to", "body"],
@@ -599,7 +648,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "msg_ask",
-            "description": "Ask another agent (or role) a question non-blockingly. Returns a thread_id immediately; their reply will wake you up.",
+            "description": "Ask another agent (across any repo by id, name, alias, or 'workspace:<name>') or role a question non-blockingly. Returns a thread_id and wake_status immediately; their reply wakes you up. Set notify_on_idle=true to automatically forward their final turn output if they finish without calling msg_reply.",
             "inputSchema": {
                 "type": "object",
                 "required": ["to", "question"],
@@ -607,6 +656,7 @@ pub fn tool_definitions() -> Value {
                     "to": { "type": "string" },
                     "question": { "type": "string" },
                     "priority": { "type": "string", "enum": ["normal", "urgent"] },
+                    "notify_on_idle": { "type": "boolean", "description": "If true, automatically forward the recipient's final turn output when their turn finishes if they didn't explicitly call msg_reply." },
                     "repo_id": { "type": "string" }
                 }
             }
