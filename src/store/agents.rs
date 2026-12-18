@@ -87,16 +87,16 @@ impl RawAgentRow {
     }
 }
 
-/// Derive effective agent status from ground-truth harness turn_state + agent self-reported status.
+/// Derive effective agent lifecycle status from harness turn_state + agent self-reported status.
 fn derive_effective_status(turn_state: Option<&str>, explicit_status: AgentStatus) -> AgentStatus {
     match turn_state {
-        Some("offline") => AgentStatus::Offline,
-        Some("running") => AgentStatus::Working,
-        Some("waiting_subagent") => AgentStatus::Waiting,
+        Some("offline") => AgentStatus::Finished,
+        Some("running") => AgentStatus::Active,
+        Some("waiting_subagent") => AgentStatus::Blocked,
         Some("idle") | Some("closed") => match explicit_status {
-            AgentStatus::Waiting => AgentStatus::Waiting,
-            AgentStatus::Offline => AgentStatus::Offline,
-            _ => AgentStatus::Idle,
+            AgentStatus::Blocked => AgentStatus::Blocked,
+            AgentStatus::Finished => AgentStatus::Finished,
+            _ => AgentStatus::Ready,
         },
         _ => explicit_status,
     }
@@ -143,7 +143,7 @@ impl Store {
             .status
             .clone()
             .or_else(|| existing.as_ref().map(|a| a.explicit_status.clone()))
-            .unwrap_or(AgentStatus::Working);
+            .unwrap_or(AgentStatus::Active);
         let summary = req
             .summary
             .or_else(|| existing.as_ref().and_then(|a| a.summary.clone()));
@@ -188,7 +188,7 @@ impl Store {
         // If agent explicitly sets offline/idle/working/waiting without an overriding harness turn_state,
         // keep harness turn_state untouched EXCEPT clear stale "offline" if agent actively calls peer_set.
         let mut turn_state = existing.as_ref().and_then(|a| a.turn_state.clone());
-        if req.status == Some(AgentStatus::Offline) {
+        if req.status == Some(AgentStatus::Finished) {
             turn_state = Some("offline".to_string());
         } else if turn_state.as_deref() == Some("offline") {
             turn_state = None;
@@ -310,11 +310,11 @@ impl Store {
         let mut explicit_status = existing
             .as_ref()
             .map(|a| a.explicit_status.clone())
-            .unwrap_or(AgentStatus::Idle);
-        // When a user or wake starts a brand-new turn on a previously-offline agent, clear the
-        // sticky offline flag so it returns to normal working/idle lifecycle unless it opts out again.
-        if req.turn_started && explicit_status == AgentStatus::Offline {
-            explicit_status = AgentStatus::Working;
+            .unwrap_or(AgentStatus::Ready);
+        // When a user or wake starts a brand-new turn on a previously-finished agent, clear the
+        // sticky finished flag so it returns to normal active/ready lifecycle unless it opts out again.
+        if req.turn_started && explicit_status == AgentStatus::Finished {
+            explicit_status = AgentStatus::Active;
         }
         let summary = existing.as_ref().and_then(|a| a.summary.clone());
         let claimed_paths = existing
@@ -440,7 +440,7 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let a = row?;
-            if active_only && (a.status == AgentStatus::Offline || a.last_seen < cutoff) {
+            if active_only && (a.status == AgentStatus::Finished || a.last_seen < cutoff) {
                 continue;
             }
             out.push(a);
@@ -448,7 +448,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Cross-repo peer discovery keeping non-Offline idle agents discoverable and addressable.
+    /// Cross-repo peer discovery keeping non-Finished (ready/blocked/active) agents discoverable and addressable.
     pub fn query_agents(&self, q: &PeersListQuery) -> Result<Vec<AgentRecord>> {
         let conn = self.conn.lock().expect("store lock poisoned");
         let mut stmt = conn.prepare(&format!(
@@ -457,8 +457,8 @@ impl Store {
         ))?;
         let rows = stmt.query_map([], row_to_agent)?;
 
-        let include_idle = q.include_idle.unwrap_or(true);
-        let include_offline = q.include_offline.unwrap_or(false);
+        let include_ready = q.include_ready.unwrap_or(true);
+        let include_finished = q.include_finished.unwrap_or(false);
         let limit = q.limit.unwrap_or(100);
         let needle = q
             .query
@@ -469,10 +469,10 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let a = row?;
-            if !include_offline && a.status == AgentStatus::Offline {
+            if !include_finished && a.status == AgentStatus::Finished {
                 continue;
             }
-            if !include_idle && a.status == AgentStatus::Idle {
+            if !include_ready && a.status == AgentStatus::Ready {
                 continue;
             }
             if let Some(ref repo) = q.repo_id
@@ -555,7 +555,7 @@ impl Store {
             let same_workspace = p.host == agent.host && p.workspace_root == agent.workspace_root;
             let overlapping = same_workspace
                 && !umbrella
-                && p.status == AgentStatus::Working
+                && p.status == AgentStatus::Active
                 && !paths_disjoint(&agent.claimed_paths, &p.claimed_paths);
             if overlapping {
                 same_ws_names.push(p.name.clone());
@@ -681,8 +681,8 @@ impl Store {
             Target::BroadcastRepo => {
                 let repo_agents = self.query_agents(&PeersListQuery {
                     repo_id: Some(repo_id.to_string()),
-                    include_idle: Some(true),
-                    include_offline: Some(false),
+                    include_ready: Some(true),
+                    include_finished: Some(false),
                     ..Default::default()
                 })?;
                 Ok(repo_agents
@@ -694,8 +694,8 @@ impl Store {
             Target::BroadcastWorkspace => {
                 let repo_agents = self.query_agents(&PeersListQuery {
                     repo_id: Some(repo_id.to_string()),
-                    include_idle: Some(true),
-                    include_offline: Some(false),
+                    include_ready: Some(true),
+                    include_finished: Some(false),
                     ..Default::default()
                 })?;
                 let Some(sender) = repo_agents.iter().find(|a| a.id == from_agent).cloned() else {
@@ -715,8 +715,8 @@ impl Store {
                 let repo_agents = self.query_agents(&PeersListQuery {
                     repo_id: Some(repo_id.to_string()),
                     role: Some(role.clone()),
-                    include_idle: Some(true),
-                    include_offline: Some(false),
+                    include_ready: Some(true),
+                    include_finished: Some(false),
                     ..Default::default()
                 })?;
                 Ok(repo_agents
@@ -731,7 +731,7 @@ impl Store {
                 let matches: Vec<String> = all
                     .iter()
                     .filter(|a| {
-                        a.status != AgentStatus::Offline
+                        a.status != AgentStatus::Finished
                             && a.id != from_agent
                             && agent_matches_workspace(a, ws)
                     })
@@ -840,13 +840,13 @@ fn load_all_agents_ordered(conn: &rusqlite::Connection) -> Result<Vec<AgentRecor
     Ok(all)
 }
 
-/// Prefer non-offline agents first, then fall back to offline agents so `wake_status` reports `queued_offline`.
+/// Prefer non-finished agents first, then fall back to finished agents so `wake_status` reports `queued_offline`.
 fn match_single_agent(all: &[AgentRecord], target: &Target) -> Option<AgentRecord> {
-    let non_offline: Vec<&AgentRecord> = all
+    let non_finished: Vec<&AgentRecord> = all
         .iter()
-        .filter(|a| a.status != AgentStatus::Offline)
+        .filter(|a| a.status != AgentStatus::Finished)
         .collect();
-    match_in_slice(&non_offline, target)
+    match_in_slice(&non_finished, target)
         .or_else(|| {
             let refs: Vec<&AgentRecord> = all.iter().collect();
             match_in_slice(&refs, target)

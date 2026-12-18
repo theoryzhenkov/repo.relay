@@ -24,8 +24,8 @@ impl CliClient {
     pub async fn peers(&self, repo_id: Option<&str>, all: bool) -> Result<()> {
         let q = PeersListQuery {
             repo_id: repo_id.map(|s| s.to_string()),
-            include_idle: Some(true),
-            include_offline: Some(all),
+            include_ready: Some(true),
+            include_finished: Some(all),
             ..Default::default()
         };
         let agents: Vec<AgentRecord> = self

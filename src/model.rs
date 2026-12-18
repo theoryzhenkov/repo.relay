@@ -2,15 +2,22 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-#[derive(Default)]
 pub enum AgentStatus {
+    /// Currently executing or mutating files in a workspace.
     #[default]
-    Working,
-    Waiting,
-    Idle,
-    Offline,
+    #[serde(alias = "working")]
+    Active,
+    /// Mid-task, paused waiting on a job, peer, CI check, or human input.
+    #[serde(alias = "waiting")]
+    Blocked,
+    /// Between tasks and standing by for new work (warm sidekick / project lead).
+    #[serde(alias = "idle")]
+    Ready,
+    /// Retired, done, or archived; hidden by default and excluded from repo broadcasts.
+    #[serde(alias = "offline")]
+    Finished,
 }
 
 /// Declarative event delivery policy shared by the daemon, runner, wake hooks, and WS adapters.
@@ -493,10 +500,10 @@ pub struct PeersListQuery {
     pub host: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
-    #[serde(default)]
-    pub include_idle: Option<bool>,
-    #[serde(default)]
-    pub include_offline: Option<bool>,
+    #[serde(default, alias = "include_idle")]
+    pub include_ready: Option<bool>,
+    #[serde(default, alias = "include_offline")]
+    pub include_finished: Option<bool>,
     #[serde(default)]
     pub limit: Option<usize>,
 }

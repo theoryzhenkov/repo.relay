@@ -642,7 +642,7 @@ async fn peer_status_not_alerted_and_wait_states_track_jobs_and_asks() {
         &node_url,
         &sid_b,
         "peer_set",
-        json!({ "status": "idle", "summary": "Standing by" }),
+        json!({ "status": "ready", "summary": "Standing by" }),
     )
     .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -968,10 +968,10 @@ async fn cross_repo_peer_observe_alias_addressing_and_idle_persistence() {
         .json()
         .await
         .unwrap();
-    assert_eq!(runtime_b["status"], json!("idle"));
+    assert_eq!(runtime_b["status"], json!("ready"));
     assert_eq!(runtime_b["name"], json!("harnesses"));
 
-    // 1. Cross-repo peer_observe discovers idle Agent B from Agent A's session!
+    // 1. Cross-repo peer_observe discovers ready Agent B from Agent A's session!
     let peers = mcp_call(
         &http,
         &url,
@@ -991,13 +991,13 @@ async fn cross_repo_peer_observe_alias_addressing_and_idle_persistence() {
             .any(|v| v == "workspace:harnesses")
     );
 
-    // Filter out idle peers
+    // Filter out ready peers
     let active_only = mcp_call(
         &http,
         &url,
         &sid_a,
         "peer_observe",
-        json!({ "query": "harnesses", "include_idle": false }),
+        json!({ "query": "harnesses", "include_ready": false }),
     )
     .await;
     assert_eq!(active_only["peers"].as_array().unwrap().len(), 0);
@@ -1080,13 +1080,13 @@ async fn bidirectional_ws_adapter_receipts_ack_wake_and_notify_on_idle_watchers(
     )
     .await;
 
-    // 1. Offline target returns wake_status = queued_offline
+    // 1. Finished target returns wake_status = queued_offline
     mcp_call(
         &http,
         &url,
         &sid_b,
         "peer_set",
-        json!({ "status": "offline" }),
+        json!({ "status": "finished" }),
     )
     .await;
     let offline_send = mcp_call(
@@ -1099,8 +1099,15 @@ async fn bidirectional_ws_adapter_receipts_ack_wake_and_notify_on_idle_watchers(
     .await;
     assert_eq!(offline_send["wake_status"], json!("queued_offline"));
 
-    // Bring worker back to idle
-    mcp_call(&http, &url, &sid_b, "peer_set", json!({ "status": "idle" })).await;
+    // Bring worker back to ready
+    mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "peer_set",
+        json!({ "status": "ready" }),
+    )
+    .await;
 
     // 2. Connect a simulated bidirectional wake adapter on /ws/events?adapter=paseo-relay
     //    that sends wake_receipt frames directly back over the same WebSocket!
@@ -1259,14 +1266,14 @@ async fn bidirectional_ws_adapter_receipts_ack_wake_and_notify_on_idle_watchers(
         .unwrap();
     assert_eq!(watchers_after_reply.as_array().unwrap().len(), 0);
 
-    // 5. Separated agent vs harness state: harness turn_state="idle" preserves explicit Waiting
-    //    and transitions Working -> Idle deterministically with ZERO patch flags!
+    // 5. Separated agent vs harness state: harness turn_state="idle" preserves explicit Blocked
+    //    and transitions Active -> Ready deterministically with ZERO patch flags!
     mcp_call(
         &http,
         &url,
         &sid_b,
         "peer_set",
-        json!({ "status": "waiting", "summary": "Waiting on external CI" }),
+        json!({ "status": "blocked", "summary": "Waiting on external CI" }),
     )
     .await;
     let preserved: Value = http
@@ -1281,14 +1288,14 @@ async fn bidirectional_ws_adapter_receipts_ack_wake_and_notify_on_idle_watchers(
         .json()
         .await
         .unwrap();
-    assert_eq!(preserved["status"], json!("waiting"));
+    assert_eq!(preserved["status"], json!("blocked"));
 
     mcp_call(
         &http,
         &url,
         &sid_b,
         "peer_set",
-        json!({ "status": "working" }),
+        json!({ "status": "active" }),
     )
     .await;
     let transitioned: Value = http
@@ -1303,7 +1310,7 @@ async fn bidirectional_ws_adapter_receipts_ack_wake_and_notify_on_idle_watchers(
         .json()
         .await
         .unwrap();
-    assert_eq!(transitioned["status"], json!("idle"));
+    assert_eq!(transitioned["status"], json!("ready"));
 
     adapter_task.abort();
 }
@@ -1844,14 +1851,14 @@ async fn group_chat_threads_participant_replies_and_sticky_offline() {
         "bystander outside the group chat must receive zero messages"
     );
 
-    // 4. Sticky explicit `offline` survives harness onTurnEnd (turn_state=idle/closed),
+    // 4. Sticky explicit `finished` survives harness onTurnEnd (turn_state=idle/closed),
     //    and clears only when a brand-new turn starts (turn_started=true).
     mcp_call(
         &http,
         &url,
         &sid_bystander,
         "peer_set",
-        json!({ "status": "offline", "summary": "Retired worker" }),
+        json!({ "status": "finished", "summary": "Retired worker" }),
     )
     .await;
     let after_idle: Value = http
@@ -1868,11 +1875,11 @@ async fn group_chat_threads_participant_replies_and_sticky_offline() {
         .unwrap();
     assert_eq!(
         after_idle["status"],
-        json!("offline"),
-        "explicit offline must stay offline when harness reports turn_state=idle"
+        json!("finished"),
+        "explicit finished must stay finished when harness reports turn_state=idle"
     );
 
-    // Hidden from default peer_observe (include_offline defaults to false)
+    // Hidden from default peer_observe (include_finished defaults to false)
     let visible = mcp_call(
         &http,
         &url,
@@ -1883,7 +1890,7 @@ async fn group_chat_threads_participant_replies_and_sticky_offline() {
     .await;
     assert_eq!(visible["peers"].as_array().unwrap().len(), 0);
 
-    // Human starts a new turn -> clears sticky offline back to working/idle lifecycle
+    // Human starts a new turn -> clears sticky finished back to active/ready lifecycle
     let resumed: Value = http
         .post(format!("{}/api/adapter/runtime", url))
         .json(&json!({
@@ -1897,8 +1904,8 @@ async fn group_chat_threads_participant_replies_and_sticky_offline() {
         .json()
         .await
         .unwrap();
-    assert_eq!(resumed["status"], json!("working"));
-    let back_to_idle: Value = http
+    assert_eq!(resumed["status"], json!("active"));
+    let back_to_ready: Value = http
         .post(format!("{}/api/adapter/runtime", url))
         .json(&json!({
             "agent_id": "clio-4444",
@@ -1910,5 +1917,5 @@ async fn group_chat_threads_participant_replies_and_sticky_offline() {
         .json()
         .await
         .unwrap();
-    assert_eq!(back_to_idle["status"], json!("idle"));
+    assert_eq!(back_to_ready["status"], json!("ready"));
 }

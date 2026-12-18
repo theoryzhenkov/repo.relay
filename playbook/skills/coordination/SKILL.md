@@ -9,7 +9,7 @@ Read `{{AGENT_HOME}}/docs/relay/L0-relay.md` and `{{AGENT_HOME}}/docs/relay/L1-r
 
 ## Startup Routine
 
-1. Call `peer_set` with your repo's absolute `cwd`, a short memorable kebab-case `name` (e.g. `api-worker`, `relay-dev`, `worker-dns`), `role`, and `summary` so peers can identify and address you cleanly.
+1. Call `peer_set` with your repo's absolute `cwd`, a persistent single-word personal `name` (e.g. `milo`, `nora`, `soren`, `clio`, `juno` — check `peer_observe` first to avoid collisions), your mutable `role`, and `summary`. Keep your personal `name` even if your `role` or repo changes.
 2. Check the `awareness` response:
    - Read unread messages with `conversation_observe` (`unread_only: true`).
    - Scan shared findings and decisions with `context_observe` before re-exploring the codebase.
@@ -20,7 +20,7 @@ Read `{{AGENT_HOME}}/docs/relay/L0-relay.md` and `{{AGENT_HOME}}/docs/relay/L1-r
 
 1. **Isolate and claim**:
    - Work in your assigned `jj` workspace on a dedicated bookmark `agent/<name>/<task>`.
-   - Call `peer_set` with `status: "working"`, a concise `summary`, and advisory `claimed_paths`.
+   - Call `peer_set` with `status: "active"`, a concise `summary`, and advisory `claimed_paths`.
    - Move your assigned task to `in_progress` via `task_set(task_id=..., status="in_progress")`.
 2. **Sync before starting**:
    - Run `jj git fetch` and `jj rebase -d main` through Relay `job_act`.
@@ -36,7 +36,7 @@ Read `{{AGENT_HOME}}/docs/relay/L0-relay.md` and `{{AGENT_HOME}}/docs/relay/L1-r
 5. **Before reporting done**:
    - Rebase onto `main` (`jj git fetch && jj rebase -d main`) and run verification tests via `job_act`.
    - Update your task to `done` with `task_set(task_id=..., status="done", note=...)`.
-   - Call `peer_set(status="idle", claimed_paths=[])` and report the bookmark name and summary via `conversation_act`.
+   - Call `peer_set(status="ready", claimed_paths=[])` if standing by for follow-ups (or `status="finished"` if this one-shot worker is done permanently) and report the bookmark name and summary via `conversation_act`.
 
 ## Coordinator Workflow
 

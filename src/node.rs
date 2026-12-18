@@ -423,8 +423,8 @@ impl NodeState {
 
         let all_agents = self
             .query_agents(&PeersListQuery {
-                include_idle: Some(true),
-                include_offline: Some(true),
+                include_ready: Some(true),
+                include_finished: Some(true),
                 limit: Some(500),
                 ..Default::default()
             })
@@ -435,11 +435,11 @@ impl NodeState {
 
         let mut any_online_local = false;
         let mut any_online_remote = false;
-        let mut any_known_offline = false;
+        let mut any_known_finished = false;
         let mut any_unknown = false;
         for tid in &targets {
             match by_id.get(tid.as_str()) {
-                Some(a) if a.status == AgentStatus::Offline => any_known_offline = true,
+                Some(a) if a.status == AgentStatus::Finished => any_known_finished = true,
                 Some(a) if a.host == self.host => any_online_local = true,
                 Some(_) => any_online_remote = true,
                 None => any_unknown = true,
@@ -447,8 +447,8 @@ impl NodeState {
         }
 
         if !any_online_local && !any_online_remote {
-            let detail = if any_known_offline {
-                Some("target agent is offline; stored durably for when it returns".to_string())
+            let detail = if any_known_finished {
+                Some("target agent is finished; stored durably for when it returns".to_string())
             } else if any_unknown {
                 Some("target agent not registered yet; stored durably".to_string())
             } else {
@@ -619,7 +619,7 @@ impl NodeState {
             let pending_asks = self.list_pending_asks(&aid).await.unwrap_or_default();
             let hub_rec = hub_agents.get(&aid);
             let explicit_waiting = hub_rec
-                .map(|a| a.status == AgentStatus::Waiting)
+                .map(|a| a.status == AgentStatus::Blocked)
                 .unwrap_or(false);
             let note = if explicit_waiting {
                 hub_rec.and_then(|a| a.summary.clone())

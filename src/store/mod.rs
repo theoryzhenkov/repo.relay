@@ -161,6 +161,19 @@ impl Store {
             let _ = conn.execute(sql, []);
         }
 
+        // Normalize legacy status values to active / blocked / ready / finished.
+        for (old, new) in [
+            ("working", "active"),
+            ("waiting", "blocked"),
+            ("idle", "ready"),
+            ("offline", "finished"),
+        ] {
+            let _ = conn.execute(
+                "UPDATE agents SET status = ?2 WHERE status = ?1",
+                rusqlite::params![old, new],
+            );
+        }
+
         messages::backfill_message_targets(&conn)?;
 
         Ok(Self {

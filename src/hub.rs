@@ -60,14 +60,14 @@ impl HubCore {
                 .iter()
                 .filter(|p| {
                     p.same_workspace
-                        && p.status == AgentStatus::Working
+                        && p.status == AgentStatus::Active
                         && !paths_disjoint(&agent.claimed_paths, &p.claimed_paths)
                 })
                 .map(|p| p.id.clone())
                 .collect()
         };
 
-        if agent.status == AgentStatus::Working && !same_ws_peers.is_empty() {
+        if agent.status == AgentStatus::Active && !same_ws_peers.is_empty() {
             self.emit(RelayEvent {
                 id: new_evt_id(),
                 kind: "workspace.busy".to_string(),

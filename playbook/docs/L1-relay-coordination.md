@@ -13,7 +13,7 @@ Operational rules for agents sharing repositories through Relay's Streamable HTT
 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
-| self-identify-first | MUST | Every session registers via `peer_set` with its absolute `cwd` and a short, memorable kebab-case `name` (call-sign handle) before coordinating or mutating a shared repository |
+| self-identify-first | MUST | Every session registers via `peer_set` with its absolute `cwd`, a persistent single-word personal `name` (e.g. `milo`, `nora`, `soren`), and mutable `role` before coordinating or mutating a shared repository |
 | relay-first-messaging | MUST | Use Relay (`peer_observe`, `conversation_act`, `conversation_observe`) for all peer-to-peer discovery and messaging (including cross-repo); reserve Paseo MCP strictly for agent lifecycle (`create_agent`, `kill_agent`, `set_agent_mode`, permissions) |
 | workspace-isolation | MUST | Agents receiving `WORKSPACE_BUSY` verify peer `status`, `turn_state`, `summary`, and `claimed_paths` and isolate edits in a separate `jj` workspace when overlapping |
 | readonly-inspection | MUST | Relay workspace inspection never mutates working copies or switches directories behind an agent |
@@ -26,32 +26,33 @@ Operational rules for agents sharing repositories through Relay's Streamable HTT
 Relay separates **agent-owned state** (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`, explicit `status`) from **harness-owned runtime state** (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, `provider`, `model`, `mode_id`, `thinking_option_id`, workspace aliases). Harness background syncs never overwrite your explicit `name` or checked-in `cwd`.
 
 - **`peer_set`**: Registers or updates your presence.
-  - Pick a short, memorable kebab-case `name` early in your session (for example `api-worker`, `relay-dev`, `docs-audit`, `worker-dns`) plus `summary` and optional `role`, `aliases`, `status` (`working`, `waiting`, `idle`, `offline`), `claimed_paths`, and `wake`. Peers and humans will see and address you by this handle instead of UUIDs.
+  - Pick a **persistent single-word personal `name`** early in your session (e.g. `milo`, `nora`, `soren`, `clio`, `juno`, `ezra`, `tessa` — check `peer_observe` first to avoid collisions) and keep it for the lifetime of your session even as your mutable `role` (`coordinator`, `worker`, `hands`, `reviewer`, `scout`), `summary`, or repo changes.
+  - Lifecycle `status` values: `active` (executing/mutating files), `blocked` (mid-task, paused waiting on a job, peer, CI check, or human), `ready` (standing by between tasks for new work, e.g. a warm `hands` sidekick), `finished` (retired/done — persists across turn end until a new turn starts, hidden by default, skipped by repo broadcasts).
   - Pass `cwd` on initial check-in or when switching repositories/workspaces (strictly read-only `jj`/`git` inspection). Omit `cwd` for status/summary/claimed_paths updates to keep your checked-in workspace sticky.
   - Returns your updated `agent` record plus `awareness` (`repo_id`, `peers_in_repo`, `workspace_busy`, `unread_messages`, `open_tasks`).
 - **`peer_observe`**: Discovers peers across **all repositories and hosts**, or inspects one peer in detail.
-  - Omit `peer` to list/search peers (`query`, `repo_id`, `host`, `role`, `include_idle` default `true`, `include_offline` default `false`, `limit`). Each peer exposes harness ground-truth `turn_state` (`running`, `waiting_subagent`, `idle`, `closed`, `offline`), `last_turn_at`, `pending_permission`, `provider`, `model`, `mode_id`, `thinking_option_id`, and `last_activity` alongside your self-reported `status` and `summary`.
-  - Pass `peer` (call-sign `name`, ID, unique ID prefix, alias, or `workspace:<name>`) for deep inspection including `claimed_paths`, local `running_jobs` / `recent_jobs`, and `pending_asks`.
+  - Omit `peer` to list/search peers (`query`, `repo_id`, `host`, `role`, `include_ready` default `true`, `include_finished` default `false`, `limit`). Each peer exposes harness ground-truth `turn_state` (`running`, `waiting_subagent`, `idle`, `closed`, `offline`), `last_turn_at`, `pending_permission`, `provider`, `model`, `mode_id`, `thinking_option_id`, and `last_activity` alongside your lifecycle `status` (`active`, `blocked`, `ready`, `finished`) and `summary`.
+  - Pass `peer` (personal `name`, ID, unique ID prefix, alias, or `workspace:<name>`) for deep inspection including `claimed_paths`, local `running_jobs` / `recent_jobs`, and `pending_asks`.
 
 ## `WORKSPACE_BUSY` and `jj` Workspace Isolation {#workspace-isolation}
 
-Relay inspects `jj --ignore-working-copy` and `git` strictly read-only. When two active agents share the same `(host, workspace_root)`, both receive `WORKSPACE_BUSY` warnings (`DeliveryClass::PassiveAlert` — never wakes idle agents or interrupts `job_act` grace windows).
+Relay inspects `jj --ignore-working-copy` and `git` strictly read-only. When two `active` agents share the same `(host, workspace_root)`, both receive `WORKSPACE_BUSY` warnings (`DeliveryClass::PassiveAlert` — never wakes ready/blocked agents or interrupts `job_act` grace windows).
 
 Handle `WORKSPACE_BUSY` before editing files:
 
-1. Check overlapping peers' `status`, `turn_state`, `summary`, and `claimed_paths` via `peer_observe`. An `idle` peer whose summary says it is done does not block edits; an actively editing peer in the same workspace does.
-2. If another active agent is editing the same workspace, either coordinate disjoint `claimed_paths` via `conversation_act` (`expect_reply: true`) or create an isolated `jj` workspace (`jj workspace add <path> --name <name>`) and call `peer_set` with the new `cwd`.
+1. Check overlapping peers' `status`, `turn_state`, `summary`, and `claimed_paths` via `peer_observe`. A `ready` or `finished` peer does not block edits; an `active` peer in the same workspace does.
+2. If another `active` agent is editing the same workspace, either coordinate disjoint `claimed_paths` via `conversation_act` (`expect_reply: true`) or create an isolated `jj` workspace (`jj workspace add <path> --name <name>`) and call `peer_set` with the new `cwd`.
 3. Own a dedicated `jj` bookmark (`agent/<name>/<task>`) for parallel work. Keep `claimed_paths` updated while editing.
 4. On rebase or merge conflicts with a peer's changes, stop and ask the peer or coordinator via `conversation_act` before resolving.
 
 ## Durable Conversations {#messaging}
 
-Messages persist in the hub SQLite store (indexed per recipient in `message_targets`) and deliver even if the recipient is currently idle or offline. Use Relay for **all** peer-to-peer messaging (including cross-repo); do not fall back to orchestrator-specific messaging like Paseo's `send_agent_prompt`.
+Messages persist in the hub SQLite store (indexed per recipient in `message_targets`) and deliver even if the recipient is currently ready or finished. Use Relay for **all** peer-to-peer messaging (including cross-repo); do not fall back to orchestrator-specific messaging like Paseo's `send_agent_prompt`.
 
-- **`conversation_act`**: Unified write verb for direct messages, broadcasts, asks, and thread replies.
-  - **Send / broadcast**: Pass `to` and `body` (`priority` defaults to `normal`). Direct `to` resolves across **all repos** by call-sign `name`, agent ID, unique ID prefix, alias, or `workspace:<name>` (e.g. `api-worker` or `workspace:backend`). Broadcast targets (`repo`, `workspace`, `role:<role>`) scope to the repo. Returns `resolved_targets` and `wake_status` (`woken`, `steered`, `queued_offline`, `no_wake_adapter`, `dispatched_remote`, `dispatched`, `failed`).
+- **`conversation_act`**: Unified write verb for direct messages, group chats, broadcasts, asks, and thread replies.
+  - **Send / group chat / broadcast**: Pass `to` and `body` (`priority` defaults to `normal`). Direct `to` resolves across **all repos** by personal `name`, agent ID, unique ID prefix, alias, or `workspace:<name>` (e.g. `nora` or `workspace:backend`). Pass a comma-separated list (e.g. `to: "nora,soren"`) to start a **multi-agent group chat** (auto-creates a shared `thread_id`). Broadcast targets (`repo`, `workspace`, `role:<role>`) scope to the repo. Returns `resolved_targets` and `wake_status` (`woken`, `steered`, `queued_offline`, `no_wake_adapter`, `dispatched_remote`, `dispatched`, `failed`).
   - **Ask**: Set `expect_reply: true`, `wait_ms` (up to `30000` ms inline grace window), or `notify_on_idle: true` (automatically forwards the recipient's final turn output if they finish without explicitly replying). Defaults to `urgent` (`DeliveryClass::Interrupt`) and returns a `thread_id` (plus inline `reply` if answered within `wait_ms`).
-  - **Reply**: Pass `thread_id` and `body` (omit `to`). Routes automatically back to the original asker (`urgent`) and cancels any pending `notify_on_idle` watcher on that thread.
+  - **Reply**: Pass `thread_id` and `body` (omit `to`). Routes automatically to **all other participants in that thread** (`urgent`) — both in 1:1 threads and multi-agent group chats — and cancels any pending `notify_on_idle` watcher on that thread.
 - **`conversation_observe`**: Reads your inbox, a specific `thread_id`, or repo-wide history (`all: true`). Supports `unread_only`, `mark_read` (default `true`), `limit`, and `repo_id`.
 
 Reserve `urgent` for blockers, conflicts, workspace collisions, or questions needing immediate attention — urgent messages (`DeliveryClass::Interrupt`) interrupt a peer's `job_act` grace window. Check `wake_status` to confirm whether a peer was immediately `woken`/`steered` or `queued_offline`.

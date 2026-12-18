@@ -195,7 +195,7 @@ pub async fn handle_mcp_delete(
             let _ = state
                 .peer_set(NodePeerSetInput {
                     agent_id,
-                    status: Some(AgentStatus::Offline),
+                    status: Some(AgentStatus::Finished),
                     ..Default::default()
                 })
                 .await;
@@ -289,8 +289,14 @@ async fn dispatch_tool(
                 repo_id: opt_str(&args, "repo_id"),
                 host: opt_str(&args, "host"),
                 role: opt_str(&args, "role"),
-                include_idle: args.get("include_idle").and_then(|v| v.as_bool()),
-                include_offline: args.get("include_offline").and_then(|v| v.as_bool()),
+                include_ready: args
+                    .get("include_ready")
+                    .or_else(|| args.get("include_idle"))
+                    .and_then(|v| v.as_bool()),
+                include_finished: args
+                    .get("include_finished")
+                    .or_else(|| args.get("include_offline"))
+                    .and_then(|v| v.as_bool()),
                 limit: args
                     .get("limit")
                     .and_then(|v| v.as_u64())
@@ -623,7 +629,7 @@ pub fn tool_definitions() -> Value {
                     "name": { "type": "string", "description": "Persistent single-word personal name (e.g. `milo`, `nora`, `soren`, `clio`, `juno`) kept across role changes." },
                     "aliases": { "type": "array", "items": { "type": "string" }, "description": "Optional additional addressable aliases." },
                     "role": { "type": "string", "description": "Mutable role tag describing your current hat (e.g. coordinator, worker, hands, reviewer, scout)." },
-                    "status": { "type": "string", "enum": ["working", "waiting", "idle", "offline"], "description": "Agent presence status (`offline` persists across turn end until a new turn starts)." },
+                    "status": { "type": "string", "enum": ["active", "blocked", "ready", "finished"], "description": "Agent lifecycle status: `active` (working/editing), `blocked` (waiting on job/peer/CI/human), `ready` (standing by for work), `finished` (retired/done — persists across turn end until a new turn starts)." },
                     "summary": { "type": "string", "description": "Short one-line summary of what you are currently working on." },
                     "claimed_paths": { "type": "array", "items": { "type": "string" }, "description": "Advisory file paths/globs you intend to edit." },
                     "wake": { "type": "object", "description": "Optional wakeup target ({type:'webhook',url:...} or {type:'command',program:...,args:[...]})." }
@@ -641,8 +647,8 @@ pub fn tool_definitions() -> Value {
                     "repo_id": { "type": "string", "description": "Optional exact repo_id filter." },
                     "host": { "type": "string", "description": "Optional host filter." },
                     "role": { "type": "string", "description": "Optional role filter." },
-                    "include_idle": { "type": "boolean", "description": "Include idle agents (default true)." },
-                    "include_offline": { "type": "boolean", "description": "Include offline/archived agents (default false)." },
+                    "include_ready": { "type": "boolean", "description": "Include ready (standing-by) agents (default true)." },
+                    "include_finished": { "type": "boolean", "description": "Include finished/archived agents (default false)." },
                     "limit": { "type": "integer", "description": "Max peers to return." }
                 }
             }
