@@ -1,7 +1,7 @@
 schema = 1
 id = "relay"
 description = "Relay multi-agent coordination daemon: hub/node architecture, CLI inspection, MCP coordination contract, and coordination skill"
-prompt_rule = "When Relay MCP tools are available, stay checked in on your workspace, respect `WORKSPACE_BUSY` warnings, use Relay (`peers_list`, `msg_send`, `msg_ask`, `msg_reply`) for all peer-to-peer discovery and messaging (reserving Paseo MCP strictly for agent lifecycle: create/kill/mode/permissions), and run commands via Relay `exec` so peers stay reachable (`{{AGENT_HOME}}/docs/relay/L1-relay-coordination.md`)."
+prompt_rule = "When Relay MCP tools are available, self-identify with a short kebab-case handle via `peer_set`, respect `WORKSPACE_BUSY` warnings, use Relay (`peer_observe`, `conversation_act`, `conversation_observe`) for all peer-to-peer discovery and messaging (reserving Paseo MCP strictly for agent lifecycle: create/kill/mode/permissions), and run commands via Relay `job_act` so peers stay reachable (`{{AGENT_HOME}}/docs/relay/L1-relay-coordination.md`)."
 
 [[triggers]]
 doc = "L0-relay"
@@ -9,4 +9,4 @@ when = "Understanding Relay hub/node architecture, Streamable HTTP MCP endpoint,
 
 [[triggers]]
 doc = "L1-relay-coordination"
-when = "Coordinating with peer agents over Relay, handling WORKSPACE_BUSY, using durable messaging/tasks/shared context, or running commands via Relay exec"
+when = "Coordinating with peer agents over Relay, handling WORKSPACE_BUSY, using durable messaging/tasks/shared context, or running commands via Relay job_act"

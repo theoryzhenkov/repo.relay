@@ -13,6 +13,87 @@ pub enum AgentStatus {
     Offline,
 }
 
+/// Declarative event delivery policy shared by the daemon, runner, wake hooks, and WS adapters.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryClass {
+    /// WebSocket stream / UI / CLI only; never alerts, never wakes, never interrupts.
+    #[default]
+    Observe,
+    /// Passive alert queue only (piggybacked on MCP `_alerts` / PreInvocation); never wakes or interrupts.
+    PassiveAlert,
+    /// Alert + push-wake via adapter; does not interrupt an active `job_act` grace window.
+    Wake,
+    /// Alert + push-wake + interrupts an active `job_act` `wait_ms` grace window.
+    Interrupt,
+}
+
+impl DeliveryClass {
+    pub fn alerts(self) -> bool {
+        matches!(self, Self::PassiveAlert | Self::Wake | Self::Interrupt)
+    }
+
+    pub fn wakes(self) -> bool {
+        matches!(self, Self::Wake | Self::Interrupt)
+    }
+
+    pub fn interrupts(self) -> bool {
+        matches!(self, Self::Interrupt)
+    }
+
+    pub fn for_event(kind: &str, urgent: bool, has_explicit_targets: bool) -> Self {
+        if kind.starts_with("msg.") {
+            return if urgent { Self::Interrupt } else { Self::Wake };
+        }
+        if kind == "workspace.busy" {
+            return Self::PassiveAlert;
+        }
+        if matches!(kind, "job.exited" | "job.pattern_matched" | "job.idle") {
+            return Self::Wake;
+        }
+        if kind == "task.created" && has_explicit_targets {
+            return Self::Wake;
+        }
+        Self::Observe
+    }
+}
+
+/// Typed addressing target parsed once at the boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    BroadcastRepo,
+    BroadcastWorkspace,
+    BroadcastRole(String),
+    Workspace(String),
+    Direct(String),
+}
+
+impl Target {
+    pub fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("repo") || trimmed.eq_ignore_ascii_case("all") {
+            return Self::BroadcastRepo;
+        }
+        if trimmed.eq_ignore_ascii_case("workspace") {
+            return Self::BroadcastWorkspace;
+        }
+        if let Some(role) = trimmed.strip_prefix("role:") {
+            return Self::BroadcastRole(role.trim().to_string());
+        }
+        if let Some(ws) = trimmed.strip_prefix("workspace:") {
+            return Self::Workspace(ws.trim().to_string());
+        }
+        Self::Direct(trimmed.to_string())
+    }
+
+    pub fn is_broadcast(&self) -> bool {
+        matches!(
+            self,
+            Self::BroadcastRepo | Self::BroadcastWorkspace | Self::BroadcastRole(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[derive(Default)]
@@ -59,15 +140,16 @@ pub struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bookmark: Option<String>,
     pub cwd: String,
+    /// Derived effective status from harness `turn_state` and agent-reported `explicit_status`.
     pub status: AgentStatus,
-    /// Ground-truth harness turn lifecycle (e.g. "running", "waiting_subagent", "idle", "closed", "offline").
+    /// Ground-truth harness turn lifecycle (`running`, `waiting_subagent`, `idle`, `closed`, `offline`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub pending_permission: bool,
-    /// Auto-refreshed snippet/title of the peer's latest harness turn (separate from agent-written `summary`).
+    /// Auto-refreshed snippet of the peer's latest harness turn (separate from agent-written `summary`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,7 +245,7 @@ pub struct MessageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     pub from_agent: String,
-    /// Target: agent id/name, "repo", "workspace", or "role:<role>"
+    /// Target: agent id/prefix/name/alias, "workspace:<name>", "repo", "workspace", or "role:<role>"
     pub to_target: String,
     pub kind: MessageKind,
     pub priority: MessagePriority,
@@ -274,6 +356,8 @@ pub struct ExecRequest {
 pub struct RelayEvent {
     pub id: String,
     pub kind: String,
+    #[serde(default)]
+    pub delivery: DeliveryClass,
     pub repo_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_agent: Option<String>,
@@ -299,29 +383,42 @@ impl RelayEvent {
     }
 }
 
-// --- Hub API Request DTOs ---
+// --- Hub & Adapter API DTOs ---
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CheckinRequest {
+/// Agent-owned presence write (`peer_set` / `POST /api/peer`).
+/// Never touched by harness background syncs; `workspace` is optional for status-only updates.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PeerSetRequest {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub aliases: Option<Vec<String>>,
-    /// If true, keep an existing non-UUID agent name instead of replacing it (used by background sync).
-    #[serde(default)]
-    pub preserve_existing_name: bool,
-    /// If true, keep an existing checked-in workspace/cwd/repo_id instead of overwriting with orchestrator's initial cwd.
-    #[serde(default)]
-    pub preserve_existing_workspace: bool,
-    /// If true, merge supplied aliases into existing aliases instead of replacing.
-    #[serde(default)]
-    pub merge_aliases: bool,
     #[serde(default)]
     pub role: Option<String>,
-    pub workspace: WorkspaceInfo,
+    #[serde(default)]
+    pub workspace: Option<WorkspaceInfo>,
     #[serde(default)]
     pub status: Option<AgentStatus>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub claimed_paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub active_jobs: Option<Vec<String>>,
+}
+
+/// Harness/Adapter-owned runtime observation (`POST /api/adapter/runtime` or WS `runtime_update`).
+/// Never overwrites an agent's explicit `name`, `summary`, or checked-in `workspace`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HarnessRuntimeUpdate {
+    pub agent_id: String,
+    #[serde(default)]
+    pub default_name: Option<String>,
+    #[serde(default)]
+    pub workspace_aliases: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_workspace: Option<WorkspaceInfo>,
     #[serde(default)]
     pub turn_state: Option<String>,
     #[serde(default)]
@@ -330,12 +427,9 @@ pub struct CheckinRequest {
     pub pending_permission: Option<bool>,
     #[serde(default)]
     pub last_activity: Option<String>,
+    /// When true (e.g. new turn started), clear stale unanswered asks from the waiting badge.
     #[serde(default)]
-    pub summary: Option<String>,
-    #[serde(default)]
-    pub claimed_paths: Option<Vec<String>>,
-    #[serde(default)]
-    pub active_jobs: Option<Vec<String>>,
+    pub turn_started: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -357,33 +451,9 @@ pub struct PeersListQuery {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CheckinResponse {
+pub struct PeerSetResponse {
     pub agent: AgentRecord,
     pub awareness: SituationalAwareness,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StatusUpdateRequest {
-    pub agent_id: String,
-    #[serde(default)]
-    pub status: Option<AgentStatus>,
-    /// If true, only apply `status` when the agent's current status is `Working` (preserves explicit `Waiting`/`Offline`).
-    #[serde(default)]
-    pub only_if_working: bool,
-    #[serde(default)]
-    pub turn_state: Option<String>,
-    #[serde(default)]
-    pub last_turn_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub pending_permission: Option<bool>,
-    #[serde(default)]
-    pub last_activity: Option<String>,
-    #[serde(default)]
-    pub summary: Option<String>,
-    #[serde(default)]
-    pub claimed_paths: Option<Vec<String>>,
-    #[serde(default)]
-    pub active_jobs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,7 +468,7 @@ pub struct SendMessageRequest {
     #[serde(default)]
     pub thread_id: Option<String>,
     pub body: String,
-    /// If true on an Ask, automatically forward the target's final turn output if they finish without calling msg_reply.
+    /// If true on an Ask, automatically forward the target's final turn output if they finish without replying.
     #[serde(default)]
     pub notify_on_idle: Option<bool>,
 }
@@ -446,6 +516,36 @@ pub struct WakeReceiptRequest {
     pub detail: Option<String>,
 }
 
+/// Client-to-Node bidirectional WebSocket frames sent by wake adapters on `/ws/events?adapter=...`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AdapterWsFrame {
+    WakeReceipt(WakeReceiptRequest),
+    AckWake {
+        message_id: String,
+        agent_id: String,
+    },
+    RuntimeUpdate {
+        agent_id: String,
+        #[serde(default)]
+        default_name: Option<String>,
+        #[serde(default)]
+        workspace_aliases: Option<Vec<String>>,
+        #[serde(default)]
+        default_cwd: Option<String>,
+        #[serde(default)]
+        turn_state: Option<String>,
+        #[serde(default)]
+        last_turn_at: Option<DateTime<Utc>>,
+        #[serde(default)]
+        pending_permission: Option<bool>,
+        #[serde(default)]
+        last_activity: Option<String>,
+        #[serde(default)]
+        turn_started: bool,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnreadWakeup {
     pub message: MessageRecord,
@@ -468,6 +568,8 @@ pub struct ListMessagesQuery {
     pub repo_id: Option<String>,
     #[serde(default)]
     pub thread_id: Option<String>,
+    #[serde(default)]
+    pub all: Option<bool>,
     #[serde(default)]
     pub unread_only: Option<bool>,
     #[serde(default)]
@@ -497,9 +599,15 @@ pub struct CreateTaskRequest {
 pub struct UpdateTaskRequest {
     pub agent_id: String,
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
     pub status: Option<TaskStatus>,
     #[serde(default)]
     pub assignee: Option<Option<String>>,
+    #[serde(default)]
+    pub role: Option<Option<String>>,
     #[serde(default)]
     pub note: Option<String>,
 }
@@ -507,6 +615,8 @@ pub struct UpdateTaskRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListTasksQuery {
     pub repo_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
     #[serde(default)]
     pub status: Option<TaskStatus>,
     #[serde(default)]
@@ -529,6 +639,8 @@ pub struct SetContextRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlertItem {
     pub kind: String,
+    #[serde(default)]
+    pub delivery: DeliveryClass,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<String>,

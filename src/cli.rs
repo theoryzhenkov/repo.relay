@@ -100,6 +100,7 @@ impl CliClient {
             agent_id: agent_id.to_string(),
             repo_id: None,
             thread_id: None,
+            all: Some(false),
             unread_only: Some(unread_only),
             mark_read: Some(false),
             limit: Some(50),
@@ -169,6 +170,7 @@ impl CliClient {
                 &format!("{}/api/tasks/query", self.node_url),
                 &ListTasksQuery {
                     repo_id,
+                    task_id: None,
                     status: None,
                     assignee: None,
                     role: None,

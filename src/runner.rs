@@ -1,5 +1,5 @@
 use crate::config::{DEFAULT_WAIT_MS, MAX_WAIT_MS};
-use crate::model::{ExecRequest, JobSnapshot, JobStatus, RelayEvent};
+use crate::model::{DeliveryClass, ExecRequest, JobSnapshot, JobStatus, RelayEvent};
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -216,6 +216,7 @@ impl JobRunner {
                         let _ = tx.send(RelayEvent {
                             id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]),
                             kind: "job.idle".to_string(),
+                            delivery: DeliveryClass::Wake,
                             repo_id: rid,
                             source_agent: Some(aid.clone()),
                             target_agents: vec![aid],
@@ -311,6 +312,7 @@ impl JobRunner {
                 let _ = sup_tx.send(RelayEvent {
                     id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]),
                     kind: "job.exited".to_string(),
+                    delivery: DeliveryClass::Wake,
                     repo_id: rid,
                     source_agent: Some(aid.clone()),
                     target_agents: vec![aid],
@@ -352,10 +354,8 @@ impl JobRunner {
                         break;
                     }
                     evt = urgent_rx.recv() => {
-                        // Only urgent direct/ask/reply messages interrupt an exec grace window;
-                        // passive alerts like `workspace.busy` must never interrupt commands.
                         if let Ok(e) = evt
-                            && e.urgent && e.matches_agent(&req.agent_id, &repo_id) && e.kind.starts_with("msg.") {
+                            && e.delivery.interrupts() && e.matches_agent(&req.agent_id, &repo_id) {
                                 interrupted_by_event = Some(e);
                                 break;
                             }
@@ -380,6 +380,7 @@ impl JobRunner {
             let _ = self.event_tx.send(RelayEvent {
                 id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]),
                 kind: "job.started".to_string(),
+                delivery: DeliveryClass::Observe,
                 repo_id,
                 source_agent: Some(req.agent_id.clone()),
                 target_agents: vec![req.agent_id],
@@ -514,6 +515,7 @@ where
                     let _ = event_tx.send(RelayEvent {
                         id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]),
                         kind: "job.pattern_matched".to_string(),
+                        delivery: DeliveryClass::Wake,
                         repo_id: rid.clone(),
                         source_agent: Some(aid.clone()),
                         target_agents: vec![aid.clone()],

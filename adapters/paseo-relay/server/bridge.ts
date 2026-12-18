@@ -1,181 +1,22 @@
 import type { AgentWaitEntry, WaitStatesEvent } from "../shared/wait-state";
+import { RelayTransport, fetchWithTimeout, postJson } from "./transport";
+import {
+  type AdapterWsFrame,
+  type AgentRuntimeSync,
+  type AlertItem,
+  type AskWatcherRecord,
+  type PaseoAgentSender,
+  type PaseoWorkspaceLike,
+  type RawWaitState,
+  type RelayEvent,
+  type UnreadWakeup,
+  isWakeDelivery,
+} from "./types";
 
-export interface PaseoTimelineEntryLike {
-  turnId?: string;
-  item: {
-    type: string;
-    text?: string;
-  };
-}
-
-export interface PaseoWorkspaceLike {
-  id: string;
-  name: string;
-  title?: string | null;
-  branch?: string | null;
-  worktreeSlug?: string;
-  workspaceDirectory?: string;
-}
-
-export interface PaseoAgentSnapshotLike {
-  id: string;
-  workspaceId?: string | null;
-  cwd?: string | null;
-  provider?: string;
-  title?: string | null;
-  status?: string;
-  waitingOn?: number;
-  pendingPermissions?: unknown[];
-  activeTurn?: { startedAt?: string | null } | null;
-  updatedAt?: string | null;
-  background?: boolean;
-  archivedAt?: string | null;
-}
-
-export interface PaseoAgentListEntryLike {
-  agent?: PaseoAgentSnapshotLike;
-  id?: string;
-  workspaceId?: string | null;
-  cwd?: string | null;
-  provider?: string;
-  title?: string | null;
-  status?: string;
-  waitingOn?: number;
-  pendingPermissions?: unknown[];
-  activeTurn?: { startedAt?: string | null } | null;
-  updatedAt?: string | null;
-  background?: boolean;
-  archivedAt?: string | null;
-}
-
-export interface PaseoAgentSender {
-  agents: {
-    list?(options?: Record<string, unknown>): Promise<{ entries: PaseoAgentListEntryLike[] }>;
-    ref(agentId: string): {
-      send(
-        prompt: string,
-        options?: { activeTurnBehavior?: "steer" | "queue" | "interrupt" },
-      ): Promise<unknown>;
-      timeline?: {
-        refetch(options?: {
-          direction?: "tail" | "before" | "after";
-          limit?: number;
-          wholeTurns?: boolean;
-        }): Promise<{ entries: PaseoTimelineEntryLike[] }>;
-      };
-    };
-  };
-  workspaces?: {
-    list?(options?: Record<string, unknown>): Promise<{ entries: PaseoWorkspaceLike[] }>;
-  };
-}
-
-export interface RelayEvent {
-  id: string;
-  kind: string;
-  repo_id: string;
-  source_agent?: string;
-  target_agents: string[];
-  urgent: boolean;
-  summary: string;
-  payload: Record<string, unknown>;
-  timestamp: string;
-}
-
-interface AlertItem {
-  kind: string;
-  summary: string;
-  ref_id?: string;
-}
-
-interface RawWaitState {
-  agent_id: string;
-  waiting: boolean;
-  running_jobs?: Array<{ job_id: string; cmd: string; started_at_ms: number }>;
-  pending_asks?: Array<{
-    thread_id: string;
-    to_target: string;
-    preview: string;
-    created_at_ms: number;
-  }>;
-  explicit_waiting?: boolean;
-  note?: string | null;
-}
-
-interface UnreadWakeup {
-  message: {
-    id: string;
-    repo_id: string;
-    thread_id?: string | null;
-    from_agent: string;
-    to_target: string;
-    kind: string;
-    priority: string;
-    body: string;
-    created_at: string;
-  };
-  target_agents: string[];
-}
-
-interface AskWatcherRecord {
-  thread_id: string;
-  repo_id: string;
-  asker_agent: string;
-  target_agent: string;
-  created_at: string;
-}
-
-export interface AgentSyncInfo {
-  id: string;
-  cwd: string;
-  title?: string | null;
-  workspaceId?: string | null;
-  provider?: string;
-  status?: "working" | "waiting" | "idle" | "offline";
-  turnState?: string;
-  lastTurnAt?: string;
-  pendingPermission?: boolean;
-  lastActivity?: string;
-}
-
-async function fetchWithTimeout(
-  url: string,
-  init: { method?: string; headers?: Record<string, string>; body?: string } = {},
-  timeoutMs = 1500,
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function postJson(url: string, body: unknown, timeoutMs = 1500): Promise<Response> {
-  return fetchWithTimeout(
-    url,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
-    timeoutMs,
-  );
-}
+export type { AgentRuntimeSync, PaseoAgentSender, RelayEvent };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_DELIVERED_CACHE = 500;
-
-function isWakeableEventKind(kind: string): boolean {
-  // Never push-wake agents on `workspace.busy`: newcomers get it synchronously in `checkin`,
-  // and actively running peers see it passively via MCP `_alerts` / PreInvocation without
-  // waking idle agents or orchestrators waiting on subagents.
-  if (kind.startsWith("msg.")) return true;
-  if (kind === "job.exited" || kind === "job.pattern_matched" || kind === "job.idle") return true;
-  if (kind === "task.created") return true;
-  return false;
-}
 
 function affectsWaitState(kind: string): boolean {
   return (
@@ -205,6 +46,7 @@ function dedupeStrings(values: Array<string | null | undefined>, excludeId?: str
 
 export class RelayBridge {
   private readonly nodeUrl: string;
+  private readonly transport: RelayTransport;
   private paseo: PaseoAgentSender | null = null;
   private readonly activeAgents = new Set<string>();
   private readonly agentProviders = new Map<string, string>();
@@ -216,16 +58,22 @@ export class RelayBridge {
   private readonly deliveredWakeKeys = new Set<string>();
   private readonly waitSubscribers = new Set<(event: WaitStatesEvent) => void>();
   private latestWaitStates: WaitStatesEvent = { agents: [] };
-  private ws: WebSocket | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private backoffMs = 1000;
-  private stopped = false;
 
   constructor(nodeUrl?: string) {
     this.nodeUrl = (nodeUrl ?? process.env.RELAY_NODE_URL ?? "http://127.0.0.1:7421").replace(
       /\/+$/,
       "",
     );
+    this.transport = new RelayTransport(this.nodeUrl, {
+      onOpen: () => {
+        void this.refreshWaitStates();
+        void this.syncAllPaseoAgents();
+        void this.replayUnreadWakeups();
+      },
+      onEvent: (event) => {
+        void this.handleEvent(event);
+      },
+    });
   }
 
   get mcpUrl(): string {
@@ -234,6 +82,15 @@ export class RelayBridge {
 
   get baseUrl(): string {
     return this.nodeUrl;
+  }
+
+  start(): void {
+    this.transport.start();
+  }
+
+  stop(): void {
+    this.transport.stop();
+    this.waitSubscribers.clear();
   }
 
   attachPaseo(paseo: PaseoAgentSender): void {
@@ -283,11 +140,11 @@ export class RelayBridge {
     }
   }
 
-  private async resolveAliases(
+  private async resolveWorkspaceIdentity(
     agentId: string,
     workspaceId?: string | null,
     title?: string | null,
-  ): Promise<{ preferredName: string; aliases: string[] }> {
+  ): Promise<{ defaultName?: string; aliases: string[] }> {
     if (workspaceId && !this.workspaceCache.has(workspaceId)) {
       await this.refreshWorkspaces(true);
     }
@@ -296,6 +153,7 @@ export class RelayBridge {
     const wsName = ws?.name?.trim() || undefined;
     const wsSlug = ws?.worktreeSlug?.trim() || undefined;
     const agentTitle = title?.trim() || undefined;
+    const shortTitle = agentTitle && agentTitle.length <= 32 ? agentTitle : undefined;
 
     const aliases = dedupeStrings(
       [
@@ -304,43 +162,44 @@ export class RelayBridge {
         wsName ? `workspace:${wsName}` : undefined,
         wsTitle ? `workspace:${wsTitle}` : undefined,
         wsSlug,
-        agentTitle,
+        shortTitle,
       ],
       agentId,
     );
-    const preferredName = wsTitle || wsName || agentTitle || agentId;
-    return { preferredName, aliases };
+    const defaultName = wsTitle || wsName || shortTitle;
+    return { defaultName, aliases };
   }
 
-  async syncAgentRegistration(info: AgentSyncInfo): Promise<void> {
-    if (!info.id || !info.cwd) return;
+  private sendRuntimeUpdate(frame: Extract<AdapterWsFrame, { type: "runtime_update" }>): void {
+    if (this.transport.sendFrame(frame)) {
+      return;
+    }
+    const { type: _type, ...body } = frame;
+    void postJson(`${this.nodeUrl}/api/adapter/runtime`, body, 1500).catch(() => {});
+  }
+
+  async syncAgentRuntime(info: AgentRuntimeSync): Promise<void> {
+    if (!info.id) return;
     this.trackAgent(info.id, info.provider, info.workspaceId);
     try {
-      const { preferredName, aliases } = await this.resolveAliases(
-        info.id,
-        info.workspaceId,
-        info.title,
-      );
-      await postJson(
-        `${this.nodeUrl}/api/checkin`,
-        {
-          agent_id: info.id,
-          name: preferredName,
-          aliases,
-          preserve_existing_name: true,
-          preserve_existing_workspace: true,
-          merge_aliases: true,
-          cwd: info.cwd,
-          status: info.status,
-          turn_state: info.turnState,
-          last_turn_at: info.lastTurnAt,
-          pending_permission: info.pendingPermission,
-          last_activity: info.lastActivity,
-        },
-        1500,
-      );
+      const { defaultName, aliases } =
+        info.workspaceId !== undefined || info.title !== undefined
+          ? await this.resolveWorkspaceIdentity(info.id, info.workspaceId, info.title)
+          : { defaultName: undefined, aliases: [] };
+      this.sendRuntimeUpdate({
+        type: "runtime_update",
+        agent_id: info.id,
+        default_name: defaultName,
+        workspace_aliases: aliases.length > 0 ? aliases : undefined,
+        default_cwd: info.cwd,
+        turn_state: info.turnState,
+        last_turn_at: info.lastTurnAt,
+        pending_permission: info.pendingPermission,
+        last_activity: info.lastActivity,
+        turn_started: info.turnStarted,
+      });
     } catch {
-      // best-effort background registration
+      // best-effort background sync
     }
   }
 
@@ -355,21 +214,18 @@ export class RelayBridge {
         const a = raw?.agent ?? raw;
         if (!a?.id || !a.cwd || a.background || a.archivedAt) continue;
         const isWaitingSubagent = a.status === "running" && (a.waitingOn ?? 0) > 0;
-        const status: "working" | "waiting" | "idle" =
-          a.status === "running" ? (isWaitingSubagent ? "waiting" : "working") : "idle";
         const turnState =
           a.status === "running" ? (isWaitingSubagent ? "waiting_subagent" : "running") : "idle";
         const pendingPermission = Array.isArray(a.pendingPermissions)
           ? a.pendingPermissions.length > 0
           : false;
         const lastTurnAt = (a.activeTurn?.startedAt ?? a.updatedAt) || undefined;
-        await this.syncAgentRegistration({
+        await this.syncAgentRuntime({
           id: a.id,
           cwd: a.cwd,
           title: a.title,
           workspaceId: a.workspaceId,
           provider: a.provider,
-          status,
           turnState,
           lastTurnAt,
           pendingPermission,
@@ -385,21 +241,22 @@ export class RelayBridge {
   }
 
   onPermissionPending(agentId: string, pending: boolean): void {
-    void postJson(
-      `${this.nodeUrl}/api/status`,
-      { agent_id: agentId, pending_permission: pending },
-      1000,
-    ).catch(() => {});
+    this.sendRuntimeUpdate({
+      type: "runtime_update",
+      agent_id: agentId,
+      pending_permission: pending,
+    });
   }
 
   onAgentClose(agentId: string): void {
     // Keep closed (but non-archived) agents addressable as idle so Relay can wake them on demand.
     this.activeTurns.delete(agentId);
-    void postJson(
-      `${this.nodeUrl}/api/status`,
-      { agent_id: agentId, status: "idle", turn_state: "closed", pending_permission: false },
-      1000,
-    ).catch(() => {});
+    this.sendRuntimeUpdate({
+      type: "runtime_update",
+      agent_id: agentId,
+      turn_state: "closed",
+      pending_permission: false,
+    });
     void this.refreshWaitStates();
   }
 
@@ -408,11 +265,12 @@ export class RelayBridge {
     this.agentProviders.delete(agentId);
     this.agentWorkspaces.delete(agentId);
     this.activeTurns.delete(agentId);
-    void postJson(
-      `${this.nodeUrl}/api/status`,
-      { agent_id: agentId, status: "offline", turn_state: "offline", pending_permission: false },
-      1000,
-    ).catch(() => {});
+    this.sendRuntimeUpdate({
+      type: "runtime_update",
+      agent_id: agentId,
+      turn_state: "offline",
+      pending_permission: false,
+    });
     void this.refreshWaitStates();
   }
 
@@ -426,44 +284,20 @@ export class RelayBridge {
     this.trackAgent(agentId, provider, workspaceId);
     this.activeTurns.add(agentId);
     const nowIso = new Date().toISOString();
-    // Prefer /api/status so an agent's explicit checkin(cwd) never gets snapped back to Paseo's initial cwd.
-    void postJson(
-      `${this.nodeUrl}/api/status`,
-      {
-        agent_id: agentId,
-        status: "working",
-        turn_state: "running",
-        last_turn_at: nowIso,
-        pending_permission: false,
-      },
-      1000,
-    )
-      .then((resp) => {
-        if (!resp.ok && cwd) {
-          return this.syncAgentRegistration({
-            id: agentId,
-            cwd,
-            title,
-            workspaceId,
-            provider,
-            status: "working",
-            turnState: "running",
-            lastTurnAt: nowIso,
-            pendingPermission: false,
-          });
-        }
-      })
-      .catch(() => {});
-    // Notify relay node so stale unanswered msg_ask threads clear from the waiting badge.
-    void fetchWithTimeout(
-      `${this.nodeUrl}/api/agents/${encodeURIComponent(agentId)}/turn-start`,
-      { method: "POST" },
-      1000,
-    )
-      .catch(() => {})
-      .finally(() => {
-        void this.refreshWaitStates();
-      });
+    // Harness runtime updates never clobber an agent's explicit `name` or checked-in `cwd`.
+    void this.syncAgentRuntime({
+      id: agentId,
+      cwd,
+      title,
+      workspaceId,
+      provider,
+      turnState: "running",
+      lastTurnAt: nowIso,
+      pendingPermission: false,
+      turnStarted: true,
+    }).finally(() => {
+      void this.refreshWaitStates();
+    });
   }
 
   async onTurnEnd(
@@ -479,34 +313,24 @@ export class RelayBridge {
     const latestTurnText = await this.readLatestTurnText(agentId, turnId);
     const lastActivity = latestTurnText ? summarizeActivity(latestTurnText) : undefined;
 
-    // Automatically flip working -> idle so finished agents don't trigger WORKSPACE_BUSY
-    // (only_if_working preserves explicit waiting / offline states) and publish ground-truth turn_state + last_activity.
-    void postJson(
-      `${this.nodeUrl}/api/status`,
-      {
-        agent_id: agentId,
-        status: "idle",
-        only_if_working: true,
-        turn_state: "idle",
-        last_turn_at: nowIso,
-        pending_permission: false,
-        ...(lastActivity ? { last_activity: lastActivity } : {}),
-      },
-      1000,
-    ).catch(() => {});
+    this.sendRuntimeUpdate({
+      type: "runtime_update",
+      agent_id: agentId,
+      turn_state: "idle",
+      last_turn_at: nowIso,
+      pending_permission: false,
+      last_activity: lastActivity,
+    });
     void this.refreshWaitStates();
 
     if (!this.paseo) return;
 
-    // 1. Fulfill any `msg_ask(..., notify_on_idle: true)` watchers if the agent didn't call msg_reply.
+    // 1. Fulfill any `conversation_act(..., notify_on_idle: true)` watchers if the agent didn't reply.
     await this.fulfillAskWatchers(agentId, latestTurnText);
 
-    // 2. If an Antigravity agent received actionable events during its final step (after its last
-    // PreInvocation hook ran), drain them now and wake the agent cleanly. Never wake an already-finished
-    // turn for `workspace.busy`.
-    const alerts = (await this.drainAlerts(agentId)).filter(
-      (a) => a.kind !== "workspace.busy" && isWakeableEventKind(a.kind),
-    );
+    // 2. If an Antigravity agent received wakeable events during its final step (after its last
+    // PreInvocation hook ran), drain them now and wake the agent cleanly. Passive alerts stay silent.
+    const alerts = (await this.drainAlerts(agentId)).filter((a) => isWakeDelivery(a.delivery));
     if (alerts.length === 0) return;
 
     const lines = ["[relay] Unread events arrived before turn ended:"];
@@ -552,7 +376,7 @@ export class RelayBridge {
     let watchers: AskWatcherRecord[] = [];
     try {
       const resp = await fetchWithTimeout(
-        `${this.nodeUrl}/api/ask-watchers/${encodeURIComponent(agentId)}`,
+        `${this.nodeUrl}/api/adapter/ask-watchers/${encodeURIComponent(agentId)}`,
         {},
         1500,
       );
@@ -568,7 +392,7 @@ export class RelayBridge {
     for (const w of watchers) {
       try {
         const consumeResp = await postJson(
-          `${this.nodeUrl}/api/ask-watchers/${encodeURIComponent(w.thread_id)}/consume`,
+          `${this.nodeUrl}/api/adapter/ask-watchers/${encodeURIComponent(w.thread_id)}/consume`,
           { target_agent: agentId },
           1500,
         );
@@ -635,77 +459,6 @@ export class RelayBridge {
     }
   }
 
-  start(): void {
-    this.stopped = false;
-    this.connect();
-  }
-
-  stop(): void {
-    this.stopped = true;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-    this.waitSubscribers.clear();
-  }
-
-  private connect(): void {
-    if (this.stopped) return;
-    const wsUrl = `${this.nodeUrl.replace(/^https:/, "wss:").replace(/^http:/, "ws:")}/ws/events?adapter=paseo-relay`;
-
-    try {
-      const ws = new WebSocket(wsUrl);
-      this.ws = ws;
-
-      ws.addEventListener("open", () => {
-        this.backoffMs = 1000;
-        console.log(`[paseo-relay] connected to ${wsUrl}`);
-        void this.refreshWaitStates();
-        void this.syncAllPaseoAgents();
-        void this.replayUnreadWakeups();
-      });
-
-      ws.addEventListener("message", (ev) => {
-        const text = typeof ev.data === "string" ? ev.data : String(ev.data);
-        try {
-          const event = JSON.parse(text) as RelayEvent;
-          void this.handleEvent(event);
-        } catch {
-          // ignore malformed frames
-        }
-      });
-
-      ws.addEventListener("close", () => {
-        this.ws = null;
-        this.scheduleReconnect();
-      });
-
-      ws.addEventListener("error", () => {
-        // close event will trigger reconnect
-      });
-    } catch {
-      this.scheduleReconnect();
-    }
-  }
-
-  private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer) return;
-    const delay = this.backoffMs;
-    this.backoffMs = Math.min(this.backoffMs * 2, 15_000);
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
-    }, delay);
-  }
-
   private rememberDelivered(key: string): boolean {
     if (this.deliveredWakeKeys.has(key)) {
       return false;
@@ -718,39 +471,49 @@ export class RelayBridge {
     return true;
   }
 
-  private async ackMessageWake(messageId: string, agentId: string): Promise<void> {
-    try {
-      await postJson(
-        `${this.nodeUrl}/api/messages/${encodeURIComponent(messageId)}/ack-wake`,
-        { agent_id: agentId },
-        1000,
-      );
-    } catch {
-      // best effort
+  private ackMessageWake(messageId: string, agentId: string): void {
+    if (this.transport.sendFrame({ type: "ack_wake", message_id: messageId, agent_id: agentId })) {
+      return;
     }
+    void postJson(
+      `${this.nodeUrl}/api/adapter/ack-wake`,
+      { message_id: messageId, agent_id: agentId },
+      1000,
+    ).catch(() => {});
   }
 
-  private async sendWakeReceipt(
+  private sendWakeReceipt(
     eventId: string,
     agentId: string,
     status: "woken" | "steered" | "queued" | "failed",
     detail?: string,
-  ): Promise<void> {
-    try {
-      await postJson(
-        `${this.nodeUrl}/api/wake-receipt`,
-        { event_id: eventId, agent_id: agentId, status, detail },
-        1000,
-      );
-    } catch {
-      // best effort
+  ): void {
+    if (
+      this.transport.sendFrame({
+        type: "wake_receipt",
+        event_id: eventId,
+        agent_id: agentId,
+        status,
+        detail,
+      })
+    ) {
+      return;
     }
+    void postJson(
+      `${this.nodeUrl}/api/adapter/wake-receipt`,
+      { event_id: eventId, agent_id: agentId, status, detail },
+      1000,
+    ).catch(() => {});
   }
 
   private async replayUnreadWakeups(): Promise<void> {
     if (!this.paseo) return;
     try {
-      const resp = await fetchWithTimeout(`${this.nodeUrl}/api/unread-wakeups?since_secs=600`, {}, 2000);
+      const resp = await fetchWithTimeout(
+        `${this.nodeUrl}/api/adapter/unread-wakeups?since_secs=600`,
+        {},
+        2000,
+      );
       if (!resp.ok) return;
       const wakeups = (await resp.json()) as UnreadWakeup[];
       if (!Array.isArray(wakeups) || wakeups.length === 0) return;
@@ -764,13 +527,15 @@ export class RelayBridge {
               ? "msg.reply"
               : "msg.received";
         const preview = msg.body.slice(0, 120);
+        const urgent = msg.priority === "urgent" || msg.kind === "ask" || msg.kind === "reply";
         const synthetic: RelayEvent = {
           id: `replay_${msg.id}`,
           kind,
+          delivery: urgent ? "interrupt" : "wake",
           repo_id: msg.repo_id,
           source_agent: msg.from_agent,
           target_agents: item.target_agents,
-          urgent: msg.priority === "urgent" || msg.kind === "ask" || msg.kind === "reply",
+          urgent,
           summary: `Message from ${msg.from_agent} to ${msg.to_target}: ${preview}`,
           payload: msg as unknown as Record<string, unknown>,
           timestamp: msg.created_at,
@@ -787,7 +552,7 @@ export class RelayBridge {
             await this.paseo.agents.ref(agentId).send(prompt, {
               activeTurnBehavior: "steer",
             });
-            await this.ackMessageWake(msg.id, agentId);
+            this.ackMessageWake(msg.id, agentId);
           } catch (err) {
             console.error(`[paseo-relay] failed to replay wakeup ${msg.id} for ${agentId}:`, err);
           }
@@ -819,7 +584,7 @@ export class RelayBridge {
     }
 
     if (!this.paseo) return;
-    if (!isWakeableEventKind(event.kind)) return;
+    if (!isWakeDelivery(event.delivery, event.urgent)) return;
 
     const recipients = event.target_agents.filter(
       (id) =>
@@ -845,9 +610,9 @@ export class RelayBridge {
 
       if (isMidTurn && hasPreInvocationHook) {
         if (msgId) {
-          void this.ackMessageWake(msgId, agentId);
+          this.ackMessageWake(msgId, agentId);
         }
-        void this.sendWakeReceipt(
+        this.sendWakeReceipt(
           event.id,
           agentId,
           "steered",
@@ -862,12 +627,12 @@ export class RelayBridge {
           activeTurnBehavior: "steer",
         });
         if (msgId) {
-          void this.ackMessageWake(msgId, agentId);
+          this.ackMessageWake(msgId, agentId);
         }
-        void this.sendWakeReceipt(event.id, agentId, isMidTurn ? "steered" : "woken");
+        this.sendWakeReceipt(event.id, agentId, isMidTurn ? "steered" : "woken");
       } catch (err) {
         console.error(`[paseo-relay] failed to wake agent ${agentId}:`, err);
-        void this.sendWakeReceipt(event.id, agentId, "failed", String(err));
+        this.sendWakeReceipt(event.id, agentId, "failed", String(err));
       }
     }
   }

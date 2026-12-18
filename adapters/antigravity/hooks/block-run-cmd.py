@@ -33,7 +33,7 @@ def main() -> None:
             {
                 "decision": "deny",
                 "reason": (
-                    "Use the `relay` MCP `exec` tool instead of `run_command` so commands "
+                    "Use the `relay` MCP `job_act` tool instead of `run_command` so commands "
                     "never block incoming agent messages and remain visible to peers. "
                     "(Set RELAY_ALLOW_NATIVE_CMD=1 to override.)"
                 ),

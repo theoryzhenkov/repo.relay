@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity SessionStart hook: auto-checkin with local relay node and inject workspace awareness."""
+"""Antigravity SessionStart hook: auto-register with local relay node and inject workspace awareness."""
 import json
 import os
 import sys
@@ -18,17 +18,15 @@ def main() -> None:
     agent_id = os.environ.get("RELAY_AGENT_ID") or f"agy-{conv_id[:8]}"
     cwd = payload.get("cwd") or (payload.get("workspacePaths") or [os.getcwd()])[0]
 
-    body = json.dumps(
-        {
-            "agent_id": agent_id,
-            "name": os.environ.get("RELAY_AGENT_NAME") or agent_id,
-            "role": os.environ.get("RELAY_AGENT_ROLE"),
-            "cwd": cwd,
-        }
-    ).encode("utf-8")
+    req_body = {
+        "agent_id": agent_id,
+        "role": os.environ.get("RELAY_AGENT_ROLE"),
+        "cwd": cwd,
+    }
+    body = json.dumps(req_body).encode("utf-8")
 
     req = urllib.request.Request(
-        f"{node_url}/api/checkin",
+        f"{node_url}/api/peer",
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -42,10 +40,12 @@ def main() -> None:
         print("{}")
         return
 
+    agent = data.get("agent") or {}
+    handle = agent.get("name") or agent_id
     awareness = data.get("awareness") or {}
     lines = [
-        f"[relay] Checked in as `{agent_id}` in repo `{awareness.get('repo_id', '')}`.",
-        "Use `agent_id` above when calling `relay` MCP tools (`exec`, `msg_send`, `msg_ask`, `ctx_set`, `task_create`).",
+        f"[relay] Checked in as `{handle}` (`{agent_id}`) in repo `{awareness.get('repo_id', '')}`.",
+        "Call `peer_set` early with a short kebab-case `name` (e.g. `posthaste`, `relay-dev`, `brand-audit`) and `summary` so peers can reference you easily. Use `job_act` for commands and `peer_observe` / `conversation_act` for peer coordination.",
     ]
     warning = awareness.get("warning")
     if warning:

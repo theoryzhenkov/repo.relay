@@ -27,14 +27,13 @@ export default function contribute(server: PluginServerContext) {
     bridge.attachPaseo(paseo);
     if (request.background) return;
     bridge.trackAgent(request.agentId, request.provider, request.workspaceId);
-    // Fire-and-forget registration with workspace aliases; never block agent.open.before.
-    void bridge.syncAgentRegistration({
+    // Fire-and-forget runtime sync with workspace aliases; never block agent.open.before.
+    void bridge.syncAgentRuntime({
       id: request.agentId,
       cwd: request.cwd,
       title: request.title,
       workspaceId: request.workspaceId,
       provider: request.provider,
-      status: "idle",
       turnState: "idle",
     });
 
@@ -50,7 +49,7 @@ export default function contribute(server: PluginServerContext) {
         ? {
             appendSystemPrompt: [
               ...(request.appendSystemPrompt ?? []),
-              `Your relay coordination agent_id is "${request.agentId}". Use Relay MCP (\`peers_list\`, \`peer_inspect\`, \`msg_send\`, \`msg_ask\`, \`msg_reply\`) for all peer discovery and agent-to-agent messaging, and \`exec\` for commands so you stay reachable for live messages.`,
+              `Your relay coordination agent_id is "${request.agentId}". Early in your session, self-identify with a short memorable kebab-case handle via \`peer_set\` (e.g. \`name: "posthaste"\` or \`name: "relay-dev"\`, plus \`summary\`) so peers and humans can address you cleanly instead of UUIDs. Use Relay MCP (\`peer_observe\`, \`conversation_act\`, \`conversation_observe\`) for all peer discovery and messaging, and \`job_act\` for commands so you stay reachable for live messages.`,
             ],
           }
         : {}),

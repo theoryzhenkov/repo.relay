@@ -1,26 +1,28 @@
 ---
 scope: L1
-summary: "relay v1 architecture: Hub/Node topology, MCP tool surface, non-blocking exec, and workspace-busy signaling."
+summary: "relay v0.2 architecture: Hub/Node topology, 5x2+wait_events MCP tool surface, separated agent/harness state, DeliveryClass, and bidirectional adapter WebSocket."
 ---
 
 # Architecture
 
 ## Design Goals
 
-1. **Decoupled from harnesses and orchestrators**: State, messaging, tasks, shared context, and job events live in `relay`, exposed over Streamable HTTP MCP, REST, and WebSockets.
-2. **Never deaf during long commands**: `exec` is the primary command tool. Commands have an optional capped grace window (`wait_ms`, default `1500ms`, max `5000ms`, `0` = pure launch-and-sleep). Any command still running backgrounds automatically, and any urgent incoming message interrupts the grace window immediately.
-3. **Never switch directories under an agent**: `src/repo.rs` inspects `jj --ignore-working-copy` and `git` strictly read-only. When two active agents share `(host, workspace_root)`, both receive `WORKSPACE_BUSY` warnings with full peer info and decide how to proceed per `agents.files`.
-4. **Multi-host over Tailnet**: One `relay hub` owns SQLite and cross-host event routing; each host runs a `relay node` for local `exec` execution, localhost MCP, and local wakeup adapters.
+1. **Decoupled from harnesses and orchestrators**: State, messaging, tasks, shared context, and job events live in `relay`, exposed over Streamable HTTP MCP, REST, and bidirectional WebSockets.
+2. **Separated agent vs. harness state**: Agent-owned intent (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`, explicit `status`) and harness-owned runtime observations (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, workspace aliases) live in disjoint fields with deterministic effective-status derivation and zero patch flags.
+3. **Single `DeliveryClass` policy**: The daemon stamps every `RelayEvent` with `observe | passive_alert | wake | interrupt`. Alert queues, `job_act` `wait_ms` interrupts, and every adapter obey this single classification.
+4. **Never deaf during long commands**: `job_act` is the primary command runner. Commands have a capped grace window (`wait_ms`, default `1500ms`, max `5000ms`, `0` = pure launch-and-sleep). Any command still running backgrounds automatically, and any `interrupt` event breaks out of `wait_ms` immediately.
+5. **Never switch directories under an agent**: `src/repo.rs` inspects `jj --ignore-working-copy` and `git` strictly read-only. When two active agents share `(host, workspace_root)`, both receive passive `WORKSPACE_BUSY` alerts with full peer info and decide how to proceed.
+6. **Multi-host over Tailnet**: One `relay hub` owns SQLite (including indexed `message_targets`) and cross-host event routing; each host runs a `relay node` for local `job_act` execution, localhost MCP, and bidirectional adapter WebSocket control (`/ws/events?adapter=<name>`).
 
-## MCP Tools
+## MCP Tools (5×2 + `wait_events`)
 
-| Category | Tools |
-| :--- | :--- |
-| Presence & Discovery | `checkin`, `peers_list`, `peer_inspect`, `status_set` |
-| Messaging | `msg_send`, `msg_ask`, `msg_reply`, `msg_list` |
-| Durable Tasks | `task_create`, `task_update`, `task_list` |
-| Shared Context | `ctx_set`, `ctx_get`, `ctx_list` |
-| Non-Blocking Exec | `exec`, `job_logs`, `job_input`, `job_kill` |
-| Event Fallback | `wait_events` |
+| Domain | Write / Act | Read / Observe |
+| :--- | :--- | :--- |
+| Peer (Self & Mesh) | `peer_set` | `peer_observe` |
+| Conversation | `conversation_act` | `conversation_observe` |
+| Task | `task_set` | `task_observe` |
+| Context | `context_set` | `context_observe` |
+| Job | `job_act` | `job_observe` |
+| Event Fallback | — | `wait_events` |
 
 Every tool response automatically appends `_alerts` when unacknowledged messages, `workspace.busy` arrivals, or background job completions are queued for the calling agent.

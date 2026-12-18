@@ -83,13 +83,14 @@ impl WakeManager {
                         };
 
                         for aid in recipients {
-                            if !is_actionable_alert(&evt, &aid) {
+                            if !evt.delivery.alerts() {
                                 continue;
                             }
                             mgr.push_alert(
                                 &aid,
                                 AlertItem {
                                     kind: evt.kind.clone(),
+                                    delivery: evt.delivery,
                                     summary: evt.summary.clone(),
                                     ref_id: evt
                                         .payload
@@ -100,9 +101,7 @@ impl WakeManager {
                                         .map(|s| s.to_string()),
                                 },
                             );
-                            // `workspace.busy` is passive-only (piggybacked in `_alerts`),
-                            // never an active push-wake that interrupts idle or waiting agents.
-                            if evt.kind != "workspace.busy" {
+                            if evt.delivery.wakes() {
                                 mgr.trigger_wake(&aid, &evt);
                             }
                         }
@@ -198,23 +197,4 @@ impl WakeManager {
             }
         });
     }
-}
-
-/// Only actionable events belong in an agent's alert/wakeup queue.
-/// Passive status chatter (`peer.status`, `peer.checkin`, `ctx.updated`, `job.started`,
-/// `wait.updated`, unassigned `task.*`) stays on `/ws/events` for CLI & UI without waking agents.
-pub fn is_actionable_alert(evt: &RelayEvent, agent_id: &str) -> bool {
-    if evt.kind.starts_with("msg.") || evt.kind == "workspace.busy" {
-        return true;
-    }
-    if matches!(
-        evt.kind.as_str(),
-        "job.exited" | "job.pattern_matched" | "job.idle"
-    ) {
-        return true;
-    }
-    if evt.kind == "task.created" && evt.target_agents.iter().any(|t| t == agent_id) {
-        return true;
-    }
-    false
 }

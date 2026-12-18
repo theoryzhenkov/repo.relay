@@ -1,11 +1,11 @@
 use crate::model::{
-    AgentRecord, AskWatcherRecord, CheckinRequest, CheckinResponse, ContextEntry, ContextSummary,
-    CreateTaskRequest, HubSendMessageResult, ListMessagesQuery, ListTasksQuery, MessageKind,
-    MessagePriority, MessageRecord, PeersListQuery, PendingAsk, RelayEvent, SendMessageRequest,
-    SetContextRequest, SituationalAwareness, StatusUpdateRequest, TaskRecord, UnreadWakeup,
-    UpdateTaskRequest,
+    AgentRecord, AgentStatus, AskWatcherRecord, ContextEntry, ContextSummary, CreateTaskRequest,
+    DeliveryClass, HarnessRuntimeUpdate, HubSendMessageResult, ListMessagesQuery, ListTasksQuery,
+    MessageKind, MessagePriority, MessageRecord, PeerSetRequest, PeerSetResponse, PeersListQuery,
+    PendingAsk, RelayEvent, SendMessageRequest, SetContextRequest, SituationalAwareness,
+    TaskRecord, UnreadWakeup, UpdateTaskRequest,
 };
-use crate::store::Store;
+use crate::store::{Store, is_umbrella_dir, paths_disjoint};
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
@@ -47,12 +47,13 @@ impl HubCore {
         let _ = self.event_tx.send(event);
     }
 
-    pub fn checkin(&self, req: CheckinRequest) -> Result<CheckinResponse> {
-        let agent = self.store.upsert_agent(req)?;
+    pub fn peer_set(&self, req: PeerSetRequest) -> Result<PeerSetResponse> {
+        let had_workspace = req.workspace.is_some();
+        let agent = self.store.peer_set(req)?;
         let awareness = self.store.situational_awareness(&agent)?;
 
-        let umbrella = crate::store::is_umbrella_dir(&agent.repo_id, &agent.workspace_root);
-        let same_ws_peers: Vec<String> = if umbrella {
+        let umbrella = is_umbrella_dir(&agent.repo_id, &agent.workspace_root);
+        let same_ws_peers: Vec<String> = if umbrella || !had_workspace {
             Vec::new()
         } else {
             awareness
@@ -60,18 +61,18 @@ impl HubCore {
                 .iter()
                 .filter(|p| {
                     p.same_workspace
-                        && p.status == crate::model::AgentStatus::Working
-                        && !crate::store::paths_disjoint(&agent.claimed_paths, &p.claimed_paths)
+                        && p.status == AgentStatus::Working
+                        && !paths_disjoint(&agent.claimed_paths, &p.claimed_paths)
                 })
                 .map(|p| p.id.clone())
                 .collect()
         };
 
-        if agent.status == crate::model::AgentStatus::Working && !same_ws_peers.is_empty() {
-            // Inform existing working agents with overlapping scope (non-urgent so it never interrupts exec wait_ms).
+        if agent.status == AgentStatus::Working && !same_ws_peers.is_empty() {
             self.emit(RelayEvent {
                 id: new_evt_id(),
                 kind: "workspace.busy".to_string(),
+                delivery: DeliveryClass::PassiveAlert,
                 repo_id: agent.repo_id.clone(),
                 source_agent: Some(agent.id.clone()),
                 target_agents: same_ws_peers,
@@ -85,50 +86,50 @@ impl HubCore {
                         .unwrap_or(&agent.workspace_root),
                     agent.summary.as_deref().unwrap_or("no summary yet")
                 ),
-                payload: serde_json::json!({
-                    "peer": &agent,
-                }),
+                payload: serde_json::json!({ "peer": &agent }),
                 timestamp: Utc::now(),
             });
         } else {
+            let kind = if had_workspace {
+                "peer.checkin"
+            } else {
+                "peer.status"
+            };
             self.emit(RelayEvent {
                 id: new_evt_id(),
-                kind: "peer.checkin".to_string(),
+                kind: kind.to_string(),
+                delivery: DeliveryClass::Observe,
                 repo_id: agent.repo_id.clone(),
                 source_agent: Some(agent.id.clone()),
                 target_agents: vec![],
                 urgent: false,
                 summary: format!(
-                    "Peer '{}' checked in on {} ({})",
+                    "Peer '{}' status {:?}: {}",
                     agent.name,
-                    agent.host,
-                    agent
-                        .workspace_name
-                        .as_deref()
-                        .unwrap_or(&agent.workspace_root)
+                    agent.status,
+                    agent.summary.as_deref().unwrap_or("")
                 ),
                 payload: serde_json::json!({ "peer": &agent }),
                 timestamp: Utc::now(),
             });
         }
 
-        Ok(CheckinResponse { agent, awareness })
+        Ok(PeerSetResponse { agent, awareness })
     }
 
-    pub fn update_status(&self, req: StatusUpdateRequest) -> Result<AgentRecord> {
-        let agent = self.store.update_agent_status(req)?;
+    pub fn update_harness_runtime(&self, req: HarnessRuntimeUpdate) -> Result<AgentRecord> {
+        let agent = self.store.update_harness_runtime(req)?;
         self.emit(RelayEvent {
             id: new_evt_id(),
             kind: "peer.status".to_string(),
+            delivery: DeliveryClass::Observe,
             repo_id: agent.repo_id.clone(),
             source_agent: Some(agent.id.clone()),
             target_agents: vec![],
             urgent: false,
             summary: format!(
-                "Peer '{}' status {:?}: {}",
-                agent.name,
-                agent.status,
-                agent.summary.as_deref().unwrap_or("")
+                "Peer '{}' runtime {:?} (turn_state={:?})",
+                agent.name, agent.status, agent.turn_state
             ),
             payload: serde_json::json!({ "peer": &agent }),
             timestamp: Utc::now(),
@@ -148,8 +149,8 @@ impl HubCore {
         self.store.query_agents(q)
     }
 
-    pub fn get_agent(&self, agent_id: &str) -> Result<Option<AgentRecord>> {
-        self.store.get_agent(agent_id)
+    pub fn get_agent(&self, identifier: &str) -> Result<Option<AgentRecord>> {
+        self.store.get_agent(identifier)
     }
 
     pub fn get_awareness(&self, agent_id: &str) -> Result<SituationalAwareness> {
@@ -161,27 +162,48 @@ impl HubCore {
     }
 
     pub fn send_message(&self, req: SendMessageRequest) -> Result<HubSendMessageResult> {
+        let sender_label = self
+            .store
+            .get_agent(&req.from_agent)
+            .ok()
+            .flatten()
+            .map(|a| {
+                let short_id: String = a.id.chars().take(8).collect();
+                if a.name != a.id {
+                    format!("{} ({})", a.name, short_id)
+                } else {
+                    short_id
+                }
+            })
+            .unwrap_or_else(|| req.from_agent.clone());
         let (msg, targets) = self.store.create_message(req)?;
         let urgent = matches!(msg.priority, MessagePriority::Urgent)
             || matches!(msg.kind, MessageKind::Ask | MessageKind::Reply);
+        let kind = match msg.kind {
+            MessageKind::Ask => "msg.ask",
+            MessageKind::Reply => "msg.reply",
+            _ => "msg.received",
+        };
+        let delivery = DeliveryClass::for_event(kind, urgent, !targets.is_empty());
         let preview: String = msg.body.chars().take(120).collect();
         let event_id = new_evt_id();
+        let mut payload = serde_json::to_value(&msg)?;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("from_label".to_string(), serde_json::json!(sender_label));
+        }
         self.emit(RelayEvent {
             id: event_id.clone(),
-            kind: match msg.kind {
-                MessageKind::Ask => "msg.ask".to_string(),
-                MessageKind::Reply => "msg.reply".to_string(),
-                _ => "msg.received".to_string(),
-            },
+            kind: kind.to_string(),
+            delivery,
             repo_id: msg.repo_id.clone(),
             source_agent: Some(msg.from_agent.clone()),
             target_agents: targets.clone(),
             urgent,
             summary: format!(
                 "Message from {} to {}: {}",
-                msg.from_agent, msg.to_target, preview
+                sender_label, msg.to_target, preview
             ),
-            payload: serde_json::to_value(&msg)?,
+            payload,
             timestamp: Utc::now(),
         });
         Ok(HubSendMessageResult {
@@ -253,9 +275,11 @@ impl HubCore {
             Some(a) => vec![a.clone()],
             None => vec![],
         };
+        let delivery = DeliveryClass::for_event("task.created", false, !targets.is_empty());
         self.emit(RelayEvent {
             id: new_evt_id(),
             kind: "task.created".to_string(),
+            delivery,
             repo_id: task.repo_id.clone(),
             source_agent: Some(task.created_by.clone()),
             target_agents: targets,
@@ -273,6 +297,7 @@ impl HubCore {
         self.emit(RelayEvent {
             id: new_evt_id(),
             kind: "task.updated".to_string(),
+            delivery: DeliveryClass::Observe,
             repo_id: task.repo_id.clone(),
             source_agent: Some(actor),
             target_agents: vec![],
@@ -293,6 +318,7 @@ impl HubCore {
         self.emit(RelayEvent {
             id: new_evt_id(),
             kind: "ctx.updated".to_string(),
+            delivery: DeliveryClass::Observe,
             repo_id: entry.repo_id.clone(),
             source_agent: Some(entry.updated_by.clone()),
             target_agents: vec![],
@@ -324,22 +350,25 @@ impl HubCore {
 pub fn build_hub_router(core: Arc<HubCore>) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/api/checkin", post(api_checkin))
-        .route("/api/status", post(api_status))
+        .route("/api/peer", post(api_peer_set))
+        .route("/api/adapter/runtime", post(api_adapter_runtime))
+        .route("/api/adapter/ack-wake", post(api_ack_wake))
+        .route("/api/adapter/unread-wakeups", get(api_unread_wakeups))
+        .route(
+            "/api/adapter/ask-watchers/{agent_id}",
+            get(api_list_ask_watchers),
+        )
+        .route(
+            "/api/adapter/ask-watchers/{thread_id}/consume",
+            post(api_consume_ask_watcher),
+        )
         .route("/api/agents", get(api_list_agents))
         .route("/api/agents/query", post(api_query_agents))
         .route("/api/agents/{agent_id}", get(api_get_agent))
         .route("/api/awareness/{agent_id}", get(api_awareness))
         .route("/api/messages", post(api_send_message))
         .route("/api/messages/query", post(api_list_messages))
-        .route("/api/messages/{message_id}/ack-wake", post(api_ack_wake))
-        .route("/api/unread-wakeups", get(api_unread_wakeups))
         .route("/api/pending-asks/{agent_id}", get(api_pending_asks))
-        .route("/api/ask-watchers/{agent_id}", get(api_list_ask_watchers))
-        .route(
-            "/api/ask-watchers/{thread_id}/consume",
-            post(api_consume_ask_watcher),
-        )
         .route("/api/threads/{thread_id}/reply", post(api_reply_thread))
         .route("/api/tasks", post(api_create_task))
         .route("/api/tasks/{task_id}", patch(api_update_task))
@@ -395,29 +424,29 @@ async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok", "role": "hub" }))
 }
 
-async fn api_checkin(
+async fn api_peer_set(
     State(core): State<Arc<HubCore>>,
     headers: HeaderMap,
-    Json(req): Json<CheckinRequest>,
+    Json(req): Json<PeerSetRequest>,
 ) -> Response {
     if let Err(r) = check_auth(&core, &headers, None) {
         return r;
     }
-    match core.checkin(req) {
+    match core.peer_set(req) {
         Ok(res) => Json(res).into_response(),
         Err(e) => err_resp(e),
     }
 }
 
-async fn api_status(
+async fn api_adapter_runtime(
     State(core): State<Arc<HubCore>>,
     headers: HeaderMap,
-    Json(req): Json<StatusUpdateRequest>,
+    Json(req): Json<HarnessRuntimeUpdate>,
 ) -> Response {
     if let Err(r) = check_auth(&core, &headers, None) {
         return r;
     }
-    match core.update_status(req) {
+    match core.update_harness_runtime(req) {
         Ok(res) => Json(res).into_response(),
         Err(e) => err_resp(e),
     }
@@ -478,19 +507,19 @@ async fn api_get_agent(
 
 #[derive(Deserialize)]
 struct AckWakeBody {
+    message_id: String,
     agent_id: String,
 }
 
 async fn api_ack_wake(
     State(core): State<Arc<HubCore>>,
     headers: HeaderMap,
-    Path(message_id): Path<String>,
     Json(req): Json<AckWakeBody>,
 ) -> Response {
     if let Err(r) = check_auth(&core, &headers, None) {
         return r;
     }
-    match core.ack_message_wake(&message_id, &req.agent_id) {
+    match core.ack_message_wake(&req.message_id, &req.agent_id) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => err_resp(e),
     }

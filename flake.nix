@@ -22,7 +22,7 @@
         let
           relay = pkgs.rustPlatform.buildRustPackage {
             pname = "relay";
-            version = "0.1.0";
+            version = "0.2.0";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
@@ -65,6 +65,8 @@
             cp ${./adapters/paseo-relay/index.server.ts} "$out/index.server.ts"
             cp ${./adapters/paseo-relay/client/wait-store.ts} "$out/client/wait-store.ts"
             cp ${./adapters/paseo-relay/server/bridge.ts} "$out/server/bridge.ts"
+            cp ${./adapters/paseo-relay/server/transport.ts} "$out/server/transport.ts"
+            cp ${./adapters/paseo-relay/server/types.ts} "$out/server/types.ts"
             cp ${./adapters/paseo-relay/shared/wait-state.ts} "$out/shared/wait-state.ts"
           '';
 

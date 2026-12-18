@@ -3,14 +3,17 @@
  *
  * Replaces `pi-intercom`:
  * - Subscribes to `ws://127.0.0.1:7421/ws/events?agent_id=...`
- * - Delivers incoming messages, workspace.busy alerts, and background job completions
- *   directly into Pi via `pi.sendUserMessage(..., { deliverAs: "steer" | "followUp" })`.
- * - Optionally intercepts Pi's built-in blocking `bash` tool so agents use `relay` MCP `exec`.
+ * - Delivers wakeable events (`delivery === "wake" | "interrupt"`) directly into Pi
+ *   via `pi.sendUserMessage(..., { deliverAs: "steer" | "followUp" })`.
+ * - Optionally intercepts Pi's built-in blocking `bash` tool so agents use `relay` MCP `job_act`.
  */
+
+type DeliveryClass = "observe" | "passive_alert" | "wake" | "interrupt";
 
 interface RelayEvent {
   id: string;
   kind: string;
+  delivery?: DeliveryClass;
   source_agent?: string;
   target_agents: string[];
   urgent: boolean;
@@ -18,11 +21,11 @@ interface RelayEvent {
   payload: Record<string, unknown>;
 }
 
-function isWakeableEventKind(kind: string): boolean {
-  if (kind.startsWith("msg.")) return true;
-  if (kind === "job.exited" || kind === "job.pattern_matched" || kind === "job.idle") return true;
-  if (kind === "task.created") return true;
-  return false;
+function isWakeDelivery(event: RelayEvent): boolean {
+  if (event.delivery !== undefined) {
+    return event.delivery === "wake" || event.delivery === "interrupt";
+  }
+  return event.urgent;
 }
 
 export default function relayExtension(pi: any) {
@@ -43,7 +46,7 @@ export default function relayExtension(pi: any) {
         const text = typeof ev.data === "string" ? ev.data : String(ev.data);
         try {
           const event = JSON.parse(text) as RelayEvent;
-          if (!isWakeableEventKind(event.kind)) return;
+          if (!isWakeDelivery(event)) return;
           const body =
             typeof event.payload?.body === "string" ? `\n\n${event.payload.body}` : "";
           const tail =
@@ -53,7 +56,8 @@ export default function relayExtension(pi: any) {
           const msg = `[relay:${event.kind}] ${event.summary}${body}${tail}`;
           if (typeof pi.sendUserMessage === "function") {
             pi.sendUserMessage(msg, {
-              deliverAs: event.urgent ? "steer" : "followUp",
+              deliverAs:
+                event.delivery === "interrupt" || event.urgent ? "steer" : "followUp",
             });
           }
         } catch {
@@ -96,7 +100,7 @@ export default function relayExtension(pi: any) {
           return {
             block: true,
             reason:
-              "Use the `relay` MCP `exec` tool instead of `bash` so commands never block incoming messages. (Set RELAY_ALLOW_NATIVE_CMD=1 to override.)",
+              "Use the `relay` MCP `job_act` tool instead of `bash` so commands never block incoming messages. (Set RELAY_ALLOW_NATIVE_CMD=1 to override.)",
           };
         }
       });
