@@ -239,6 +239,24 @@ impl Store {
         Ok(raw.into_record())
     }
 
+    /// Returns true if the agent has explicitly set a non-opaque `name` via `peer_set`.
+    pub fn has_explicit_name(&self, agent_id: &str) -> bool {
+        let conn = self.conn.lock().expect("store lock poisoned");
+        let name: Option<String> = conn
+            .query_row(
+                "SELECT name FROM agents WHERE id = ?1",
+                params![agent_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match name {
+            Some(n) => !n.is_empty() && !(n == agent_id && is_opaque_agent_id(agent_id)),
+            None => false,
+        }
+    }
+
     /// Harness/Adapter-owned runtime observation (`POST /api/adapter/runtime` or WS frame).
     /// Never overwrites an agent's explicit `name`, `summary`, `claimed_paths`, or checked-in `workspace`.
     pub fn update_harness_runtime(&self, req: HarnessRuntimeUpdate) -> Result<AgentRecord> {

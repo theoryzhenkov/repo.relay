@@ -1919,3 +1919,104 @@ async fn group_chat_threads_participant_replies_and_sticky_offline() {
         .unwrap();
     assert_eq!(back_to_ready["status"], json!("ready"));
 }
+
+#[tokio::test]
+async fn peer_set_emits_explicit_identity_metadata_distinct_from_harness_updates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let mut rx = hub.subscribe();
+    let node = Arc::new(NodeState::new(
+        "devbox".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    // 1. Harness runtime sync emits source="harness" (must never trigger agent tab auto-titling)
+    http.post(format!("{}/api/adapter/runtime", url))
+        .json(&json!({
+            "agent_id": "agent-tab-1",
+            "default_name": "workspace-a",
+            "default_cwd": cwd,
+            "turn_state": "idle"
+        }))
+        .send()
+        .await
+        .unwrap();
+    let evt_harness = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evt_harness.payload["source"], json!("harness"));
+    assert!(evt_harness.payload.get("identity_updated").is_none());
+
+    // 2. peer_set without explicit name -> has_explicit_name=false
+    let sid = mcp_init(&http, &url).await;
+    mcp_call(
+        &http,
+        &url,
+        &sid,
+        "peer_set",
+        json!({ "agent_id": "agent-tab-1", "role": "worker", "cwd": cwd }),
+    )
+    .await;
+    let evt_no_name = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evt_no_name.payload["source"], json!("peer_set"));
+    assert_eq!(evt_no_name.payload["identity_updated"], json!(true));
+    assert_eq!(evt_no_name.payload["has_explicit_name"], json!(false));
+
+    // 3. Explicit name via peer_set -> has_explicit_name=true, identity_updated=true
+    mcp_call(
+        &http,
+        &url,
+        &sid,
+        "peer_set",
+        json!({ "name": "nora", "role": "coordinator" }),
+    )
+    .await;
+    let evt_named = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evt_named.payload["source"], json!("peer_set"));
+    assert_eq!(evt_named.payload["identity_updated"], json!(true));
+    assert_eq!(evt_named.payload["has_explicit_name"], json!(true));
+    assert_eq!(evt_named.payload["peer"]["name"], json!("nora"));
+    assert_eq!(evt_named.payload["peer"]["role"], json!("coordinator"));
+
+    // 4. Subsequent role change preserves has_explicit_name=true and re-triggers identity_updated
+    mcp_call(&http, &url, &sid, "peer_set", json!({ "role": "reviewer" })).await;
+    let evt_role = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evt_role.payload["source"], json!("peer_set"));
+    assert_eq!(evt_role.payload["identity_updated"], json!(true));
+    assert_eq!(evt_role.payload["has_explicit_name"], json!(true));
+    assert_eq!(evt_role.payload["peer"]["name"], json!("nora"));
+    assert_eq!(evt_role.payload["peer"]["role"], json!("reviewer"));
+
+    // 5. Summary-only update -> identity_updated=false
+    mcp_call(
+        &http,
+        &url,
+        &sid,
+        "peer_set",
+        json!({ "summary": "Reviewing PR" }),
+    )
+    .await;
+    let evt_summary = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evt_summary.payload["source"], json!("peer_set"));
+    assert_eq!(evt_summary.payload["identity_updated"], json!(false));
+    assert_eq!(evt_summary.payload["has_explicit_name"], json!(true));
+}

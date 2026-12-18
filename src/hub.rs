@@ -48,7 +48,9 @@ impl HubCore {
 
     pub fn peer_set(&self, req: PeerSetRequest) -> Result<PeerSetResponse> {
         let had_workspace = req.workspace.is_some();
+        let identity_updated = req.name.is_some() || req.role.is_some();
         let agent = self.store.peer_set(req)?;
+        let has_explicit_name = self.store.has_explicit_name(&agent.id);
         let awareness = self.store.situational_awareness(&agent)?;
 
         let umbrella = is_umbrella_dir(&agent.repo_id, &agent.workspace_root);
@@ -66,6 +68,13 @@ impl HubCore {
                 .map(|p| p.id.clone())
                 .collect()
         };
+
+        let event_payload = serde_json::json!({
+            "peer": &agent,
+            "source": "peer_set",
+            "identity_updated": identity_updated,
+            "has_explicit_name": has_explicit_name,
+        });
 
         if agent.status == AgentStatus::Active && !same_ws_peers.is_empty() {
             self.emit(RelayEvent {
@@ -85,7 +94,7 @@ impl HubCore {
                         .unwrap_or(&agent.workspace_root),
                     agent.summary.as_deref().unwrap_or("no summary yet")
                 ),
-                payload: serde_json::json!({ "peer": &agent }),
+                payload: event_payload,
                 timestamp: Utc::now(),
             });
         } else {
@@ -108,7 +117,7 @@ impl HubCore {
                     agent.status,
                     agent.summary.as_deref().unwrap_or("")
                 ),
-                payload: serde_json::json!({ "peer": &agent }),
+                payload: event_payload,
                 timestamp: Utc::now(),
             });
         }
@@ -130,7 +139,7 @@ impl HubCore {
                 "Peer '{}' runtime {:?} (turn_state={:?})",
                 agent.name, agent.status, agent.turn_state
             ),
-            payload: serde_json::json!({ "peer": &agent }),
+            payload: serde_json::json!({ "peer": &agent, "source": "harness" }),
             timestamp: Utc::now(),
         });
         Ok(agent)

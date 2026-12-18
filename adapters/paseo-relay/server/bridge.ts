@@ -1,3 +1,6 @@
+import os from "node:os";
+import path from "node:path";
+import { execCommand } from "@getpaseo/plugin/server";
 import type { AgentWaitEntry, WaitStatesEvent } from "../shared/wait-state";
 import { RelayTransport, fetchWithTimeout, postJson } from "./transport";
 import {
@@ -56,6 +59,7 @@ export class RelayBridge {
   private hasInitialSync = false;
   private readonly activeTurns = new Set<string>();
   private readonly deliveredWakeKeys = new Set<string>();
+  private readonly lastSyncedTitles = new Map<string, string>();
   private readonly waitSubscribers = new Set<(event: WaitStatesEvent) => void>();
   private latestWaitStates: WaitStatesEvent = { agents: [] };
 
@@ -279,6 +283,7 @@ export class RelayBridge {
   onAgentClose(agentId: string): void {
     // Keep closed (but non-archived) agents addressable as idle so Relay can wake them on demand.
     this.activeTurns.delete(agentId);
+    this.lastSyncedTitles.delete(agentId);
     this.sendRuntimeUpdate({
       type: "runtime_update",
       agent_id: agentId,
@@ -293,6 +298,7 @@ export class RelayBridge {
     this.agentProviders.delete(agentId);
     this.agentWorkspaces.delete(agentId);
     this.activeTurns.delete(agentId);
+    this.lastSyncedTitles.delete(agentId);
     this.sendRuntimeUpdate({
       type: "runtime_update",
       agent_id: agentId,
@@ -611,9 +617,74 @@ export class RelayBridge {
     }
   }
 
+  private async maybeSyncAgentTitle(event: RelayEvent): Promise<void> {
+    if (!this.paseo) return;
+    if (
+      event.payload?.source !== "peer_set" ||
+      event.payload?.identity_updated !== true ||
+      event.payload?.has_explicit_name !== true
+    ) {
+      return;
+    }
+    const peer = event.payload.peer as
+      | { id?: unknown; name?: unknown; role?: unknown }
+      | undefined;
+    if (!peer || typeof peer.id !== "string" || typeof peer.name !== "string") {
+      return;
+    }
+    const agentId = peer.id.trim();
+    const name = peer.name.trim();
+    if (!agentId || !name || name === agentId || UUID_RE.test(name)) {
+      return;
+    }
+    if (!this.activeAgents.has(agentId) && !UUID_RE.test(agentId)) {
+      return;
+    }
+    const role = typeof peer.role === "string" ? peer.role.trim() : "";
+    const rawTitle = role ? `${name} · ${role}` : name;
+    const desiredTitle = rawTitle.slice(0, 60);
+
+    if (this.lastSyncedTitles.get(agentId) === desiredTitle) {
+      return;
+    }
+    try {
+      const snap = this.paseo.agents.ref(agentId).current?.();
+      if (snap?.title?.trim() === desiredTitle) {
+        this.lastSyncedTitles.set(agentId, desiredTitle);
+        return;
+      }
+    } catch {
+      // ignore snapshot lookup errors
+    }
+
+    const localBin = path.join(os.homedir(), ".local", "bin");
+    const currentPath = process.env.PATH ?? "";
+    const envPath = currentPath.split(path.delimiter).includes(localBin)
+      ? currentPath
+      : [localBin, currentPath].filter(Boolean).join(path.delimiter);
+
+    try {
+      await execCommand("paseo", ["agent", "update", agentId, "--name", desiredTitle], {
+        env: { ...process.env, PATH: envPath },
+        timeout: 5000,
+      });
+      this.lastSyncedTitles.set(agentId, desiredTitle);
+    } catch (err) {
+      console.warn(`[paseo-relay] failed to auto-title agent ${agentId} to "${desiredTitle}":`, err);
+    }
+  }
+
   private async handleEvent(event: RelayEvent): Promise<void> {
     if (affectsWaitState(event.kind)) {
       void this.refreshWaitStates();
+    }
+
+    if (
+      event.payload?.source === "peer_set" &&
+      event.payload?.identity_updated === true &&
+      event.payload?.has_explicit_name === true
+    ) {
+      void this.maybeSyncAgentTitle(event);
     }
 
     if (!this.paseo) return;

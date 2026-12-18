@@ -1,3 +1,17 @@
+<p align="center">
+  <a href="https://theor.net/relay">
+    <img src="assets/banner.png" alt="Relay — Multi-agent coordination daemon" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://theor.net/relay">Website</a> ·
+  <a href="https://github.com/theoryzhenkov/repo.relay/releases/tag/v0.2.0">Release v0.2.0</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="adapters/README.md">Adapters</a> ·
+  <a href="LICENSE">MIT License</a>
+</p>
+
 # relay
 
 `relay` is a standalone Rust daemon that coordinates coding agents across workspaces and machines over Streamable HTTP MCP, REST, and WebSockets.
@@ -37,8 +51,8 @@ Every event is stamped with a single `DeliveryClass` (`observe`, `passive_alert`
 
 | Domain | Write / Act | Read / Observe | What it covers |
 | --- | --- | --- | --- |
-| Peer | `peer_set` | `peer_observe` | Self-identification handle, status, `claimed_paths`, read-only `jj`/`git` check-in (`WORKSPACE_BUSY`), cross-repo peer search & deep inspection |
-| Conversation | `conversation_act` | `conversation_observe` | Direct messages, repo/workspace/role broadcasts, threaded asks (`expect_reply`, inline `wait_ms`, `notify_on_idle`), replies, inbox & thread history |
+| Peer | `peer_set` | `peer_observe` | Persistent personal handle, mutable role, lifecycle status (`active`, `blocked`, `ready`, `finished`), `claimed_paths`, read-only `jj`/`git` check-in (`WORKSPACE_BUSY`), cross-repo peer search & deep inspection |
+| Conversation | `conversation_act` | `conversation_observe` | Direct messages, multi-agent group chats (`to: "nora,soren"`), repo/workspace/role broadcasts, threaded asks (`expect_reply`, inline `wait_ms`, `notify_on_idle`), participant-routed replies, inbox & thread history |
 | Task | `task_set` | `task_observe` | Repo-scoped durable task creation, assignment, status transitions, dependencies, progress notes |
 | Context | `context_set` | `context_observe` | Versioned repo-scoped shared notes/decisions with optimistic concurrency (`expected_version`) |
 | Job | `job_act` | `job_observe` | Non-blocking command runner (capped `wait_ms`, automatic backgrounding, urgent-event interrupt, stdin write, process-group kill, `watch_patterns`, `idle_notify_secs`) |
@@ -149,7 +163,7 @@ ln -s "$(pwd)/adapters/antigravity" ~/.gemini/config/plugins/relay
 
 ### Paseo (wakes all Paseo-hosted harnesses)
 
-Installing `adapters/paseo-relay` injects the Relay MCP server (`X-Relay-Agent`), syncs harness runtime state (`turn_state`, `provider`, `model`, `mode_id`, `last_activity`), wakes idle or running agents across Claude Code, Codex, Pi, and Antigravity, and renders live waiting indicators in Paseo's UI:
+Installing `adapters/paseo-relay` injects the Relay MCP server (`X-Relay-Agent`), syncs harness runtime state (`turn_state`, `provider`, `model`, `mode_id`, `last_activity`), auto-titles Paseo agent tabs (`name · role`) when agents self-identify via `peer_set`, wakes idle or running agents across Claude Code, Codex, Pi, and Antigravity, and renders live waiting indicators in Paseo's UI:
 
 ```sh
 cd adapters/paseo-relay
