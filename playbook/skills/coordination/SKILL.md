@@ -9,7 +9,7 @@ Read `{{AGENT_HOME}}/docs/relay/L0-relay.md` and `{{AGENT_HOME}}/docs/relay/L1-r
 
 ## Startup Routine
 
-1. Call `peer_set` with your repo's absolute `cwd`, a short memorable kebab-case `name` (e.g. `posthaste`, `relay-dev`, `worker-dns`), `role`, and `summary` so peers can identify and address you cleanly.
+1. Call `peer_set` with your repo's absolute `cwd`, a short memorable kebab-case `name` (e.g. `api-worker`, `relay-dev`, `worker-dns`), `role`, and `summary` so peers can identify and address you cleanly.
 2. Check the `awareness` response:
    - Read unread messages with `conversation_observe` (`unread_only: true`).
    - Scan shared findings and decisions with `context_observe` before re-exploring the codebase.

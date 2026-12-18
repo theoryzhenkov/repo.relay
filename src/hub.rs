@@ -18,7 +18,6 @@ use serde::Deserialize;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::broadcast;
-use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -376,11 +375,40 @@ pub fn build_hub_router(core: Arc<HubCore>) -> Router {
         .route("/api/context", post(api_set_context).get(api_get_context))
         .route("/api/context/list", get(api_list_context))
         .route("/ws/events", get(ws_events))
-        .layer(CorsLayer::permissive())
         .with_state(core)
 }
 
+pub fn validate_hub_bind(
+    bind: SocketAddr,
+    token: Option<&str>,
+    allow_unauthenticated: bool,
+) -> Result<()> {
+    let has_token = token.is_some_and(|t| !t.trim().is_empty());
+    if !bind.ip().is_loopback() && !has_token && !allow_unauthenticated {
+        anyhow::bail!(
+            "refusing to bind relay hub to non-loopback address {} without --token / RELAY_TOKEN (pass --allow-unauthenticated to override)",
+            bind
+        );
+    }
+    Ok(())
+}
+
 pub async fn serve_hub(core: Arc<HubCore>, bind: SocketAddr) -> Result<()> {
+    serve_hub_with_options(core, bind, false).await
+}
+
+pub async fn serve_hub_with_options(
+    core: Arc<HubCore>,
+    bind: SocketAddr,
+    allow_unauthenticated: bool,
+) -> Result<()> {
+    validate_hub_bind(bind, core.token.as_deref(), allow_unauthenticated)?;
+    if !bind.ip().is_loopback() && core.token.is_none() {
+        warn!(
+            "relay hub binding to non-loopback address {} WITHOUT authentication (--allow-unauthenticated)",
+            bind
+        );
+    }
     let app = build_hub_router(core);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!("relay hub listening on http://{}", listener.local_addr()?);
@@ -805,4 +833,28 @@ async fn handle_ws_client(mut socket: WebSocket, core: Arc<HubCore>) {
 
 fn new_evt_id() -> String {
     format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_hub_bind;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn hub_bind_requires_token_on_non_loopback_unless_overridden() {
+        let public_v4: SocketAddr = "0.0.0.0:7420".parse().unwrap();
+        let public_v6: SocketAddr = "[::]:7420".parse().unwrap();
+        let loopback_v4: SocketAddr = "127.0.0.1:7420".parse().unwrap();
+        let loopback_v6: SocketAddr = "[::1]:7420".parse().unwrap();
+
+        assert!(validate_hub_bind(public_v4, None, false).is_err());
+        assert!(validate_hub_bind(public_v4, Some(""), false).is_err());
+        assert!(validate_hub_bind(public_v4, Some("   "), false).is_err());
+        assert!(validate_hub_bind(public_v6, None, false).is_err());
+
+        assert!(validate_hub_bind(public_v4, Some("secret-token"), false).is_ok());
+        assert!(validate_hub_bind(public_v4, None, true).is_ok());
+        assert!(validate_hub_bind(loopback_v4, None, false).is_ok());
+        assert!(validate_hub_bind(loopback_v6, None, false).is_ok());
+    }
 }

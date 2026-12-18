@@ -59,6 +59,7 @@
           paseo-plugin = pkgs.runCommand "relay-paseo-plugin" { } ''
             mkdir -p "$out/client" "$out/server" "$out/shared"
             cp ${./adapters/paseo-relay/paseo-plugin.json} "$out/paseo-plugin.json"
+            cp ${./adapters/paseo-relay/OVERVIEW.md} "$out/OVERVIEW.md"
             cp ${./adapters/paseo-relay/package.json} "$out/package.json"
             cp ${./adapters/paseo-relay/tsconfig.json} "$out/tsconfig.json"
             cp ${./adapters/paseo-relay/index.client.tsx} "$out/index.client.tsx"
@@ -125,7 +126,12 @@
               tokenFile = lib.mkOption {
                 type = lib.types.nullOr lib.types.path;
                 default = null;
-                description = "Path to file containing RELAY_TOKEN bearer secret (e.g. sops secret).";
+                description = "Path to file containing RELAY_TOKEN bearer secret (required when binding to a non-loopback address unless allowUnauthenticated is true).";
+              };
+              allowUnauthenticated = lib.mkOption {
+                type = lib.types.bool;
+                default = false;
+                description = "Allow binding to a non-loopback address without tokenFile (insecure).";
               };
             };
 
@@ -147,7 +153,8 @@
                     ''}
                     exec ${lib.getExe pkg} hub \
                       --bind ${lib.escapeShellArg cfg.bind} \
-                      --db ${lib.escapeShellArg (toString cfg.dbPath)}
+                      --db ${lib.escapeShellArg (toString cfg.dbPath)} \
+                      ${lib.optionalString cfg.allowUnauthenticated "--allow-unauthenticated"}
                   '';
                 };
               };
@@ -177,7 +184,7 @@
               };
               hubUrl = lib.mkOption {
                 type = lib.types.str;
-                description = "Remote hub URL, e.g. http://cortana:7420";
+                description = "Remote hub URL, e.g. http://hub-host:7420";
               };
               tokenFile = lib.mkOption {
                 type = lib.types.nullOr lib.types.path;

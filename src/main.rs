@@ -5,7 +5,7 @@ use relay::config::{
     DEFAULT_HUB_PORT, DEFAULT_NODE_PORT, default_db_path, default_host_name,
     default_node_state_path,
 };
-use relay::hub::{HubCore, serve_hub};
+use relay::hub::{HubCore, serve_hub_with_options, validate_hub_bind};
 use relay::model::WakeTarget;
 use relay::node::{HubBackend, NodeState, serve_node};
 use relay::store::Store;
@@ -27,20 +27,24 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run the central coordination Hub (SQLite + Tailnet HTTP/WS event router).
+    /// Run the central coordination Hub (SQLite + HTTP/WS event router).
     Hub {
         #[arg(long, env = "RELAY_HUB_BIND", default_value_t = format!("0.0.0.0:{}", DEFAULT_HUB_PORT))]
         bind: String,
         #[arg(long, env = "RELAY_DB_PATH")]
         db: Option<PathBuf>,
+        /// Bearer token required on all API/WS requests (required for non-loopback binds).
         #[arg(long, env = "RELAY_TOKEN")]
         token: Option<String>,
+        /// Allow binding to a non-loopback address without --token / RELAY_TOKEN (insecure).
+        #[arg(long, env = "RELAY_ALLOW_UNAUTHENTICATED")]
+        allow_unauthenticated: bool,
     },
     /// Run a local Node daemon (Streamable HTTP MCP + local job runner + wakeup adapters).
     Node {
         #[arg(long, env = "RELAY_NODE_BIND", default_value_t = format!("127.0.0.1:{}", DEFAULT_NODE_PORT))]
         bind: String,
-        /// Remote Hub URL over Tailnet, e.g. http://cortana:7420
+        /// Remote Hub URL, e.g. http://hub-host:7420
         #[arg(long, env = "RELAY_HUB_URL")]
         hub: Option<String>,
         /// Run with an embedded local Hub (SQLite) instead of connecting to a remote Hub.
@@ -141,12 +145,19 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        Commands::Hub { bind, db, token } => {
+        Commands::Hub {
+            bind,
+            db,
+            token,
+            allow_unauthenticated,
+        } => {
+            let addr: SocketAddr = bind.parse()?;
+            let token = token.filter(|t| !t.trim().is_empty());
+            validate_hub_bind(addr, token.as_deref(), allow_unauthenticated)?;
             let db_path = db.unwrap_or_else(default_db_path);
             let store = Store::open(&db_path)?;
             let core = Arc::new(HubCore::new(store, token));
-            let addr: SocketAddr = bind.parse()?;
-            serve_hub(core, addr).await?;
+            serve_hub_with_options(core, addr, allow_unauthenticated).await?;
         }
         Commands::Node {
             bind,

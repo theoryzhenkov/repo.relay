@@ -178,10 +178,31 @@ export class RelayBridge {
     void postJson(`${this.nodeUrl}/api/adapter/runtime`, body, 1500).catch(() => {});
   }
 
+  private readSnapshotRuntimeMeta(agentId: string): {
+    provider?: string;
+    model?: string;
+    modeId?: string;
+    thinkingOptionId?: string;
+  } {
+    try {
+      const snap = this.paseo?.agents.ref(agentId).current?.();
+      if (!snap) return {};
+      return {
+        provider: snap.provider || undefined,
+        model: snap.model ?? undefined,
+        modeId: snap.currentModeId ?? undefined,
+        thinkingOptionId: (snap.effectiveThinkingOptionId ?? snap.thinkingOptionId) ?? undefined,
+      };
+    } catch {
+      return {};
+    }
+  }
+
   async syncAgentRuntime(info: AgentRuntimeSync): Promise<void> {
     if (!info.id) return;
     this.trackAgent(info.id, info.provider, info.workspaceId);
     try {
+      const snapMeta = this.readSnapshotRuntimeMeta(info.id);
       const { defaultName, aliases } =
         info.workspaceId !== undefined || info.title !== undefined
           ? await this.resolveWorkspaceIdentity(info.id, info.workspaceId, info.title)
@@ -196,6 +217,10 @@ export class RelayBridge {
         last_turn_at: info.lastTurnAt,
         pending_permission: info.pendingPermission,
         last_activity: info.lastActivity,
+        provider: info.provider ?? snapMeta.provider,
+        model: info.model ?? snapMeta.model,
+        mode_id: info.modeId ?? snapMeta.modeId,
+        thinking_option_id: info.thinkingOptionId ?? snapMeta.thinkingOptionId,
         turn_started: info.turnStarted,
       });
     } catch {
@@ -226,6 +251,9 @@ export class RelayBridge {
           title: a.title,
           workspaceId: a.workspaceId,
           provider: a.provider,
+          model: a.model,
+          modeId: a.currentModeId,
+          thinkingOptionId: a.effectiveThinkingOptionId ?? a.thinkingOptionId,
           turnState,
           lastTurnAt,
           pendingPermission,
@@ -312,6 +340,7 @@ export class RelayBridge {
 
     const latestTurnText = await this.readLatestTurnText(agentId, turnId);
     const lastActivity = latestTurnText ? summarizeActivity(latestTurnText) : undefined;
+    const snapMeta = this.readSnapshotRuntimeMeta(agentId);
 
     this.sendRuntimeUpdate({
       type: "runtime_update",
@@ -320,6 +349,10 @@ export class RelayBridge {
       last_turn_at: nowIso,
       pending_permission: false,
       last_activity: lastActivity,
+      provider: provider ?? snapMeta.provider,
+      model: snapMeta.model,
+      mode_id: snapMeta.modeId,
+      thinking_option_id: snapMeta.thinkingOptionId,
     });
     void this.refreshWaitStates();
 

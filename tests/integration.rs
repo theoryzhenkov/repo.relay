@@ -1,7 +1,9 @@
 use futures_util::{SinkExt, StreamExt};
 use relay::hub::{HubCore, build_hub_router};
 use relay::model::{MessageKind, MessagePriority, WakeTarget};
-use relay::node::{HubBackend, NodeState, build_node_router};
+use relay::node::{
+    HubBackend, NodeSecurityPolicy, NodeState, build_node_router, build_node_router_with_policy,
+};
 use relay::store::Store;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -1469,4 +1471,266 @@ async fn peer_observe_inspect_sticky_cwd_disjoint_busy_and_ask_wait_ms() {
     )
     .await;
     assert_eq!(asked["reply"]["body"], json!("Fast inline answer!"));
+}
+
+#[tokio::test]
+async fn node_security_blocks_cross_origin_and_dns_rebinding_allows_local_clients() {
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "host-a".to_string(),
+        HubBackend::Embedded(hub.clone()),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node.clone())).await;
+    let http = reqwest::Client::new();
+
+    // 1. Non-browser clients (no Origin header, loopback Host) work normally on /mcp and /api/*.
+    let sid = mcp_init(&http, &url).await;
+    let list_ok = http
+        .get(format!("{}/api/agents", url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_ok.status(), reqwest::StatusCode::OK);
+
+    // 2. Cross-origin Origin: https://evil.example to /mcp and /api/* is rejected (403 Forbidden).
+    let evil_mcp = http
+        .post(format!("{}/mcp", url))
+        .header("origin", "https://evil.example")
+        .header("mcp-session-id", &sid)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil_mcp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let evil_api = http
+        .get(format!("{}/api/agents", url))
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil_api.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let bypass_origin = http
+        .get(format!("{}/api/agents", url))
+        .header("origin", "http://localhost.evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bypass_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let null_origin = http
+        .get(format!("{}/api/agents", url))
+        .header("origin", "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(null_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 3. Valid loopback browser Origin (any port, IPv4 / localhost / IPv6) is allowed and gets CORS headers.
+    for ok_origin in [
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://[::1]:8080",
+    ] {
+        let ok_resp = http
+            .get(format!("{}/api/agents", url))
+            .header("origin", ok_origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            ok_resp.status(),
+            reqwest::StatusCode::OK,
+            "loopback origin {} should be allowed",
+            ok_origin
+        );
+        assert_eq!(
+            ok_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(ok_origin)
+        );
+    }
+
+    // 4. Rebound Host: evil.example to localhost node is rejected (403 Forbidden) on /mcp and /api/*.
+    let rebound_mcp = http
+        .post(format!("{}/mcp", url))
+        .header("host", "evil.example")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rebound_mcp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let rebound_api = http
+        .get(format!("{}/api/agents", url))
+        .header("host", "evil.example:7421")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rebound_api.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 5. Non-loopback bind policy allows non-loopback Host while still blocking cross-origin CSRF.
+    let public_policy = NodeSecurityPolicy::for_bind("0.0.0.0:7421".parse().unwrap());
+    let url_non_loopback = spawn_router(build_node_router_with_policy(node, public_policy)).await;
+    let non_loopback_host_ok = http
+        .get(format!("{}/api/agents", url_non_loopback))
+        .header("host", "devbox.internal:7421")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(non_loopback_host_ok.status(), reqwest::StatusCode::OK);
+
+    let non_loopback_evil_origin = http
+        .get(format!("{}/api/agents", url_non_loopback))
+        .header("host", "devbox.internal:7421")
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        non_loopback_evil_origin.status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn harness_provider_model_mode_roundtrip_and_preserved_across_peer_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "host-a".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let sid_a = mcp_init(&http, &url).await;
+    let sid_b = mcp_init(&http, &url).await;
+
+    let agent_id = "cccc3333-0000-0000-0000-000000000003";
+
+    // 1. Harness adapter publishes provider/model/mode_id/thinking_option_id via /api/adapter/runtime.
+    let synced: Value = http
+        .post(format!("{}/api/adapter/runtime", url))
+        .json(&json!({
+            "agent_id": agent_id,
+            "default_cwd": cwd,
+            "turn_state": "running",
+            "provider": "codex",
+            "model": "gpt-5.4",
+            "mode_id": "auto",
+            "thinking_option_id": "high"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(synced["provider"], json!("codex"));
+    assert_eq!(synced["model"], json!("gpt-5.4"));
+    assert_eq!(synced["mode_id"], json!("auto"));
+    assert_eq!(synced["thinking_option_id"], json!("high"));
+
+    // 2. Agent calls peer_set — harness-owned provider/model/mode_id/thinking_option_id MUST NOT be overwritten!
+    let updated = mcp_call(
+        &http,
+        &url,
+        &sid_a,
+        "peer_set",
+        json!({
+            "agent_id": agent_id,
+            "name": "worker-codex",
+            "summary": "Implementing security middleware"
+        }),
+    )
+    .await;
+    assert_eq!(updated["agent"]["name"], json!("worker-codex"));
+    assert_eq!(updated["agent"]["provider"], json!("codex"));
+    assert_eq!(updated["agent"]["model"], json!("gpt-5.4"));
+    assert_eq!(updated["agent"]["mode_id"], json!("auto"));
+    assert_eq!(updated["agent"]["thinking_option_id"], json!("high"));
+
+    // 3. Peer discovers it via peer_observe list (searchable by model/provider) AND peer_observe inspect!
+    let list_res = mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "peer_observe",
+        json!({ "query": "gpt-5.4" }),
+    )
+    .await;
+    let peers = list_res["peers"].as_array().unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0]["name"], json!("worker-codex"));
+    assert_eq!(peers[0]["provider"], json!("codex"));
+    assert_eq!(peers[0]["model"], json!("gpt-5.4"));
+    assert_eq!(peers[0]["mode_id"], json!("auto"));
+    assert_eq!(peers[0]["thinking_option_id"], json!("high"));
+
+    let inspect_res = mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "peer_observe",
+        json!({ "peer": "worker-codex" }),
+    )
+    .await;
+    assert_eq!(inspect_res["peer"]["provider"], json!("codex"));
+    assert_eq!(inspect_res["peer"]["model"], json!("gpt-5.4"));
+    assert_eq!(inspect_res["peer"]["mode_id"], json!("auto"));
+    assert_eq!(inspect_res["peer"]["thinking_option_id"], json!("high"));
+
+    // 4. Bidirectional WS runtime_update frame updates model cleanly while preserving agent name.
+    let ws_url = url.replacen("http://", "ws://", 1) + "/ws/events?adapter=paseo-relay";
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url.into_client_request().unwrap())
+        .await
+        .unwrap();
+    ws.send(WsMsg::Text(
+        json!({
+            "type": "runtime_update",
+            "agent_id": agent_id,
+            "provider": "claude",
+            "model": "claude-sonnet-4-6",
+            "mode_id": "bypassPermissions"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let inspected2 = mcp_call(
+        &http,
+        &url,
+        &sid_b,
+        "peer_observe",
+        json!({ "peer": "worker-codex" }),
+    )
+    .await;
+    assert_eq!(inspected2["peer"]["name"], json!("worker-codex"));
+    assert_eq!(inspected2["peer"]["provider"], json!("claude"));
+    assert_eq!(inspected2["peer"]["model"], json!("claude-sonnet-4-6"));
+    assert_eq!(inspected2["peer"]["mode_id"], json!("bypassPermissions"));
+    assert_eq!(inspected2["peer"]["thinking_option_id"], json!("high"));
 }

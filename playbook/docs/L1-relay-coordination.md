@@ -23,14 +23,14 @@ Operational rules for agents sharing repositories through Relay's Streamable HTT
 
 ## Presence, Self-Identification, and Cross-Repo Discovery {#presence}
 
-Relay separates **agent-owned state** (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`, explicit `status`) from **harness-owned runtime state** (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, workspace aliases). Harness background syncs never overwrite your explicit `name` or checked-in `cwd`.
+Relay separates **agent-owned state** (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`, explicit `status`) from **harness-owned runtime state** (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, `provider`, `model`, `mode_id`, `thinking_option_id`, workspace aliases). Harness background syncs never overwrite your explicit `name` or checked-in `cwd`.
 
 - **`peer_set`**: Registers or updates your presence.
-  - Pick a short, memorable kebab-case `name` early in your session (for example `posthaste`, `relay-dev`, `theornet-brand`, `worker-dns`) plus `summary` and optional `role`, `aliases`, `status` (`working`, `waiting`, `idle`, `offline`), `claimed_paths`, and `wake`. Peers and humans will see and address you by this handle instead of UUIDs.
+  - Pick a short, memorable kebab-case `name` early in your session (for example `api-worker`, `relay-dev`, `docs-audit`, `worker-dns`) plus `summary` and optional `role`, `aliases`, `status` (`working`, `waiting`, `idle`, `offline`), `claimed_paths`, and `wake`. Peers and humans will see and address you by this handle instead of UUIDs.
   - Pass `cwd` on initial check-in or when switching repositories/workspaces (strictly read-only `jj`/`git` inspection). Omit `cwd` for status/summary/claimed_paths updates to keep your checked-in workspace sticky.
   - Returns your updated `agent` record plus `awareness` (`repo_id`, `peers_in_repo`, `workspace_busy`, `unread_messages`, `open_tasks`).
 - **`peer_observe`**: Discovers peers across **all repositories and hosts**, or inspects one peer in detail.
-  - Omit `peer` to list/search peers (`query`, `repo_id`, `host`, `role`, `include_idle` default `true`, `include_offline` default `false`, `limit`). Each peer exposes harness ground-truth `turn_state` (`running`, `waiting_subagent`, `idle`, `closed`, `offline`), `last_turn_at`, `pending_permission`, and `last_activity` alongside your self-reported `status` and `summary`.
+  - Omit `peer` to list/search peers (`query`, `repo_id`, `host`, `role`, `include_idle` default `true`, `include_offline` default `false`, `limit`). Each peer exposes harness ground-truth `turn_state` (`running`, `waiting_subagent`, `idle`, `closed`, `offline`), `last_turn_at`, `pending_permission`, `provider`, `model`, `mode_id`, `thinking_option_id`, and `last_activity` alongside your self-reported `status` and `summary`.
   - Pass `peer` (call-sign `name`, ID, unique ID prefix, alias, or `workspace:<name>`) for deep inspection including `claimed_paths`, local `running_jobs` / `recent_jobs`, and `pending_asks`.
 
 ## `WORKSPACE_BUSY` and `jj` Workspace Isolation {#workspace-isolation}
@@ -49,7 +49,7 @@ Handle `WORKSPACE_BUSY` before editing files:
 Messages persist in the hub SQLite store (indexed per recipient in `message_targets`) and deliver even if the recipient is currently idle or offline. Use Relay for **all** peer-to-peer messaging (including cross-repo); do not fall back to orchestrator-specific messaging like Paseo's `send_agent_prompt`.
 
 - **`conversation_act`**: Unified write verb for direct messages, broadcasts, asks, and thread replies.
-  - **Send / broadcast**: Pass `to` and `body` (`priority` defaults to `normal`). Direct `to` resolves across **all repos** by call-sign `name`, agent ID, unique ID prefix, alias, or `workspace:<name>` (e.g. `posthaste` or `workspace:harnesses`). Broadcast targets (`repo`, `workspace`, `role:<role>`) scope to the repo. Returns `resolved_targets` and `wake_status` (`woken`, `steered`, `queued_offline`, `no_wake_adapter`, `dispatched_remote`, `dispatched`, `failed`).
+  - **Send / broadcast**: Pass `to` and `body` (`priority` defaults to `normal`). Direct `to` resolves across **all repos** by call-sign `name`, agent ID, unique ID prefix, alias, or `workspace:<name>` (e.g. `api-worker` or `workspace:backend`). Broadcast targets (`repo`, `workspace`, `role:<role>`) scope to the repo. Returns `resolved_targets` and `wake_status` (`woken`, `steered`, `queued_offline`, `no_wake_adapter`, `dispatched_remote`, `dispatched`, `failed`).
   - **Ask**: Set `expect_reply: true`, `wait_ms` (up to `30000` ms inline grace window), or `notify_on_idle: true` (automatically forwards the recipient's final turn output if they finish without explicitly replying). Defaults to `urgent` (`DeliveryClass::Interrupt`) and returns a `thread_id` (plus inline `reply` if answered within `wait_ms`).
   - **Reply**: Pass `thread_id` and `body` (omit `to`). Routes automatically back to the original asker (`urgent`) and cancels any pending `notify_on_idle` watcher on that thread.
 - **`conversation_observe`**: Reads your inbox, a specific `thread_id`, or repo-wide history (`all: true`). Supports `unread_only`, `mark_read` (default `true`), `limit`, and `repo_id`.

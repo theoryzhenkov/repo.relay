@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test
+
+  paseo-relay:
+    name: Paseo Adapter (typecheck & boundary audit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: adapters/paseo-relay/package-lock.json
+
+      - name: Install dependencies & typecheck
+        working-directory: adapters/paseo-relay
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Audit Paseo client/server boundaries
+        run: |
+          set -euo pipefail
+          if rg -n "document\.|window\.|localStorage|navigator\.|<(div|span|p|a|button|input|textarea|select|option|form|label|img|svg|path|canvas|video|audio|ul|ol|li|h[1-6]|table|thead|tbody|tr|td|th|section|article|header|footer|main|nav|aside|pre|code|strong|em|br|hr)[ />]|</[a-z]+>|className=|onClick=" adapters/paseo-relay/client/ adapters/paseo-relay/index.client.tsx; then
+            echo "error: forbidden DOM/HTML usage in Paseo client code" >&2
+            exit 1
+          fi
+          if rg -n 'from\s+["'\''](\.\.?/client|@getpaseo/client|@getpaseo/plugin/client|react|react-native)' adapters/paseo-relay/index.server.ts adapters/paseo-relay/server/; then
+            echo "error: forbidden client/React import in Paseo server code" >&2
+            exit 1
+          fi
+          if rg -n 'from\s+["'\''](\.\.?/server|@getpaseo/plugin/server|node:)' adapters/paseo-relay/index.client.tsx adapters/paseo-relay/client/; then
+            echo "error: forbidden server/node import in Paseo client code" >&2
+            exit 1
+          fi

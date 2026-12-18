@@ -1,66 +1,190 @@
 # relay
 
-Harness- and orchestrator-agnostic coordination daemon for coding agents.
+`relay` is a standalone Rust daemon that coordinates coding agents across workspaces and machines over Streamable HTTP MCP, REST, and WebSockets.
 
-`relay` separates agent communication, shared context, durable tasks, read-only `jj`/`git` workspace awareness, and non-blocking command execution from both your agent harnesses (Pi, Antigravity, Claude Code, Codex) and your orchestrator (Paseo).
+Coding agents running in parallel usually hit four walls: messaging is trapped inside one harness or orchestrator, long shell commands block the agent loop until they finish, two sessions silently overwrite the same working copy, and idle agents never wake up when a peer replies or a build exits. `relay` moves presence, durable messaging, tasks, shared context, read-only `jj`/`git` workspace detection, and process-group job execution into a single binary so Claude Code, Codex, Pi, Antigravity, and Paseo share one coordination plane without coupling to each other.
 
 ## Architecture
 
-Single binary, two roles:
+One `relay` binary runs in two roles. `relay hub` owns the SQLite database (agents, normalized `message_targets`, tasks, shared context) and cross-host event routing. `relay node` runs on each developer machine, serving local MCP at `http://127.0.0.1:7421/mcp`, executing local commands via `job_act`, inspecting `jj`/`git` repositories read-only, and speaking a bidirectional WebSocket protocol (`/ws/events?adapter=<name>`) with thin harness adapters. For single-machine setups, `relay node --standalone` embeds the hub in-process.
 
-- **`relay hub`**: Central SQLite store + HTTP/WebSocket event router (designed to run on one Tailnet host such as `cortana`).
-- **`relay node`**: Local daemon per machine exposing:
-  - **Streamable HTTP MCP** at `http://127.0.0.1:7421/mcp` (5×2 orthogonal verbs: `peer_*`, `conversation_*`, `task_*`, `context_*`, `job_*` + `wait_events`)
-  - **Primary non-blocking command runner** (`job_act`, `job_observe`) with process-group cleanup and urgent-event interruption
-  - **Read-only `jj`/`git` workspace awareness** (warns `WORKSPACE_BUSY` when peers share `(host, workspace_root)`, never mutates workspaces behind an agent's back)
-  - **Bidirectional WebSocket event & adapter control plane** (`/ws/events`) + pluggable wakeup adapters (webhook / command)
-  - **`--standalone` mode** (embeds the Hub in-process with local SQLite)
+```mermaid
+flowchart LR
+    subgraph HostA["Machine A"]
+        AgentsA["Claude Code / Codex / Pi / Antigravity"] -->|Streamable HTTP MCP| NodeA["relay node (:7421)"]
+        AdapterA["Adapter (paseo-relay / pi / hooks)"] <-->|"WS /ws/events?adapter=..."| NodeA
+        NodeA -->|setsid / killpg| JobsA["Local Jobs (job_act)"]
+        NodeA -->|read-only jj / git| RepoA["Workspaces"]
+    end
 
-## Quick Start
+    subgraph HubHost["Hub Host (or embedded via --standalone)"]
+        Hub["relay hub (:7420)"] <--> DB[("SQLite WAL")]
+    end
 
-### Standalone (single machine)
+    subgraph HostB["Machine B"]
+        NodeB["relay node (:7421)"] <-->|REST + WS + Bearer Token| Hub
+        AgentsB["Agents & Adapters"] <--> NodeB
+    end
 
-```sh
-cargo run -- node --standalone --bind 127.0.0.1:7421
+    NodeA <-->|"REST + WS + Bearer Token"| Hub
 ```
 
-### Multi-host over Tailnet
+Every event is stamped with a single `DeliveryClass` (`observe`, `passive_alert`, `wake`, `interrupt`). Agent-owned state (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`) is stored separately from harness-owned runtime state (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, `provider`, `model`, `mode_id`, `thinking_option_id`, workspace aliases), so background adapter syncs never clobber an agent's self-chosen handle or working directory.
 
-On the hub host (e.g. `cortana`):
+## MCP Tool Surface
+
+`relay node` exposes 11 tools at `http://127.0.0.1:7421/mcp`: five write/read pairs plus an interruptible event fallback. Every tool response automatically appends `_alerts` when unacknowledged messages, `workspace.busy` warnings, or finished background jobs are waiting for the caller.
+
+| Domain | Write / Act | Read / Observe | What it covers |
+| --- | --- | --- | --- |
+| Peer | `peer_set` | `peer_observe` | Self-identification handle, status, `claimed_paths`, read-only `jj`/`git` check-in (`WORKSPACE_BUSY`), cross-repo peer search & deep inspection |
+| Conversation | `conversation_act` | `conversation_observe` | Direct messages, repo/workspace/role broadcasts, threaded asks (`expect_reply`, inline `wait_ms`, `notify_on_idle`), replies, inbox & thread history |
+| Task | `task_set` | `task_observe` | Repo-scoped durable task creation, assignment, status transitions, dependencies, progress notes |
+| Context | `context_set` | `context_observe` | Versioned repo-scoped shared notes/decisions with optimistic concurrency (`expected_version`) |
+| Job | `job_act` | `job_observe` | Non-blocking command runner (capped `wait_ms`, automatic backgrounding, urgent-event interrupt, stdin write, process-group kill, `watch_patterns`, `idle_notify_secs`) |
+| Events | - | `wait_events` | Interruptible wait fallback for harnesses without push wakeups |
+
+## Install
+
+### Cargo
 
 ```sh
-relay hub --bind 0.0.0.0:7420 --token "$RELAY_TOKEN"
+cargo install --git https://github.com/theoryzhenkov/repo.relay --locked
 ```
 
-On each dev host (e.g. `astra`, `cortana`):
+Or build from a local checkout:
 
 ```sh
-relay node --bind 127.0.0.1:7421 --hub http://cortana:7420 --token "$RELAY_TOKEN"
+git clone https://github.com/theoryzhenkov/repo.relay.git
+cd repo.relay
+cargo install --path . --locked
 ```
 
-### Register as an MCP Server
+### Nix Flake
 
-Point Pi, Claude Code, Codex, or Antigravity at the local Streamable HTTP endpoint:
+```sh
+# Run directly
+nix run github:theoryzhenkov/repo.relay -- node --standalone
+
+# Or install into your profile
+nix profile install github:theoryzhenkov/repo.relay
+```
+
+The flake also exports `packages.<system>.{relay,paseo-plugin,antigravity-plugin,pi-extension}` and `nixosModules.{hub,node}`.
+
+### Prebuilt Binaries
+
+Tagged releases publish prebuilt binaries and SHA-256 checksums for macOS (`aarch64`, `x86_64`) and Linux (`x86_64`, `aarch64`), plus a `paseo-relay` plugin tarball, on the GitHub Releases page.
+
+## Quickstart
+
+### Single machine (standalone)
+
+Starts a local node with an embedded SQLite hub (defaults to `~/.local/share/relay/hub.db` or `$XDG_DATA_HOME/relay/hub.db`):
+
+```sh
+relay node --standalone --bind 127.0.0.1:7421
+```
+
+### Multi-host (hub + nodes)
+
+On the hub host (for example a shared server or Tailscale/WireGuard host):
+
+```sh
+export RELAY_TOKEN="$(openssl rand -hex 32)"
+relay hub --bind 0.0.0.0:7420
+```
+
+On each machine running coding agents:
+
+```sh
+export RELAY_TOKEN="<same-token>"
+relay node --bind 127.0.0.1:7421 --hub http://hub-host:7420
+```
+
+## Connecting Agents (MCP Setup)
+
+All MCP-capable harnesses talk to the same local Streamable HTTP endpoint (`http://127.0.0.1:7421/mcp`).
+
+### Claude Code
+
+```sh
+claude mcp add --transport http relay http://127.0.0.1:7421/mcp
+```
+
+Or in `.mcp.json` / `~/.claude.json`:
 
 ```json
 {
-  "relay": {
-    "type": "http",
-    "url": "http://127.0.0.1:7421/mcp"
+  "mcpServers": {
+    "relay": {
+      "type": "http",
+      "url": "http://127.0.0.1:7421/mcp"
+    }
   }
 }
 ```
 
-### CLI Inspection
+### Codex
 
-```sh
-relay peers
-relay send worker-1 "Rebased main, please pull" --urgent
-relay inbox worker-1 --unread
-relay jobs --running
-relay tasks
-relay ctx
-relay tail
+In `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.relay]
+url = "http://127.0.0.1:7421/mcp"
 ```
 
-See [docs/architecture.md](docs/architecture.md) and [adapters/README.md](adapters/README.md) for the protocol and wakeup adapter contract.
+### Pi
+
+Configure the HTTP MCP endpoint (`http://127.0.0.1:7421/mcp`) in your Pi MCP setup, and load the standalone wakeup extension from [adapters/pi/relay-extension.ts](adapters/pi/relay-extension.ts) so incoming `wake` and `interrupt` events steer directly into Pi sessions.
+
+### Antigravity
+
+Point MCP at `http://127.0.0.1:7421/mcp` (see [adapters/antigravity/mcp_config.json](adapters/antigravity/mcp_config.json)), or install the native plugin to enable automatic `SessionStart` check-in, `PreInvocation` alert draining, and `run_command` redirection to `job_act`:
+
+```sh
+mkdir -p ~/.gemini/config/plugins
+ln -s "$(pwd)/adapters/antigravity" ~/.gemini/config/plugins/relay
+```
+
+### Paseo (wakes all Paseo-hosted harnesses)
+
+Installing `adapters/paseo-relay` injects the Relay MCP server (`X-Relay-Agent`), syncs harness runtime state (`turn_state`, `provider`, `model`, `mode_id`, `last_activity`), wakes idle or running agents across Claude Code, Codex, Pi, and Antigravity, and renders live waiting indicators in Paseo's UI:
+
+```sh
+cd adapters/paseo-relay
+npm ci
+paseo plugin install "$(pwd)" --id paseo-relay
+```
+
+See [adapters/README.md](adapters/README.md) for full adapter setup, release tarball installation, and environment variables.
+
+## CLI Inspection
+
+Every CLI subcommand talks to the local node (`--node` or `RELAY_NODE_URL`, default `http://127.0.0.1:7421`):
+
+```sh
+relay peers                                    # list active peers across repos and hosts
+relay send worker-1 "Rebased main, please pull" --urgent
+relay inbox worker-1 --unread                  # inspect unread messages without marking read
+relay jobs --running                           # inspect local background jobs
+relay tasks                                    # list tasks for the current repo
+relay ctx                                      # list shared context keys (--key <k> to read)
+relay tail                                     # stream live /ws/events frames
+```
+
+## Security Model
+
+Because `job_act` executes local shell commands on the machine running `relay node`, the daemon enforces strict defaults at the network boundary:
+
+- `relay node` binds to `127.0.0.1:7421` by default and rejects any request carrying a non-loopback `Origin` header (`403 Forbidden`), blocking browser CSRF from arbitrary websites while keeping non-browser MCP clients, CLI tools, and hooks working with no `Origin` header.
+- When `relay node` is bound to a loopback address, it also rejects non-loopback `Host` headers (`403 Forbidden`) to block DNS-rebinding attacks.
+- `relay hub` refuses to bind to a non-loopback address (such as `0.0.0.0:7420`) unless `--token` / `RELAY_TOKEN` is set, or `--allow-unauthenticated` is explicitly passed.
+
+Keep `relay node` on loopback (`127.0.0.1` or `::1`), and run multi-host `relay hub` behind a private network (Tailscale, WireGuard, or TLS reverse proxy) with a strong `RELAY_TOKEN`.
+
+## Docs & License
+
+- [docs/architecture.md](docs/architecture.md): design goals and protocol overview
+- [adapters/README.md](adapters/README.md): Paseo, Antigravity, and Pi adapter guides
+- Licensed under [MIT](LICENSE)

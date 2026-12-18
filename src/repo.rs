@@ -150,16 +150,16 @@ mod tests {
     #[test]
     fn normalizes_git_remotes_across_protocols() {
         assert_eq!(
-            normalize_git_remote("git@github.com:theoryzhenkov/repo.atlas.git"),
-            "github.com/theoryzhenkov/repo.atlas"
+            normalize_git_remote("git@github.com:example-org/example-repo.git"),
+            "github.com/example-org/example-repo"
         );
         assert_eq!(
-            normalize_git_remote("https://github.com/theoryzhenkov/repo.atlas.git"),
-            "github.com/theoryzhenkov/repo.atlas"
+            normalize_git_remote("https://github.com/example-org/example-repo.git"),
+            "github.com/example-org/example-repo"
         );
         assert_eq!(
-            normalize_git_remote("ssh://git@github.com/theoryzhenkov/repo.atlas/"),
-            "github.com/theoryzhenkov/repo.atlas"
+            normalize_git_remote("ssh://git@github.com/example-org/example-repo/"),
+            "github.com/example-org/example-repo"
         );
     }
 }

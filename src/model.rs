@@ -152,6 +152,18 @@ pub struct AgentRecord {
     /// Auto-refreshed snippet of the peer's latest harness turn (separate from agent-written `summary`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<String>,
+    /// Harness-reported provider identifier (e.g. `claude`, `codex`, `antigravity`, `pi`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Harness-reported model identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Harness-reported session mode identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    /// Harness-reported thinking/reasoning option identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default)]
@@ -186,6 +198,14 @@ pub struct PeerSummary {
     pub pending_permission: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default)]
@@ -427,6 +447,14 @@ pub struct HarnessRuntimeUpdate {
     pub pending_permission: Option<bool>,
     #[serde(default)]
     pub last_activity: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub mode_id: Option<String>,
+    #[serde(default)]
+    pub thinking_option_id: Option<String>,
     /// When true (e.g. new turn started), clear stale unanswered asks from the waiting badge.
     #[serde(default)]
     pub turn_started: bool,
@@ -541,6 +569,14 @@ pub enum AdapterWsFrame {
         pending_permission: Option<bool>,
         #[serde(default)]
         last_activity: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        mode_id: Option<String>,
+        #[serde(default)]
+        thinking_option_id: Option<String>,
         #[serde(default)]
         turn_started: bool,
     },

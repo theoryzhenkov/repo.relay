@@ -11,8 +11,8 @@ Relay (`theoryzhenkov/repo.relay`) coordinates coding agents across workspaces a
 
 A single `relay` binary runs in two roles:
 
-- **`relay hub`** (default `0.0.0.0:7420`): Central SQLite store and Tailnet HTTP/WebSocket event router. One hub (typically on `cortana`) persists agents (with separated agent-owned and harness-owned runtime columns), messages (normalized `message_targets`), tasks, and shared context across machines and routes cross-host events tagged with a single authoritative `DeliveryClass` (`observe`, `passive_alert`, `wake`, `interrupt`). Authenticated with `--token` / `RELAY_TOKEN`.
-- **`relay node`** (default `127.0.0.1:7421`): Local per-machine daemon. Connects to a remote hub over Tailnet (`--hub http://cortana:7420 --token "$RELAY_TOKEN"`), or runs with an embedded SQLite hub via `--standalone` on a single machine.
+- **`relay hub`** (default `0.0.0.0:7420`): Central SQLite store and HTTP/WebSocket event router. One hub (on a shared host or Tailnet box) persists agents (with separated agent-owned and harness-owned runtime columns), messages (normalized `message_targets`), tasks, and shared context across machines and routes cross-host events tagged with a single authoritative `DeliveryClass` (`observe`, `passive_alert`, `wake`, `interrupt`). Refuses non-loopback binds without `--token` / `RELAY_TOKEN` unless `--allow-unauthenticated` is explicitly passed.
+- **`relay node`** (default `127.0.0.1:7421`): Local per-machine daemon. Connects to a remote hub (`--hub http://hub-host:7420 --token "$RELAY_TOKEN"`), or runs with an embedded SQLite hub via `--standalone` on a single machine. Rejects cross-origin `Origin` headers and non-loopback `Host` headers on localhost binds to prevent browser CSRF and DNS rebinding.
 
 Each `relay node` exposes four local surfaces:
 

@@ -14,8 +14,9 @@ use crate::runner::{ExecResult, JobRunner};
 use crate::wake::WakeManager;
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue as AxumHeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -23,15 +24,14 @@ use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tower_http::cors::CorsLayer;
+use tokio_tungstenite::tungstenite::http::HeaderValue as WsHeaderValue;
 use tracing::{info, warn};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -82,6 +82,14 @@ pub struct NodeRuntimeInput {
     pub pending_permission: Option<bool>,
     #[serde(default)]
     pub last_activity: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub mode_id: Option<String>,
+    #[serde(default)]
+    pub thinking_option_id: Option<String>,
     #[serde(default)]
     pub turn_started: bool,
 }
@@ -278,6 +286,10 @@ impl NodeState {
                 last_turn_at: input.last_turn_at,
                 pending_permission: input.pending_permission,
                 last_activity: input.last_activity,
+                provider: input.provider,
+                model: input.model,
+                mode_id: input.mode_id,
+                thinking_option_id: input.thinking_option_id,
                 turn_started: input.turn_started,
             })
             .await?;
@@ -808,6 +820,10 @@ impl NodeState {
                 last_turn_at,
                 pending_permission,
                 last_activity,
+                provider,
+                model,
+                mode_id,
+                thinking_option_id,
                 turn_started,
             } => {
                 let _ = self
@@ -820,6 +836,10 @@ impl NodeState {
                         last_turn_at,
                         pending_permission,
                         last_activity,
+                        provider,
+                        model,
+                        mode_id,
+                        thinking_option_id,
                         turn_started,
                     })
                     .await;
@@ -828,7 +848,31 @@ impl NodeState {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct NodeSecurityPolicy {
+    /// When false (default for loopback binds), reject non-loopback `Host` headers to prevent DNS rebinding.
+    pub allow_non_loopback_host: bool,
+}
+
+impl NodeSecurityPolicy {
+    pub fn loopback_only() -> Self {
+        Self {
+            allow_non_loopback_host: false,
+        }
+    }
+
+    pub fn for_bind(bind: SocketAddr) -> Self {
+        Self {
+            allow_non_loopback_host: !bind.ip().is_loopback(),
+        }
+    }
+}
+
 pub fn build_node_router(state: Arc<NodeState>) -> Router {
+    build_node_router_with_policy(state, NodeSecurityPolicy::loopback_only())
+}
+
+pub fn build_node_router_with_policy(state: Arc<NodeState>, policy: NodeSecurityPolicy) -> Router {
     Router::new()
         .route("/health", get(node_health))
         .route(
@@ -871,12 +915,22 @@ pub fn build_node_router(state: Arc<NodeState>) -> Router {
             "/api/wake/{agent_id}",
             post(node_set_wake).delete(node_clear_wake),
         )
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn_with_state(
+            policy,
+            node_security_middleware,
+        ))
         .with_state(state)
 }
 
 pub async fn serve_node(state: Arc<NodeState>, bind: SocketAddr) -> Result<()> {
-    let app = build_node_router(state);
+    let policy = NodeSecurityPolicy::for_bind(bind);
+    if policy.allow_non_loopback_host {
+        warn!(
+            "relay node binding to non-loopback address {} — job_act executes local shell commands; ensure network access is restricted",
+            bind
+        );
+    }
+    let app = build_node_router_with_policy(state, policy);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!(
         "relay node listening on http://{} (MCP at /mcp)",
@@ -884,6 +938,136 @@ pub async fn serve_node(state: Arc<NodeState>, bind: SocketAddr) -> Result<()> {
     );
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+fn forbidden_resp(msg: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": msg })),
+    )
+        .into_response()
+}
+
+fn is_loopback_authority(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'@' | b'?' | b'#' | b'\\'))
+    {
+        return false;
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let Some((host, after_bracket)) = rest.split_once(']') else {
+            return false;
+        };
+        let valid_port = match after_bracket {
+            "" => true,
+            s => s.strip_prefix(':').is_some_and(|p| {
+                !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()
+            }),
+        };
+        if !valid_port {
+            return false;
+        }
+        return host.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback());
+    }
+
+    let mut parts = raw.split(':');
+    let host = parts.next().unwrap_or("");
+    let port = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    if let Some(p) = port
+        && (p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err())
+    {
+        return false;
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_loopback_origin(raw: &str) -> bool {
+    let rest = if let Some(prefix) = raw.as_bytes().get(..7)
+        && prefix.eq_ignore_ascii_case(b"http://")
+    {
+        &raw[7..]
+    } else if let Some(prefix) = raw.as_bytes().get(..8)
+        && prefix.eq_ignore_ascii_case(b"https://")
+    {
+        &raw[8..]
+    } else {
+        return false;
+    };
+    is_loopback_authority(rest)
+}
+
+fn apply_loopback_cors_headers(headers: &mut HeaderMap, origin: &AxumHeaderValue) {
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+    headers.insert(header::VARY, AxumHeaderValue::from_static("Origin"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        AxumHeaderValue::from_static("GET, POST, PATCH, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        AxumHeaderValue::from_static("content-type, authorization, mcp-session-id, x-relay-agent"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        AxumHeaderValue::from_static("mcp-session-id"),
+    );
+}
+
+async fn node_security_middleware(
+    State(policy): State<NodeSecurityPolicy>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !policy.allow_non_loopback_host {
+        let mut host_iter = req.headers().get_all(header::HOST).iter();
+        if let Some(first_host) = host_iter.next() {
+            if host_iter.next().is_some() {
+                return forbidden_resp("forbidden: multiple Host headers");
+            }
+            if !first_host.to_str().ok().is_some_and(is_loopback_authority) {
+                return forbidden_resp("forbidden: non-loopback Host header rejected");
+            }
+        }
+        if let Some(auth) = req.uri().authority()
+            && !is_loopback_authority(auth.as_str())
+        {
+            return forbidden_resp("forbidden: non-loopback URI authority rejected");
+        }
+    }
+
+    let mut origin_iter = req.headers().get_all(header::ORIGIN).iter();
+    let validated_origin = match origin_iter.next() {
+        None => None,
+        Some(first_origin) => {
+            if origin_iter.next().is_some() {
+                return forbidden_resp("forbidden: multiple Origin headers");
+            }
+            if !first_origin.to_str().ok().is_some_and(is_loopback_origin) {
+                return forbidden_resp("forbidden: cross-origin request rejected");
+            }
+            Some(first_origin.clone())
+        }
+    };
+
+    if req.method() == Method::OPTIONS
+        && let Some(ref origin) = validated_origin
+    {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        apply_loopback_cors_headers(resp.headers_mut(), origin);
+        return resp;
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(ref origin) = validated_origin {
+        apply_loopback_cors_headers(resp.headers_mut(), origin);
+    }
+    resp
 }
 
 fn spawn_remote_ws_bridge(
@@ -902,7 +1086,7 @@ fn spawn_remote_ws_bridge(
 
             let req_res = ws_url.clone().into_client_request().map(|mut req| {
                 if let Some(ref tok) = token
-                    && let Ok(val) = HeaderValue::from_str(&format!("Bearer {}", tok))
+                    && let Ok(val) = WsHeaderValue::from_str(&format!("Bearer {}", tok))
                 {
                     req.headers_mut().insert("Authorization", val);
                 }
@@ -1351,4 +1535,75 @@ async fn node_clear_wake(
 ) -> impl IntoResponse {
     st.wake.set_target(&agent_id, WakeTarget::None);
     Json(serde_json::json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_loopback_authority, is_loopback_origin};
+
+    #[test]
+    fn loopback_origin_validation_blocks_csrf_bypasses() {
+        for ok in [
+            "http://127.0.0.1",
+            "http://127.0.0.1:7421",
+            "https://127.0.0.1:3000",
+            "http://localhost",
+            "http://localhost:5173",
+            "HTTP://LOCALHOST:3000",
+            "http://[::1]",
+            "http://[::1]:7421",
+            "https://[::1]:8443",
+        ] {
+            assert!(is_loopback_origin(ok), "expected loopback origin: {ok}");
+        }
+
+        for bad in [
+            "",
+            "null",
+            "https://evil.example",
+            "http://evil.example:7421",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.1@evil.example",
+            "http://127.0.0.1/mcp",
+            "http://[::2]:7421",
+            "file://localhost",
+            "ws://127.0.0.1:7421",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:+80",
+            "🔥🔥🔥",
+        ] {
+            assert!(!is_loopback_origin(bad), "expected rejected origin: {bad}");
+        }
+    }
+
+    #[test]
+    fn loopback_host_validation_blocks_dns_rebinding() {
+        for ok in [
+            "127.0.0.1",
+            "127.0.0.1:7421",
+            "localhost",
+            "localhost:7421",
+            "LOCALHOST:7421",
+            "[::1]",
+            "[::1]:7421",
+        ] {
+            assert!(is_loopback_authority(ok), "expected loopback host: {ok}");
+        }
+
+        for bad in [
+            "",
+            "evil.example",
+            "evil.example:7421",
+            "localhost.evil.example:7421",
+            "127.0.0.1@evil.example",
+            "127.0.0.1:7421/path",
+            "::1",
+            "[::2]:7421",
+            "0.0.0.0:7421",
+        ] {
+            assert!(!is_loopback_authority(bad), "expected rejected host: {bad}");
+        }
+    }
 }

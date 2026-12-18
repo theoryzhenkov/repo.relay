@@ -8,11 +8,11 @@ summary: "relay v0.2 architecture: Hub/Node topology, 5x2+wait_events MCP tool s
 ## Design Goals
 
 1. **Decoupled from harnesses and orchestrators**: State, messaging, tasks, shared context, and job events live in `relay`, exposed over Streamable HTTP MCP, REST, and bidirectional WebSockets.
-2. **Separated agent vs. harness state**: Agent-owned intent (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`, explicit `status`) and harness-owned runtime observations (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, workspace aliases) live in disjoint fields with deterministic effective-status derivation and zero patch flags.
+2. **Separated agent vs. harness state**: Agent-owned intent (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`, explicit `status`) and harness-owned runtime observations (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, `provider`, `model`, `mode_id`, `thinking_option_id`, workspace aliases) live in disjoint fields with deterministic effective-status derivation and zero patch flags.
 3. **Single `DeliveryClass` policy**: The daemon stamps every `RelayEvent` with `observe | passive_alert | wake | interrupt`. Alert queues, `job_act` `wait_ms` interrupts, and every adapter obey this single classification.
 4. **Never deaf during long commands**: `job_act` is the primary command runner. Commands have a capped grace window (`wait_ms`, default `1500ms`, max `5000ms`, `0` = pure launch-and-sleep). Any command still running backgrounds automatically, and any `interrupt` event breaks out of `wait_ms` immediately.
 5. **Never switch directories under an agent**: `src/repo.rs` inspects `jj --ignore-working-copy` and `git` strictly read-only. When two active agents share `(host, workspace_root)`, both receive passive `WORKSPACE_BUSY` alerts with full peer info and decide how to proceed.
-6. **Multi-host over Tailnet**: One `relay hub` owns SQLite (including indexed `message_targets`) and cross-host event routing; each host runs a `relay node` for local `job_act` execution, localhost MCP, and bidirectional adapter WebSocket control (`/ws/events?adapter=<name>`).
+6. **Multi-host topology & default-deny transport**: One `relay hub` owns SQLite (including indexed `message_targets`) and cross-host event routing, refusing non-loopback binds without `--token` / `RELAY_TOKEN` (unless `--allow-unauthenticated` is explicitly passed). Each host runs a `relay node` for local `job_act` execution, localhost MCP, and bidirectional adapter WebSocket control (`/ws/events?adapter=<name>`), enforcing loopback-only `Origin` and `Host` validation to prevent browser CSRF and DNS rebinding.
 
 ## MCP Tools (5×2 + `wait_events`)
 

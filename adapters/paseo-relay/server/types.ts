@@ -25,6 +25,10 @@ export interface PaseoAgentSnapshotLike {
   workspaceId?: string | null;
   cwd?: string | null;
   provider?: string;
+  model?: string | null;
+  currentModeId?: string | null;
+  thinkingOptionId?: string | null;
+  effectiveThinkingOptionId?: string | null;
   title?: string | null;
   status?: string;
   waitingOn?: number;
@@ -41,6 +45,10 @@ export interface PaseoAgentListEntryLike {
   workspaceId?: string | null;
   cwd?: string | null;
   provider?: string;
+  model?: string | null;
+  currentModeId?: string | null;
+  thinkingOptionId?: string | null;
+  effectiveThinkingOptionId?: string | null;
   title?: string | null;
   status?: string;
   waitingOn?: number;
@@ -55,6 +63,7 @@ export interface PaseoAgentSender {
   agents: {
     list?(options?: Record<string, unknown>): Promise<{ entries: PaseoAgentListEntryLike[] }>;
     ref(agentId: string): {
+      current?(): PaseoAgentSnapshotLike | null;
       send(
         prompt: string,
         options?: { activeTurnBehavior?: "steer" | "queue" | "interrupt" },
@@ -136,6 +145,9 @@ export interface AgentRuntimeSync {
   title?: string | null;
   workspaceId?: string | null;
   provider?: string;
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
   turnState?: string;
   lastTurnAt?: string;
   pendingPermission?: boolean;
@@ -166,6 +178,10 @@ export type AdapterWsFrame =
       last_turn_at?: string;
       pending_permission?: boolean;
       last_activity?: string;
+      provider?: string;
+      model?: string;
+      mode_id?: string;
+      thinking_option_id?: string;
       turn_started?: boolean;
     };
 

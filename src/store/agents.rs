@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use chrono::{Duration, Utc};
 use rusqlite::{OptionalExtension, params};
 
-pub(crate) const AGENT_COLS: &str = "id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, has_explicit_checkin, harness_name, harness_aliases, turn_state, last_turn_at, pending_permission, last_activity, summary, claimed_paths, active_jobs, last_seen, created_at";
+pub(crate) const AGENT_COLS: &str = "id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark, cwd, status, has_explicit_checkin, harness_name, harness_aliases, turn_state, last_turn_at, pending_permission, last_activity, provider, model, mode_id, thinking_option_id, summary, claimed_paths, active_jobs, last_seen, created_at";
 
 struct RawAgentRow {
     id: String,
@@ -30,6 +30,10 @@ struct RawAgentRow {
     last_turn_at: Option<chrono::DateTime<Utc>>,
     pending_permission: bool,
     last_activity: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    mode_id: Option<String>,
+    thinking_option_id: Option<String>,
     summary: Option<String>,
     claimed_paths: Vec<String>,
     active_jobs: Vec<String>,
@@ -70,6 +74,10 @@ impl RawAgentRow {
             last_turn_at: self.last_turn_at,
             pending_permission: self.pending_permission,
             last_activity: self.last_activity,
+            provider: self.provider,
+            model: self.model,
+            mode_id: self.mode_id,
+            thinking_option_id: self.thinking_option_id,
             summary: self.summary,
             claimed_paths: self.claimed_paths,
             active_jobs: self.active_jobs,
@@ -193,6 +201,10 @@ impl Store {
             .map(|a| a.pending_permission)
             .unwrap_or(false);
         let last_activity = existing.as_ref().and_then(|a| a.last_activity.clone());
+        let provider = existing.as_ref().and_then(|a| a.provider.clone());
+        let model = existing.as_ref().and_then(|a| a.model.clone());
+        let mode_id = existing.as_ref().and_then(|a| a.mode_id.clone());
+        let thinking_option_id = existing.as_ref().and_then(|a| a.thinking_option_id.clone());
         let created_at = existing.as_ref().map(|a| a.created_at).unwrap_or(now);
 
         let raw = RawAgentRow {
@@ -214,6 +226,10 @@ impl Store {
             last_turn_at,
             pending_permission,
             last_activity,
+            provider,
+            model,
+            mode_id,
+            thinking_option_id,
             summary,
             claimed_paths,
             active_jobs,
@@ -329,6 +345,22 @@ impl Store {
         let last_activity = req
             .last_activity
             .or_else(|| existing.as_ref().and_then(|a| a.last_activity.clone()));
+        let provider = req
+            .provider
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| existing.as_ref().and_then(|a| a.provider.clone()));
+        let model = req
+            .model
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| existing.as_ref().and_then(|a| a.model.clone()));
+        let mode_id = req
+            .mode_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| existing.as_ref().and_then(|a| a.mode_id.clone()));
+        let thinking_option_id = req
+            .thinking_option_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| existing.as_ref().and_then(|a| a.thinking_option_id.clone()));
 
         let raw = RawAgentRow {
             id: req.agent_id,
@@ -349,6 +381,10 @@ impl Store {
             last_turn_at,
             pending_permission,
             last_activity,
+            provider,
+            model,
+            mode_id,
+            thinking_option_id,
             summary,
             claimed_paths,
             active_jobs,
@@ -482,6 +518,14 @@ impl Store {
                     || a.last_activity
                         .as_deref()
                         .map(|s| s.to_ascii_lowercase().contains(n))
+                        .unwrap_or(false)
+                    || a.provider
+                        .as_deref()
+                        .map(|s| s.to_ascii_lowercase().contains(n))
+                        .unwrap_or(false)
+                    || a.model
+                        .as_deref()
+                        .map(|s| s.to_ascii_lowercase().contains(n))
                         .unwrap_or(false);
                 if !matches {
                     continue;
@@ -528,6 +572,10 @@ impl Store {
                 last_turn_at: p.last_turn_at,
                 pending_permission: p.pending_permission,
                 last_activity: p.last_activity,
+                provider: p.provider,
+                model: p.model,
+                mode_id: p.mode_id,
+                thinking_option_id: p.thinking_option_id,
                 summary: p.summary,
                 claimed_paths: p.claimed_paths,
                 active_jobs: p.active_jobs,
@@ -685,8 +733,9 @@ fn write_raw_agent(conn: &rusqlite::Connection, raw: &RawAgentRow) -> Result<()>
             id, name, aliases, role, host, repo_id, workspace_root, workspace_name, bookmark,
             cwd, status, has_explicit_checkin, harness_name, harness_aliases,
             turn_state, last_turn_at, pending_permission, last_activity,
+            provider, model, mode_id, thinking_option_id,
             summary, claimed_paths, active_jobs, last_seen, created_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             aliases = excluded.aliases,
@@ -705,6 +754,10 @@ fn write_raw_agent(conn: &rusqlite::Connection, raw: &RawAgentRow) -> Result<()>
             last_turn_at = excluded.last_turn_at,
             pending_permission = excluded.pending_permission,
             last_activity = excluded.last_activity,
+            provider = excluded.provider,
+            model = excluded.model,
+            mode_id = excluded.mode_id,
+            thinking_option_id = excluded.thinking_option_id,
             summary = excluded.summary,
             claimed_paths = excluded.claimed_paths,
             active_jobs = excluded.active_jobs,
@@ -729,6 +782,10 @@ fn write_raw_agent(conn: &rusqlite::Connection, raw: &RawAgentRow) -> Result<()>
             raw.last_turn_at.map(|d| d.to_rfc3339()),
             if raw.pending_permission { 1 } else { 0 },
             &raw.last_activity,
+            &raw.provider,
+            &raw.model,
+            &raw.mode_id,
+            &raw.thinking_option_id,
             &raw.summary,
             serde_json::to_string(&raw.claimed_paths)?,
             serde_json::to_string(&raw.active_jobs)?,
@@ -963,11 +1020,15 @@ fn row_to_raw_agent(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawAgentRow> {
         last_turn_at: last_turn_raw.as_deref().map(parse_dt),
         pending_permission: pending_perm_int != 0,
         last_activity: r.get(17)?,
-        summary: r.get(18)?,
-        claimed_paths: serde_json::from_str(&r.get::<_, String>(19)?).unwrap_or_default(),
-        active_jobs: serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_default(),
-        last_seen: parse_dt(&r.get::<_, String>(21)?),
-        created_at: parse_dt(&r.get::<_, String>(22)?),
+        provider: r.get(18)?,
+        model: r.get(19)?,
+        mode_id: r.get(20)?,
+        thinking_option_id: r.get(21)?,
+        summary: r.get(22)?,
+        claimed_paths: serde_json::from_str(&r.get::<_, String>(23)?).unwrap_or_default(),
+        active_jobs: serde_json::from_str(&r.get::<_, String>(24)?).unwrap_or_default(),
+        last_seen: parse_dt(&r.get::<_, String>(25)?),
+        created_at: parse_dt(&r.get::<_, String>(26)?),
     })
 }
 

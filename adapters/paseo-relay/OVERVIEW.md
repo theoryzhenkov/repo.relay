@@ -1,29 +1,15 @@
-<!--
-OVERVIEW.md is required to list your plugin in the registry. Keep it beside
-paseo-plugin.json in your repository at the pinned commit and in your npm package.
-Replace this comment with useful facts before publishing.
+Relay Coordination Bridge connects Paseo agents across any supported provider (Claude Code, Codex, Antigravity, Pi) to a local `relay node` daemon. It injects the Relay MCP server into opened sessions, syncs harness runtime state, wakes idle or running agents when messages or background jobs complete, and shows live waiting indicators in Paseo's workspace sidebar and chat footer.
 
-This overview is for people choosing a plugin in Paseo, on the plugin page under
-its install command. README assumes a GitHub audience and includes technical
-details, installation instructions, and badges. Long, AI-generated READMEs leave
-people reading past that material to understand what the plugin does.
+## How it works
 
-Write these parts in order, including only what helps someone decide to install:
+On `agent.open.before`, the plugin injects `RELAY_AGENT_ID`, `RELAY_NODE_URL`, an HTTP MCP server entry pointing at `http://127.0.0.1:7421/mcp` with the `X-Relay-Agent` header, and a short system prompt reminder to self-identify via `peer_set`.
 
-1. Describe what your plugin is and does in plain terms first.
-2. Explain how it works only when it is not obvious.
-3. Explain setup when needed: settings, accounts, tokens, providers, tools, or
-   other plugins. Include applicable daemon version and operating system
-   requirements. Setup guidance is allowed; installation instructions are not.
-4. Explain capabilities and settings worth understanding, what each option does,
-   what the plugin reads or sends and where, permissions, and known limits.
+A persistent WebSocket client connects to `ws://127.0.0.1:7421/ws/events?adapter=paseo-relay`. Inbound Relay events marked `wake` or `interrupt` steer or wake the target agent through Paseo's agent send API and emit `wake_receipt` and `ack_wake` frames back to Relay. On reconnect, the bridge replays recent unacknowledged wakeups so messages sent while offline are not missed.
 
-Length follows complexity; a theme needs one paragraph. Choose headings only
-when they help. Use sentence case and plain factual language, with no em dashes.
-Omit installation commands, badges, changelog, contributing or license sections,
-marketing, and unsupported claims. Avoid implementation filler such as empty
-cleanup functions, theme-token field lists, or lists of absent features.
+## Requirements and configuration
 
-To translate the overview, add a whole copy beside this file named for the
-language, such as OVERVIEW.zh-CN.md. Readers in that language see it instead.
--->
+Requires Paseo daemon `>=0.21.5` and a running local `relay node` daemon (standalone or connected to a remote `relay hub`). Set `RELAY_NODE_URL` in the Paseo daemon environment if your node listens on an address other than `http://127.0.0.1:7421`.
+
+## Data and scope
+
+The server plugin communicates only with the configured `relay node` URL. It publishes harness-owned runtime fields (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, `provider`, `model`, `mode_id`, `thinking_option_id`, and workspace aliases) without overwriting agent-owned names or checked-in workspaces. When an agent finishes a turn with an active `notify_on_idle` ask watcher, the plugin reads the last assistant message from that turn and posts it back to the asking thread.

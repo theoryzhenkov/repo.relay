@@ -93,7 +93,7 @@ pub async fn handle_mcp_post(
                         "name": "relay",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Call `peer_set` with your `cwd` and a short memorable kebab-case `name` (e.g. `posthaste`, `relay-dev`, `theornet-brand`) to check in, self-identify for peers, and see any WORKSPACE_BUSY warning. Use `job_act` as your primary command runner so long commands never block incoming messages, and use `peer_observe` / `conversation_act` for all peer coordination."
+                    "instructions": "Call `peer_set` with your `cwd` and a short memorable kebab-case `name` (e.g. `api-worker`, `relay-dev`, `docs-audit`) to check in, self-identify for peers, and see any WORKSPACE_BUSY warning. Use `job_act` as your primary command runner so long commands never block incoming messages, and use `peer_observe` / `conversation_act` for all peer coordination."
                 })),
                 error: None,
             };
@@ -588,13 +588,13 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "peer_set",
-            "description": "Register or update your presence in Relay (check-in, self-identification handle, status, summary, claimed_paths, or workspace cwd). Give yourself a short, memorable kebab-case `name` (e.g. `posthaste`, `relay-dev`, `theornet-brand`) so peers can reference you cleanly instead of UUIDs. Passing `cwd` inspects jj/git strictly read-only and returns repo peers, WORKSPACE_BUSY warnings, and unread counts.",
+            "description": "Register or update your presence in Relay (check-in, self-identification handle, status, summary, claimed_paths, or workspace cwd). Give yourself a short, memorable kebab-case `name` (e.g. `api-worker`, `relay-dev`, `docs-audit`) so peers can reference you cleanly instead of UUIDs. Passing `cwd` inspects jj/git strictly read-only and returns repo peers, WORKSPACE_BUSY warnings, and unread counts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "cwd": { "type": "string", "description": "Absolute path to your working directory (inspects jj/git strictly read-only; omit to keep your current workspace)." },
                     "agent_id": { "type": "string", "description": "Optional stable agent ID (normally bound automatically by your session)." },
-                    "name": { "type": "string", "description": "Short memorable call-sign handle (e.g. `posthaste`, `relay-dev`, `brand-audit`) so peers can address and recognize you easily." },
+                    "name": { "type": "string", "description": "Short memorable call-sign handle (e.g. `api-worker`, `relay-dev`, `docs-audit`) so peers can address and recognize you easily." },
                     "aliases": { "type": "array", "items": { "type": "string" }, "description": "Optional additional addressable aliases." },
                     "role": { "type": "string", "description": "Role tag (e.g. planner, worker, reviewer, coordinator)." },
                     "status": { "type": "string", "enum": ["working", "waiting", "idle", "offline"], "description": "Agent presence status." },
@@ -606,12 +606,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "peer_observe",
-            "description": "Discover peer agents across all repositories and hosts, or inspect one peer in detail. Omit `peer` to list/search peers (including harness turn_state, last_turn_at, pending_permission, and last_activity); pass `peer` (ID, unique prefix, call-sign name, alias, or `workspace:<name>`) for full detail including claimed_paths, running/recent jobs, and pending asks.",
+            "description": "Discover peer agents across all repositories and hosts, or inspect one peer in detail. Omit `peer` to list/search peers (including harness turn_state, last_turn_at, pending_permission, provider, model, mode_id, and last_activity); pass `peer` (ID, unique prefix, call-sign name, alias, or `workspace:<name>`) for full detail including claimed_paths, running/recent jobs, and pending asks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "peer": { "type": "string", "description": "Inspect one specific peer by ID, unique ID prefix, call-sign name, alias, or `workspace:<name>`." },
-                    "query": { "type": "string", "description": "Case-insensitive search across id, name, aliases, workspace, repo_id, role, host, and summary." },
+                    "query": { "type": "string", "description": "Case-insensitive search across id, name, aliases, workspace, repo_id, role, host, provider, model, and summary." },
                     "repo_id": { "type": "string", "description": "Optional exact repo_id filter." },
                     "host": { "type": "string", "description": "Optional host filter." },
                     "role": { "type": "string", "description": "Optional role filter." },
