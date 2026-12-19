@@ -1,6 +1,6 @@
 [package]
 name = "relay"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Harness- and orchestrator-agnostic agent coordination daemon: live messaging, shared context, durable tasks, repo/workspace awareness, and non-blocking job execution."
 license = "MIT"

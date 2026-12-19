@@ -9,8 +9,30 @@ permissions:
   contents: read
 
 jobs:
+  verify-tag:
+    name: Verify tag matches Cargo.toml and CHANGELOG
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check version and changelog entry
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          CARGO_VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          if [ "${TAG}" != "v${CARGO_VERSION}" ]; then
+            echo "::error::tag ${TAG} does not match Cargo.toml version ${CARGO_VERSION}"
+            exit 1
+          fi
+          if ! grep -q "^## \[${CARGO_VERSION}\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [${CARGO_VERSION}]' section"
+            exit 1
+          fi
+
   build-binary:
     name: Build (${{ matrix.target }})
+    needs: verify-tag
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -75,6 +97,7 @@ jobs:
 
   package-paseo-relay:
     name: Package paseo-relay plugin
+    needs: verify-tag
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -127,6 +150,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract release notes from CHANGELOG
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v v="${VERSION}" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on && /^\[[^]]+\]: / { exit }
+            on { print }
+          ' CHANGELOG.md > RELEASE_NOTES.md
+          test -s RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -137,21 +176,22 @@ jobs:
         working-directory: release-assets
         run: |
           set -euo pipefail
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          sha256sum -- *.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           REPO="${GITHUB_REPOSITORY}"
+          # Published releases are immutable: ship fixes as a new version instead of re-tagging.
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" release-assets/* --repo "${REPO}" --clobber
-          else
-            gh release create "${TAG}" release-assets/* \
-              --repo "${REPO}" \
-              --title "Relay ${TAG}" \
-              --generate-notes
+            echo "::error::release ${TAG} already exists; bump the version instead of re-publishing"
+            exit 1
           fi
+          gh release create "${TAG}" release-assets/* \
+            --repo "${REPO}" \
+            --title "Relay ${TAG}" \
+            --notes-file RELEASE_NOTES.md
