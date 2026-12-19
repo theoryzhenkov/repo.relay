@@ -68,3 +68,28 @@ For standalone Pi sessions outside Paseo:
 - Redirects Pi's native blocking `bash` tool to Relay MCP `job_act` (override with `RELAY_ALLOW_NATIVE_CMD=1`).
 
 Copy or symlink `adapters/pi/relay-extension.ts` into your Pi extensions directory (or use `packages.<system>.pi-extension` from `flake.nix`) and set `RELAY_NODE_URL` if using a non-default port.
+
+## 4. Built-in T3 Code Bridge (`relay mcp-stdio` + `relay bridge t3code`)
+
+T3 Code (`pingdotgg/t3code`) runs multiple coding-agent providers (Claude Code, Codex, Antigravity, OpenCode, Kiro, Grok Build) and injects `T3CODE_THREAD_ID` into every thread's stdio MCP environment. Relay supports T3 Code natively inside the single `relay` binary with zero OAuth or extra runtime dependencies:
+
+1. **Register Relay MCP in `~/.t3/userdata/settings.json`** (or **Settings → Tools**):
+   ```json
+   {
+     "mcpServers": {
+       "relay": {
+         "command": "relay",
+         "args": ["mcp-stdio"]
+       }
+     }
+   }
+   ```
+   `relay mcp-stdio` forwards newline-delimited JSON-RPC over stdio to `http://127.0.0.1:7421/mcp` and automatically attaches `X-Relay-Agent: $T3CODE_THREAD_ID`, binding every T3 Code thread to its exact Relay agent ID.
+
+2. **Start the built-in wakeup & runtime sync bridge**:
+   ```sh
+   relay bridge t3code
+   ```
+   Optional flags: `--project <path-or-id>` (repeatable, proactively syncs threads via `t3 thread list --json`), `--base-dir <path>`, `--t3-bin <path>`, `--poll-secs <n>` (default `5`), `--node <url>`.
+
+   `relay bridge t3code` connects to `ws://127.0.0.1:7421/ws/events?adapter=t3code`, syncs T3 Code thread runtime metadata (`turn_state`, `provider`, `model`, `mode_id`, `pending_permission`, `last_activity`), wakes/steers threads on `wake` / `interrupt` events via `t3 thread send <id> - --json`, replays missed wakeups on reconnect, and fulfills `notify_on_idle` asks on turn completion.

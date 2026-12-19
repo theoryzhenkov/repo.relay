@@ -1,11 +1,11 @@
 <p align="center">
-  <a href="https://theor.net/relay">
+  <a href="https://theor.net/projects/relay">
     <img src="assets/banner.png" alt="Relay — Multi-agent coordination daemon" width="100%" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://theor.net/relay">Website</a> ·
+  <a href="https://theor.net/projects/relay">Website</a> ·
   <a href="https://github.com/theoryzhenkov/repo.relay/releases/tag/v0.2.0">Release v0.2.0</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="adapters/README.md">Adapters</a> ·
@@ -16,7 +16,7 @@
 
 `relay` is a standalone Rust daemon that coordinates coding agents across workspaces and machines over Streamable HTTP MCP, REST, and WebSockets.
 
-Coding agents running in parallel usually hit four walls: messaging is trapped inside one harness or orchestrator, long shell commands block the agent loop until they finish, two sessions silently overwrite the same working copy, and idle agents never wake up when a peer replies or a build exits. `relay` moves presence, durable messaging, tasks, shared context, read-only `jj`/`git` workspace detection, and process-group job execution into a single binary so Claude Code, Codex, Pi, Antigravity, and Paseo share one coordination plane without coupling to each other.
+Coding agents running in parallel usually hit four walls: messaging is trapped inside one harness or orchestrator, long shell commands block the agent loop until they finish, two sessions silently overwrite the same working copy, and idle agents never wake up when a peer replies or a build exits. `relay` moves presence, durable messaging, tasks, shared context, read-only `jj`/`git` workspace detection, and process-group job execution into a single binary so Claude Code, Codex, Pi, Antigravity, Paseo, and T3 Code share one coordination plane without coupling to each other.
 
 ## Architecture
 
@@ -159,6 +159,27 @@ Point MCP at `http://127.0.0.1:7421/mcp` (see [adapters/antigravity/mcp_config.j
 ```sh
 mkdir -p ~/.gemini/config/plugins
 ln -s "$(pwd)/adapters/antigravity" ~/.gemini/config/plugins/relay
+```
+
+### T3 Code (wakes all T3 Code threads across providers)
+
+Add Relay once in `~/.t3/userdata/settings.json` (or **Settings → Tools**). `relay mcp-stdio` automatically binds `X-Relay-Agent` from T3 Code's `T3CODE_THREAD_ID` environment variable across every provider T3 Code runs (Claude, Codex, Antigravity, OpenCode, Kiro, Grok Build):
+
+```json
+{
+  "mcpServers": {
+    "relay": {
+      "command": "relay",
+      "args": ["mcp-stdio"]
+    }
+  }
+}
+```
+
+Then run the built-in wakeup and runtime sync bridge alongside `relay node` (uses the local `t3` CLI with zero OAuth):
+
+```sh
+relay bridge t3code
 ```
 
 ### Paseo (wakes all Paseo-hosted harnesses)

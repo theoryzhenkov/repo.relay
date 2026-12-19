@@ -2020,3 +2020,199 @@ async fn peer_set_emits_explicit_identity_metadata_distinct_from_harness_updates
     assert_eq!(evt_summary.payload["identity_updated"], json!(false));
     assert_eq!(evt_summary.payload["has_explicit_name"], json!(true));
 }
+
+#[tokio::test]
+async fn mcp_stdio_and_t3code_bridge_sync_wake_and_notify_on_idle() {
+    use relay::mcp_stdio::run_mcp_stdio_io;
+    use relay::t3code::{T3CodeBridgeConfig, run_t3code_bridge_until};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let state_file = tmp.path().join("t3_state.txt");
+    let sent_log = tmp.path().join("t3_sent.log");
+    std::fs::write(&state_file, "idle\n").unwrap();
+
+    // Create an executable mock `t3` CLI script faithfully matching `t3 thread list/show/send --json`.
+    let mock_t3 = tmp.path().join("mock-t3.sh");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+STATE_FILE="{state_file}"
+SENT_LOG="{sent_log}"
+CWD="{cwd}"
+STATUS=$(cat "$STATE_FILE")
+SUB1="${{1:-}}"
+SUB2="${{2:-}}"
+if [ "$SUB1" = "thread" ] && [ "$SUB2" = "list" ]; then
+  printf '[{{"threadId":"t3-thread-nora","projectId":"proj-1","title":"Nora Frontend","status":"%s","providerInstanceId":"codex","model":"gpt-5.4","runtimeMode":"full-access","waitingForInput":false,"blockedOnThreadWait":false,"updatedAt":"2026-12-19T00:00:00Z"}}]\n' "$STATUS"
+  exit 0
+fi
+if [ "$SUB1" = "thread" ] && [ "$SUB2" = "show" ]; then
+  TID="${{3:-}}"
+  if [ "$TID" != "t3-thread-nora" ]; then
+    exit 1
+  fi
+  printf '{{"thread":{{"threadId":"t3-thread-nora","projectId":"proj-1","title":"Nora Frontend","status":"%s","providerInstanceId":"codex","model":"gpt-5.4","runtimeMode":"full-access","worktreePath":"%s","pendingRequestCount":0,"archived":false,"blockedOnThreadWait":false,"updatedAt":"2026-12-19T00:00:01Z"}},"messages":[{{"role":"assistant","text":"Pod bay doors open, build passed."}}],"error":null}}\n' "$STATUS" "$CWD"
+  exit 0
+fi
+if [ "$SUB1" = "thread" ] && [ "$SUB2" = "send" ]; then
+  TID="${{3:-}}"
+  MSG=$(cat)
+  printf 'TO=%s\n%s\n---\n' "$TID" "$MSG" >> "$SENT_LOG"
+  printf 'running\n' > "$STATE_FILE"
+  printf '{{"delivery":"sent"}}\n'
+  exit 0
+fi
+exit 1
+"#,
+        state_file = state_file.display(),
+        sent_log = sent_log.display(),
+        cwd = cwd,
+    );
+    std::fs::write(&mock_t3, script).unwrap();
+    let mut perms = std::fs::metadata(&mock_t3).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&mock_t3, perms).unwrap();
+
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "devbox".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    // 1. Test `relay mcp-stdio` binding `X-Relay-Agent: t3-thread-nora` across initialize + notification + peer_set.
+    let stdio_input = format!(
+        "{}\n{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t3code-test","version":"0.1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"peer_set","arguments":{"name":"nora","role":"frontend","cwd":cwd}}}),
+    );
+    let mut stdio_out = Vec::new();
+    run_mcp_stdio_io(
+        url.clone(),
+        Some("t3-thread-nora".to_string()),
+        std::io::Cursor::new(stdio_input.into_bytes()),
+        &mut stdio_out,
+    )
+    .await
+    .unwrap();
+    let out_str = String::from_utf8(stdio_out).unwrap();
+    let out_lines: Vec<Value> = out_str
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect();
+    assert_eq!(
+        out_lines.len(),
+        2,
+        "notification must not emit a stdout line"
+    );
+    assert_eq!(out_lines[0]["id"], json!(1));
+    assert_eq!(out_lines[1]["id"], json!(2));
+
+    // 2. Start `relay bridge t3code` against the mock `t3` CLI.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let bridge_cfg = T3CodeBridgeConfig {
+        node_url: url.clone(),
+        t3_bin: mock_t3.to_string_lossy().to_string(),
+        base_dir: None,
+        projects: vec![cwd.clone()],
+        poll_interval: Duration::from_millis(150),
+    };
+    let bridge_task = tokio::spawn(async move {
+        let _ = run_t3code_bridge_until(bridge_cfg, shutdown_rx).await;
+    });
+
+    // Wait for bridge to connect & publish runtime metadata for t3-thread-nora.
+    let sid_milo = mcp_init(&http, &url).await;
+    mcp_call(
+        &http,
+        &url,
+        &sid_milo,
+        "peer_set",
+        json!({ "agent_id": "milo-coord", "name": "milo", "role": "coordinator", "cwd": cwd }),
+    )
+    .await;
+
+    let mut synced_provider = None;
+    for _ in 0..30 {
+        let obs = mcp_call(
+            &http,
+            &url,
+            &sid_milo,
+            "peer_observe",
+            json!({ "peer": "nora" }),
+        )
+        .await;
+        if obs["peer"]["provider"] == json!("codex") && obs["peer"]["model"] == json!("gpt-5.4") {
+            synced_provider = Some(obs);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let obs = synced_provider.expect("t3code bridge must sync provider/model/mode metadata");
+    assert_eq!(obs["peer"]["id"], json!("t3-thread-nora"));
+    assert_eq!(
+        obs["peer"]["name"],
+        json!("nora"),
+        "explicit name must not be clobbered"
+    );
+    assert_eq!(obs["peer"]["mode_id"], json!("full-access"));
+
+    // 3. Send a `notify_on_idle` ask from milo -> nora; bridge delivers via `t3 thread send` and returns wake_status = woken.
+    let ask = mcp_call(
+        &http,
+        &url,
+        &sid_milo,
+        "conversation_act",
+        json!({
+            "to": "nora",
+            "body": "Check the pod bay doors",
+            "notify_on_idle": true
+        }),
+    )
+    .await;
+    assert_eq!(ask["wake_status"], json!("woken"));
+    let thread_id = ask["thread_id"].as_str().unwrap().to_string();
+
+    let sent_contents = std::fs::read_to_string(&sent_log).unwrap();
+    assert!(sent_contents.contains("TO=t3-thread-nora"));
+    assert!(sent_contents.contains("Check the pod bay doors"));
+
+    // 4. Wait a poll tick while running, then transition mock T3 thread back to idle -> auto-reply fulfills watcher!
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(&state_file, "idle\n").unwrap();
+
+    let mut auto_replied = false;
+    for _ in 0..30 {
+        let hist = mcp_call(
+            &http,
+            &url,
+            &sid_milo,
+            "conversation_observe",
+            json!({ "thread_id": thread_id }),
+        )
+        .await;
+        if hist["messages"].as_array().unwrap().iter().any(|m| {
+            m["body"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pod bay doors open, build passed.")
+        }) {
+            auto_replied = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert!(
+        auto_replied,
+        "t3code bridge must fulfill notify_on_idle ask watcher when thread finishes its turn"
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = bridge_task.await;
+}

@@ -6,12 +6,15 @@ use relay::config::{
     default_node_state_path,
 };
 use relay::hub::{HubCore, serve_hub_with_options, validate_hub_bind};
+use relay::mcp_stdio::run_mcp_stdio;
 use relay::model::WakeTarget;
 use relay::node::{HubBackend, NodeState, serve_node};
 use relay::store::Store;
+use relay::t3code::{T3CodeBridgeConfig, run_t3code_bridge};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -133,11 +136,46 @@ enum Commands {
         #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
         node: String,
     },
+    /// Run a newline-delimited JSON-RPC stdio proxy to the local node's /mcp endpoint.
+    /// Auto-binds X-Relay-Agent from --agent-id, RELAY_AGENT_ID, or T3CODE_THREAD_ID.
+    McpStdio {
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+        #[arg(long)]
+        agent_id: Option<String>,
+    },
+    /// Run a built-in harness bridge adapter (e.g. `relay bridge t3code`).
+    Bridge {
+        #[command(subcommand)]
+        adapter: BridgeAdapter,
+    },
+}
+
+#[derive(Subcommand)]
+enum BridgeAdapter {
+    /// Bridge a local T3 Code server (`t3` CLI) to `relay node` over bidirectional WebSocket.
+    T3code {
+        #[arg(long, env = "RELAY_NODE_URL", default_value_t = format!("http://127.0.0.1:{}", DEFAULT_NODE_PORT))]
+        node: String,
+        /// Path to the `t3` CLI executable.
+        #[arg(long, env = "T3_BIN", default_value = "t3")]
+        t3_bin: String,
+        /// Optional T3 Code `--base-dir` override.
+        #[arg(long, env = "T3CODE_BASE_DIR")]
+        base_dir: Option<String>,
+        /// Optional project path(s) or ID(s) to proactively sync via `t3 thread list`.
+        #[arg(long = "project")]
+        projects: Vec<String>,
+        /// Poll interval in seconds for T3 Code thread runtime sync & notify_on_idle completion.
+        #[arg(long, default_value_t = 5)]
+        poll_secs: u64,
+    },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("relay=info")),
         )
@@ -252,6 +290,27 @@ async fn main() -> Result<()> {
                 .tail(agent.as_deref(), repo.as_deref())
                 .await?;
         }
+        Commands::McpStdio { node, agent_id } => {
+            run_mcp_stdio(node, agent_id).await?;
+        }
+        Commands::Bridge { adapter } => match adapter {
+            BridgeAdapter::T3code {
+                node,
+                t3_bin,
+                base_dir,
+                projects,
+                poll_secs,
+            } => {
+                run_t3code_bridge(T3CodeBridgeConfig {
+                    node_url: node,
+                    t3_bin,
+                    base_dir,
+                    projects,
+                    poll_interval: Duration::from_secs(poll_secs.max(1)),
+                })
+                .await?;
+            }
+        },
     }
 
     Ok(())
