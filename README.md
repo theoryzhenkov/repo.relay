@@ -94,7 +94,7 @@ Tagged releases publish prebuilt binaries and SHA-256 checksums for macOS (`aarc
 
 ### Single machine (standalone)
 
-Starts a local node with an embedded SQLite hub (defaults to `~/.local/share/relay/hub.db` or `$XDG_DATA_HOME/relay/hub.db`):
+Starts a local node with an embedded SQLite hub (defaults to `~/.local/state/relay/hub.db` or `$XDG_STATE_HOME/relay/hub.db`):
 
 ```sh
 relay node --standalone --bind 127.0.0.1:7421
@@ -207,6 +207,19 @@ relay tasks                                    # list tasks for the current repo
 relay ctx                                      # list shared context keys (--key <k> to read)
 relay tail                                     # stream live /ws/events frames
 ```
+
+`relay gc --dry-run` reads the database directly (`--db` or `RELAY_DB_PATH`) and reports what the retention sweep would remove.
+
+## Data Retention & Upgrades
+
+The hub (and `relay node --standalone`) prunes old history every hour so the database does not grow forever:
+
+- Messages older than `--retention-days` / `RELAY_RETENTION_DAYS` (default `30`, `0` keeps everything).
+- Agents not seen for that long, or marked `finished` and silent for 7 days. Agents assigned to an open task are kept.
+- Unanswered `notify_on_idle` watchers after 24 hours, and done or cancelled tasks after 3× the retention period.
+- Shared context is never pruned.
+
+Relay stamps its schema version into the database and refuses to open a database written by a newer release. Nodes send their protocol version to the hub, and the hub rejects incompatible nodes with an "upgrade relay" error, so on a team hub everyone should run the same minor release. Relay never checks for updates on its own; see [CHANGELOG.md](CHANGELOG.md) and upgrade with `nix flake update`, `cargo install --locked --force`, or a new release binary.
 
 ## Security Model
 

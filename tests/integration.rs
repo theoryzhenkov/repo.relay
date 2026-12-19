@@ -2216,3 +2216,229 @@ exit 1
     let _ = shutdown_tx.send(true);
     let _ = bridge_task.await;
 }
+
+#[tokio::test]
+async fn retention_sweep_prunes_old_history_but_keeps_context_live_and_assigned_agents() {
+    use relay::store::RetentionPolicy;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let db_path = tmp.path().join("hub.db");
+
+    let store = Store::open(&db_path).unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let node = Arc::new(NodeState::new(
+        "devbox".to_string(),
+        HubBackend::Embedded(Arc::clone(&hub)),
+        WakeTarget::None,
+    ));
+    let url = spawn_router(build_node_router(node)).await;
+    let http = reqwest::Client::new();
+
+    let mut sessions = Vec::new();
+    for name in ["old", "busy", "fresh"] {
+        let sid = mcp_init(&http, &url).await;
+        mcp_call(
+            &http,
+            &url,
+            &sid,
+            "peer_set",
+            json!({ "agent_id": format!("{name}-id"), "name": name, "cwd": cwd }),
+        )
+        .await;
+        sessions.push(sid);
+    }
+    let sid_fresh = &sessions[2];
+
+    mcp_call(
+        &http,
+        &url,
+        sid_fresh,
+        "conversation_act",
+        json!({ "to": "old", "body": "ancient history" }),
+    )
+    .await;
+    mcp_call(
+        &http,
+        &url,
+        sid_fresh,
+        "conversation_act",
+        json!({ "to": "busy", "body": "are you there?", "notify_on_idle": true }),
+    )
+    .await;
+    mcp_call(
+        &http,
+        &url,
+        sid_fresh,
+        "task_set",
+        json!({ "title": "still open", "assignee": "busy" }),
+    )
+    .await;
+    mcp_call(
+        &http,
+        &url,
+        sid_fresh,
+        "task_set",
+        json!({ "title": "long closed" }),
+    )
+    .await;
+    mcp_call(
+        &http,
+        &url,
+        sid_fresh,
+        "context_set",
+        json!({ "key": "decisions/db", "summary": "use sqlite", "value": "WAL mode" }),
+    )
+    .await;
+
+    // Backdate rows directly in SQLite to simulate months of history.
+    let ancient = "2020-01-01T00:00:00+00:00";
+    {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        raw.execute("UPDATE messages SET created_at = ?1", [ancient])
+            .unwrap();
+        raw.execute(
+            "UPDATE agents SET last_seen = ?1 WHERE name IN ('old', 'busy')",
+            [ancient],
+        )
+        .unwrap();
+        raw.execute("UPDATE ask_watchers SET created_at = ?1", [ancient])
+            .unwrap();
+        raw.execute(
+            "UPDATE tasks SET status = 'done', updated_at = ?1 WHERE title = 'long closed'",
+            [ancient],
+        )
+        .unwrap();
+        raw.execute("UPDATE context_entries SET updated_at = ?1", [ancient])
+            .unwrap();
+    }
+
+    let policy = RetentionPolicy::new(30);
+
+    // Dry run counts but deletes nothing.
+    let dry = hub.store.gc(&policy, true).unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.messages, 2);
+    assert_eq!(
+        dry.agents, 1,
+        "only 'old' is prunable; 'busy' owns an open task"
+    );
+    assert_eq!(dry.ask_watchers, 1);
+    assert_eq!(dry.tasks, 1);
+    assert_eq!(hub.store.gc(&policy, true).unwrap(), dry);
+
+    let report = hub.store.gc(&policy, false).unwrap();
+    assert!(!report.dry_run);
+    assert_eq!(report.messages, 2);
+    assert_eq!(report.agents, 1);
+    assert_eq!(report.ask_watchers, 1);
+    assert_eq!(report.tasks, 1);
+
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    let count = |sql: &str| -> i64 { raw.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT count(*) FROM messages"), 0);
+    assert_eq!(count("SELECT count(*) FROM message_targets"), 0);
+    assert_eq!(count("SELECT count(*) FROM ask_watchers"), 0);
+    assert_eq!(
+        count("SELECT count(*) FROM agents WHERE name = 'old'"),
+        0,
+        "long-silent agent is pruned"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM agents WHERE name = 'busy'"),
+        1,
+        "agent assigned to an open task is kept"
+    );
+    assert_eq!(count("SELECT count(*) FROM agents WHERE name = 'fresh'"), 1);
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE title = 'still open'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE title = 'long closed'"),
+        0
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM context_entries"),
+        1,
+        "shared context is never pruned"
+    );
+    assert_eq!(
+        count("PRAGMA auto_vacuum"),
+        2,
+        "database uses incremental auto-vacuum so pruning shrinks the file"
+    );
+
+    // Retention 0 disables pruning entirely.
+    let off = hub.store.gc(&RetentionPolicy::new(0), false).unwrap();
+    assert_eq!(off.total(), 0);
+}
+
+#[tokio::test]
+async fn store_refuses_database_from_newer_schema_and_stamps_current_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("hub.db");
+
+    drop(Store::open(&db_path).unwrap());
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    let stamped: i64 = raw
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stamped, relay::store::SCHEMA_VERSION);
+
+    raw.pragma_update(None, "user_version", 99).unwrap();
+    drop(raw);
+
+    let err = Store::open(&db_path)
+        .err()
+        .expect("newer schema must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("schema version 99"), "{msg}");
+    assert!(msg.contains("upgrade relay"), "{msg}");
+}
+
+#[tokio::test]
+async fn hub_reports_protocol_and_rejects_incompatible_nodes() {
+    let store = Store::open_in_memory().unwrap();
+    let hub = Arc::new(HubCore::new(store, None));
+    let url = spawn_router(build_hub_router(hub)).await;
+    let http = reqwest::Client::new();
+
+    // No header (curl, older nodes): allowed, and /health advertises version + protocol.
+    let health: Value = http
+        .get(format!("{url}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["protocol"], json!(relay::config::PROTOCOL_VERSION));
+    assert_eq!(health["version"], json!(env!("CARGO_PKG_VERSION")));
+
+    // Matching protocol: allowed.
+    let ok = http
+        .get(format!("{url}/health"))
+        .header(relay::config::PROTOCOL_HEADER, "1")
+        .send()
+        .await
+        .unwrap();
+    assert!(ok.status().is_success());
+
+    // Mismatched protocol: 426 with a clear upgrade hint.
+    let bad = http
+        .get(format!("{url}/api/agents"))
+        .header(relay::config::PROTOCOL_HEADER, "999")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status().as_u16(), 426);
+    let body: Value = bad.json().await.unwrap();
+    assert_eq!(body["error"], json!("incompatible_protocol"));
+    assert!(body["hint"].as_str().unwrap().contains("upgrade"));
+
+    // The node-side compat check accepts a matching hub and the shared client sends the header.
+    relay::client::check_hub_compat(&relay::client::hub_http_client(), &url, None)
+        .await
+        .unwrap();
+}

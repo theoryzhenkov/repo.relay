@@ -42,6 +42,7 @@ Operators and debugging scripts talk to the local node (override endpoint with `
 | `relay tasks` | List durable tasks for the current or specified repository | `--repo <id>` |
 | `relay ctx` | List shared context keys and summaries, or print one entry's full value | `--repo <id>`, `--key <key>` |
 | `relay tail` | Stream live events from `/ws/events` | `--agent <id>`, `--repo <id>` |
+| `relay gc` | Prune old history directly from a local database (the hub also sweeps hourly) | `--db <path>`, `--retention-days <n>`, `--dry-run` |
 
 ## Further Reading {#further-reading}
 

@@ -1,3 +1,4 @@
+use crate::config::{PROTOCOL_HEADER, PROTOCOL_VERSION, RETENTION_SWEEP_SECS};
 use crate::model::{
     AgentRecord, AgentStatus, AskWatcherRecord, ContextEntry, ContextSummary, CreateTaskRequest,
     DeliveryClass, HarnessRuntimeUpdate, HubSendMessageResult, ListMessagesQuery, ListTasksQuery,
@@ -5,11 +6,12 @@ use crate::model::{
     PendingAsk, RelayEvent, SendMessageRequest, SetContextRequest, SituationalAwareness,
     TaskRecord, UnreadWakeup, UpdateTaskRequest,
 };
-use crate::store::{Store, is_umbrella_dir, paths_disjoint};
+use crate::store::{RetentionPolicy, Store, is_umbrella_dir, paths_disjoint};
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -40,6 +42,38 @@ impl HubCore {
 
     pub fn subscribe(&self) -> broadcast::Receiver<RelayEvent> {
         self.event_tx.subscribe()
+    }
+
+    /// Run the retention sweep now and then every `RETENTION_SWEEP_SECS` in the background.
+    pub fn spawn_retention(self: &Arc<Self>, policy: RetentionPolicy) {
+        if !policy.enabled() {
+            info!("relay retention disabled (--retention-days 0); keeping all history");
+            return;
+        }
+        let core = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker =
+                tokio::time::interval(std::time::Duration::from_secs(RETENTION_SWEEP_SECS));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                let store = core.store.clone();
+                match tokio::task::spawn_blocking(move || store.gc(&policy, false)).await {
+                    Ok(Ok(report)) if report.total() > 0 => info!(
+                        messages = report.messages,
+                        message_targets = report.message_targets,
+                        agents = report.agents,
+                        ask_watchers = report.ask_watchers,
+                        tasks = report.tasks,
+                        "relay retention sweep pruned rows older than {} days",
+                        policy.retention_days
+                    ),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) => warn!(error = %err, "relay retention sweep failed"),
+                    Err(err) => warn!(error = %err, "relay retention sweep panicked"),
+                }
+            }
+        });
     }
 
     fn emit(&self, event: RelayEvent) {
@@ -390,7 +424,34 @@ pub fn build_hub_router(core: Arc<HubCore>) -> Router {
         .route("/api/context", post(api_set_context).get(api_get_context))
         .route("/api/context/list", get(api_list_context))
         .route("/ws/events", get(ws_events))
+        .layer(middleware::from_fn(require_compatible_protocol))
         .with_state(core)
+}
+
+/// Reject nodes that announce an incompatible wire protocol with a clear upgrade message.
+/// Requests without the header (older nodes, CLI tools, curl) are allowed through.
+async fn require_compatible_protocol(req: Request, next: Next) -> Response {
+    if let Some(raw) = req
+        .headers()
+        .get(PROTOCOL_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        let compatible = raw.trim().parse::<u32>().ok() == Some(PROTOCOL_VERSION);
+        if !compatible {
+            return (
+                StatusCode::UPGRADE_REQUIRED,
+                Json(serde_json::json!({
+                    "error": "incompatible_protocol",
+                    "hub_protocol": PROTOCOL_VERSION,
+                    "hub_version": env!("CARGO_PKG_VERSION"),
+                    "node_protocol": raw,
+                    "hint": "relay node and relay hub speak different protocol versions; upgrade both to the same relay release",
+                })),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
 }
 
 pub fn validate_hub_bind(
@@ -464,7 +525,12 @@ fn err_resp(err: anyhow::Error) -> Response {
 }
 
 async fn health() -> impl IntoResponse {
-    Json(serde_json::json!({ "status": "ok", "role": "hub" }))
+    Json(serde_json::json!({
+        "status": "ok",
+        "role": "hub",
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol": PROTOCOL_VERSION,
+    }))
 }
 
 async fn api_peer_set(

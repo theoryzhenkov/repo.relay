@@ -1,15 +1,23 @@
 mod agents;
 mod context;
 mod messages;
+mod retention;
 mod tasks;
 
 pub use agents::{is_umbrella_dir, paths_disjoint};
+pub use retention::{GcReport, RetentionPolicy};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+
+/// On-disk schema version stored in `PRAGMA user_version`. Bump when the schema changes so an
+/// older binary refuses to open a newer database instead of silently misreading it.
+pub const SCHEMA_VERSION: i64 = 1;
+/// Cap the WAL file at 8 MiB after checkpoints so it never grows without bound.
+const JOURNAL_SIZE_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Store {
@@ -35,9 +43,25 @@ impl Store {
     }
 
     fn init_conn(conn: Connection) -> Result<Self> {
+        let on_disk_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if on_disk_version > SCHEMA_VERSION {
+            bail!(
+                "this relay database uses schema version {on_disk_version}, but this relay binary \
+                 only understands up to {SCHEMA_VERSION}; upgrade relay (or point --db at a \
+                 different file)"
+            );
+        }
+
+        // Enable incremental auto-vacuum so pruned rows shrink the file. Switching an existing
+        // database requires a one-time VACUUM, which must run before WAL mode is enabled.
+        let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+        if auto_vacuum != 2 {
+            conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS agents (
@@ -175,6 +199,7 @@ impl Store {
         }
 
         messages::backfill_message_targets(&conn)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

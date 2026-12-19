@@ -19,6 +19,70 @@ pub enum HubBackend {
     },
 }
 
+/// HTTP client for node -> hub calls. Announces the wire protocol so an incompatible hub can
+/// refuse with a clear "upgrade relay" error instead of failing on a mismatched payload.
+pub fn hub_http_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        crate::config::PROTOCOL_HEADER,
+        reqwest::header::HeaderValue::from(crate::config::PROTOCOL_VERSION),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .user_agent(concat!("relay/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Fail fast when a remote hub speaks a different wire protocol. An unreachable hub is not an
+/// error here: the node keeps retrying, so the hub may simply start later.
+pub async fn check_hub_compat(
+    http: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+) -> Result<()> {
+    let url = format!("{}/health", base_url.trim_end_matches('/'));
+    let mut builder = http.get(&url);
+    if let Some(tok) = token {
+        builder = builder.bearer_auth(tok);
+    }
+    let Ok(resp) = builder.send().await else {
+        tracing::warn!(
+            "relay hub at {} is unreachable; will keep retrying",
+            base_url
+        );
+        return Ok(());
+    };
+    let Ok(body) = resp.json::<serde_json::Value>().await else {
+        return Ok(());
+    };
+    let hub_version = body
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("< 0.2.1");
+    match body.get("protocol").and_then(|v| v.as_u64()) {
+        Some(p) if p == u64::from(crate::config::PROTOCOL_VERSION) => Ok(()),
+        Some(p) => bail!(
+            "relay hub at {} runs relay {} (protocol {}), but this node runs relay {} (protocol {}); \
+             upgrade both to the same relay release",
+            base_url,
+            hub_version,
+            p,
+            env!("CARGO_PKG_VERSION"),
+            crate::config::PROTOCOL_VERSION
+        ),
+        None => {
+            tracing::warn!(
+                "relay hub at {} predates protocol versioning ({}); upgrade it to relay {}",
+                base_url,
+                hub_version,
+                env!("CARGO_PKG_VERSION")
+            );
+            Ok(())
+        }
+    }
+}
+
 impl HubBackend {
     pub fn mode_str(&self) -> &'static str {
         match self {

@@ -1090,6 +1090,10 @@ fn spawn_remote_ws_bridge(
                 {
                     req.headers_mut().insert("Authorization", val);
                 }
+                req.headers_mut().insert(
+                    crate::config::PROTOCOL_HEADER,
+                    WsHeaderValue::from(crate::config::PROTOCOL_VERSION),
+                );
                 req
             });
 

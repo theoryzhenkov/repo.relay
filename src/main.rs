@@ -1,15 +1,16 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use relay::cli::CliClient;
+use relay::client::{check_hub_compat, hub_http_client};
 use relay::config::{
-    DEFAULT_HUB_PORT, DEFAULT_NODE_PORT, default_db_path, default_host_name,
-    default_node_state_path,
+    DEFAULT_HUB_PORT, DEFAULT_NODE_PORT, DEFAULT_RETENTION_DAYS, default_db_path,
+    default_host_name, default_node_state_path,
 };
 use relay::hub::{HubCore, serve_hub_with_options, validate_hub_bind};
 use relay::mcp_stdio::run_mcp_stdio;
 use relay::model::WakeTarget;
 use relay::node::{HubBackend, NodeState, serve_node};
-use relay::store::Store;
+use relay::store::{RetentionPolicy, Store};
 use relay::t3code::{T3CodeBridgeConfig, run_t3code_bridge};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -42,6 +43,9 @@ enum Commands {
         /// Allow binding to a non-loopback address without --token / RELAY_TOKEN (insecure).
         #[arg(long, env = "RELAY_ALLOW_UNAUTHENTICATED")]
         allow_unauthenticated: bool,
+        /// Prune messages and long-silent agents older than this many days (0 keeps everything).
+        #[arg(long, env = "RELAY_RETENTION_DAYS", default_value_t = DEFAULT_RETENTION_DAYS)]
+        retention_days: i64,
     },
     /// Run a local Node daemon (Streamable HTTP MCP + local job runner + wakeup adapters).
     Node {
@@ -71,6 +75,20 @@ enum Commands {
         /// Arguments passed to --wake-cmd (supports {agent_id}, {event_kind}, {summary}).
         #[arg(long)]
         wake_arg: Vec<String>,
+        /// In --standalone mode, prune messages and long-silent agents older than this many days
+        /// (0 keeps everything). Ignored when connected to a remote hub.
+        #[arg(long, env = "RELAY_RETENTION_DAYS", default_value_t = DEFAULT_RETENTION_DAYS)]
+        retention_days: i64,
+    },
+    /// Prune old history from a local relay database (the hub also does this hourly).
+    Gc {
+        #[arg(long, env = "RELAY_DB_PATH")]
+        db: Option<PathBuf>,
+        #[arg(long, env = "RELAY_RETENTION_DAYS", default_value_t = DEFAULT_RETENTION_DAYS)]
+        retention_days: i64,
+        /// Only report what would be removed.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List agents registered in the hub.
     Peers {
@@ -188,6 +206,7 @@ async fn main() -> Result<()> {
             db,
             token,
             allow_unauthenticated,
+            retention_days,
         } => {
             let addr: SocketAddr = bind.parse()?;
             let token = token.filter(|t| !t.trim().is_empty());
@@ -195,6 +214,7 @@ async fn main() -> Result<()> {
             let db_path = db.unwrap_or_else(default_db_path);
             let store = Store::open(&db_path)?;
             let core = Arc::new(HubCore::new(store, token));
+            core.spawn_retention(RetentionPolicy::new(retention_days));
             serve_hub_with_options(core, addr, allow_unauthenticated).await?;
         }
         Commands::Node {
@@ -207,6 +227,7 @@ async fn main() -> Result<()> {
             wake_webhook,
             wake_cmd,
             wake_arg,
+            retention_days,
         } => {
             let host = host.unwrap_or_else(default_host_name);
             let default_wake = if let Some(url) = wake_webhook {
@@ -227,16 +248,20 @@ async fn main() -> Result<()> {
                 (true, _) | (false, None) => {
                     let db_path = db.unwrap_or_else(default_db_path);
                     let store = Store::open(&db_path)?;
-                    HubBackend::Embedded(Arc::new(HubCore::new(store, None)))
+                    let core = Arc::new(HubCore::new(store, None));
+                    core.spawn_retention(RetentionPolicy::new(retention_days));
+                    HubBackend::Embedded(core)
                 }
                 (false, Some(base_url)) => {
                     if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
                         bail!("--hub must start with http:// or https://");
                     }
+                    let http = hub_http_client();
+                    check_hub_compat(&http, &base_url, token.as_deref()).await?;
                     HubBackend::Remote {
                         base_url,
                         token,
-                        http: reqwest::Client::new(),
+                        http,
                     }
                 }
             };
@@ -252,6 +277,16 @@ async fn main() -> Result<()> {
         }
         Commands::Peers { node, repo, all } => {
             CliClient::new(node).peers(repo.as_deref(), all).await?;
+        }
+        Commands::Gc {
+            db,
+            retention_days,
+            dry_run,
+        } => {
+            let db_path = db.unwrap_or_else(default_db_path);
+            let store = Store::open(&db_path)?;
+            let report = store.gc(&RetentionPolicy::new(retention_days), dry_run)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Commands::Send {
             to,
