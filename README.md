@@ -60,6 +60,14 @@ Every event is stamped with a single `DeliveryClass` (`observe`, `passive_alert`
 
 ## Install
 
+### Homebrew (macOS, Linux)
+
+```sh
+brew install theoryzhenkov/tap/relay
+brew upgrade relay        # later, to update
+brew services start relay # optional: run `relay node --standalone` in the background
+```
+
 ### Cargo
 
 ```sh
