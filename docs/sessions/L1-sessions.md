@@ -1,0 +1,57 @@
+---
+scope: L1
+summary: "Sessions: opt-in join, identity only from session credentials, resume after restarts, and mesh and scoped tokens with regex scopes."
+depends:
+  - docs/L0-relay#boundary@c9445b3b6e5b
+---
+
+# Sessions
+
+A session is one running agent that has joined relay. Joining is the agent's own call; no hook, plugin, or harness sync registers agents. A session's identity comes only from the credential it presents, and what it may read and write comes from the token it joined with.
+
+## Joining {#joining}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| join-explicit | MUST | A session exists only after the agent calls `join`; nothing else creates sessions. |
+| join-records | MUST | `join` records the session's host and optionally a summary and status; relay interprets none of them. |
+| join-idempotent | MUST | Calling `join` with an existing session credential updates that session instead of creating another. |
+| join-no-watch | MUST | Joining creates no watches; a session receives no deliveries until it creates one. |
+| leave-ends | MUST | `leave` ends the session, releases its holds, and cancels its watches. |
+| last-seen | MUST | Every request updates the session's `last_seen`; sessions silent for longer than `sessions.inactive_after` are listed as inactive and nothing else changes. |
+
+An agent that never joins is simply absent, which is a normal state. A joined session without watches is present and addressable: messages to it are stored, and senders are told nobody is listening. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)). A session ends when it leaves or when retention prunes it after long silence.
+
+## Identity {#identity}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| id-credential | MUST | relay determines the acting session only from the session credential presented with a request. |
+| id-arg-rejected | MUST | A request field naming a different acting session is rejected; it never changes who acts. |
+| credential-secret | MUST | A session credential is a random secret returned only to the joining session; listings show only the public session id. |
+| credential-bind | MUST | `join` binds the session to the MCP connection it was called on; later calls on that connection act as the session. |
+| credential-resume | MUST | Calling `join` with a known session credential after a reconnect or harness restart resumes that session with its holds and watches. |
+| credential-node | MUST | A session credential works only at the node that issued it. |
+
+`join` returns the credential, so it stays in the agent's own transcript. After a restart the agent calls `join` with it and carries on; if it does not, it returns as a new session without its holds and watches. The `relay` CLI reads the credential from `RELAY_SESSION`.
+
+## Tokens and scopes {#tokens}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| token-join | MUST | `join` requires a token, given in the call or configured on the connection, and the session's authority for its whole life is that token's scope within the [node's scope](../topology/L1-topology.md#nodes). |
+| token-mesh | MUST | A mesh token grants read and write on everything in the mesh. |
+| token-scoped | MUST | A scoped token lists read and write patterns over `<collection>/<key>`, in the hold pattern language; requests for keys they do not match fail. |
+| token-mint | MUST | A token can mint only tokens whose patterns match nothing its own patterns do not. |
+| token-hold | MUST | Taking or breaking a hold requires write patterns that match every handle the hold's pattern matches. |
+
+Scope checks against concrete keys are plain matches. Checks that one pattern lies inside another, needed only for minting and for holds under a scoped token, compare automata and stay cheap because patterns are short.
+
+One mesh is one trust domain. Sessions with the mesh token can read each other's messages and state, and relay offers no privacy between them, because those agents can already read the same user's files. Isolation comes from scoped tokens. A sandboxed reviewer could join with
+
+```
+read:  inbox/@pr-review, state/review/.*
+write: inbox/@milo, state/review/.*
+```
+
+and reach nothing else through relay. Whoever launches an agent (an orchestrator, an Events client, or a person running `relay token mint`) mints its token, and the agent cannot widen it.

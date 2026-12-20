@@ -1,0 +1,51 @@
+---
+scope: L1
+summary: "Handles and holds: any string is an address; a hold is a regex pattern with a required context; every take succeeds and returns its collisions, and the taker coordinates."
+depends:
+  - docs/sessions/L1-sessions#joining@109dbc01a649
+  - docs/sessions/L1-sessions#tokens@0321a70556a6
+---
+
+# Handles
+
+A handle is an address: a name such as `@nora`, a responsibility such as `task:42`, a file such as `path:repo.relay/src/hub.rs`, or a resource such as `deploy:tars`. relay gives handles no meaning. A hold is a session's statement that it is working on every handle a pattern matches, with a context saying why. Taking a hold always succeeds and returns the other sessions' overlapping holds, and coordinating with them is the taker's job.
+
+## Handles {#handles}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| handle-string | MUST | A handle is a string of at most `limits.handle_bytes` bytes, and relay interprets no part of it. |
+| handle-implicit | MUST | A handle exists as soon as it is held or addressed; there is no creation step. |
+| handle-session | MUST | Every session holds `session:<id>` for its whole life; that hold cannot be released or broken. |
+
+Naming is convention: `@<name>` for a chosen name, `task:<id>` for whoever works on a task, `path:<repo>/<file>` with the repository named the same in every clone, `dir:<host>/<path>` for a working directory, `deploy:<target>`, `cpu:<host>`. A person holds `@<name>` too. Working copies need nothing more: a session working in a directory holds its `dir:` handle, and before editing an area it holds the matching `path:` pattern.
+
+## Patterns {#patterns}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| pattern-regex | MUST | A pattern is a regular expression that must match a whole string; a hold covers exactly the handles its pattern matches. |
+| pattern-regular | MUST | Patterns using backreferences, lookaround, or word boundaries are rejected. |
+| pattern-size | MUST | Patterns longer than `holds.pattern_max_bytes` are rejected. |
+| pattern-overlap | MUST | Two patterns overlap when at least one string matches both, and relay decides this exactly. |
+
+relay decides overlap by walking both patterns' automata together; the cost is roughly the product of their sizes, and the walk yields an example string both match. A literal such as `deploy:tars` covers only itself, so a hold meant to cover what lies below it says so: `deploy:tars(/.*)?`. Watch selectors and token scopes use the same patterns.
+
+## Holds {#holds}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| hold-context | MUST | Every hold carries a context of 1 to `holds.context_max_bytes` bytes, written by the taker. |
+| hold-take | MUST | Taking a hold always succeeds. |
+| hold-collisions | MUST | A take returns `collisions`: each other session holding a pattern that overlaps a new one, with its id, handles, summary, and `last_seen`, and each overlapping hold's pattern, context, take time, and an example handle both cover. |
+| hold-complete | MUST | The reply to a take says whether its collisions are complete, which they are only when the node was [connected and caught up](../topology/L1-topology.md#sync). |
+| hold-retake | MUST | Taking a pattern the session already holds replaces its context and returns the current collisions. |
+| hold-no-notify | MUST | relay tells no other session about a take. |
+| hold-release | MUST | A release names a pattern and ends every hold of the caller whose pattern overlaps it. |
+| hold-break | MUST | A session with write scope can end another session's hold by naming that session and the pattern; the reply carries the broken hold's context. |
+| hold-no-expiry | MUST | Holds never expire on a timer; they end when released, broken, or when the holding session ends. |
+| hold-logged | MUST | Every take, release, and break is a change log entry in collection `hold`, keyed by the pattern and naming the actor. |
+| hold-no-watch | MUST | Taking a hold creates no watch. |
+| hold-no-transfer | MUST | There is no transfer operation. |
+
+The context says why the session holds the pattern, what it intends, and when it expects to release. A collision makes the taker responsible for coordinating: it reads the other holders' contexts and decides whether to message them, open a thread, wait, narrow its own hold, or go ahead. Existing holders hear from the taker, or see the collision when they look. relay enforces nothing, so a second session can hold `@nora`; it learns about the first when it takes the name and should choose another, and if it does not, messages to `@nora` reach both. A holder that goes silent keeps its holds, and its `last_seen` in the collision tells the next agent whether breaking them is reasonable.
