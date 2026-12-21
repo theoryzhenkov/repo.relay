@@ -1,0 +1,41 @@
+# Default limits for relay. The binary embeds this file; an operator's file
+# (`relay node --config <path>`) overrides single keys. Unknown keys are rejected.
+
+[sessions]
+# Sessions silent for longer than this are listed as inactive.
+inactive_after = "30m"
+
+[limits]
+# Longest handle a message can be sent to.
+handle_bytes = 512
+# Longest one-line summary on a session, state entry, or message.
+summary_bytes = 200
+
+[holds]
+# Longest pattern in a hold, a watch, or a token scope.
+pattern_max_bytes = 512
+# Largest automaton a pattern may compile to; bounds the cost of overlap checks.
+pattern_max_dfa_bytes = 1048576
+# Longest context on a hold.
+context_max_bytes = 2000
+
+[events]
+# How often an open push stream looks for new deliveries. rmcp's floor is 1s;
+# a shorter interval has no effect.
+check_interval = "1s"
+
+[jobs]
+# How much of a job's output `relay run` publishes.
+output_tail_bytes = 8192
+
+[retention]
+# Change log entries, messages, and silent sessions older than this are pruned.
+window = "14d"
+
+[node]
+# Longest pause between attempts to reach the hub.
+reconnect_backoff_max = "30s"
+
+[sync]
+# How far ahead of the hub's clock an entry's revision may be.
+max_clock_skew = "5m"

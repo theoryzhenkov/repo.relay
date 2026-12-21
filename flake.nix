@@ -22,17 +22,22 @@
         let
           relay = pkgs.rustPlatform.buildRustPackage {
             pname = "relay";
-            version = "0.2.1";
+            version = "0.3.0";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./Cargo.toml
                 ./Cargo.lock
+                ./config
                 ./src
                 ./tests
               ];
             };
-            cargoLock.lockFile = ./Cargo.lock;
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+              # rmcp comes from git until rust-sdk PR #1489 merges.
+              allowBuiltinFetchGit = true;
+            };
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.sqlite ];
             # Integration tests bind localhost sockets and spawn /bin/sh; keep Nix sandbox check clean.

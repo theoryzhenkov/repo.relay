@@ -1,0 +1,171 @@
+//! A node on a free port with its own state directory, and raw clients for it.
+
+// Each test binary uses a different part of this module.
+#![allow(dead_code)]
+
+use std::{path::Path, time::Duration};
+
+use futures_util::StreamExt;
+use relay::{config::Config, node::Node};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+pub struct TestNode {
+    pub url: String,
+    pub token: String,
+    pub dir: TempDir,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl TestNode {
+    pub async fn start() -> Self {
+        Self::start_in(TempDir::new().unwrap()).await
+    }
+
+    pub async fn start_in(dir: TempDir) -> Self {
+        let node = Node::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            dir.path(),
+            Config::load(None).unwrap(),
+        )
+        .await
+        .unwrap();
+        let url = format!("http://{}", node.address().unwrap());
+        let token = std::fs::read_to_string(relay::node::token_path(dir.path())).unwrap();
+        let task = tokio::spawn(async move { node.serve().await.unwrap() });
+        Self {
+            url,
+            token,
+            dir,
+            task,
+        }
+    }
+
+    /// Stops the node and starts another on the same state directory.
+    pub async fn restart(self) -> Self {
+        self.task.abort();
+        let _ = self.task.await;
+        Self::start_in(self.dir).await
+    }
+
+    /// A client whose connection has not joined yet.
+    pub fn client(&self, connection: &str) -> Client {
+        Client {
+            url: format!("{}/mcp", self.url),
+            token: self.token.clone(),
+            connection: Some(connection.to_owned()),
+        }
+    }
+
+    pub async fn joined(&self, connection: &str) -> Client {
+        let client = self.client(connection);
+        client.ok("join", json!({})).await;
+        client
+    }
+
+    pub fn database(&self) -> std::path::PathBuf {
+        Path::new(self.dir.path()).join("relay.db")
+    }
+}
+
+#[derive(Clone)]
+pub struct Client {
+    pub url: String,
+    pub token: String,
+    pub connection: Option<String>,
+}
+
+impl Client {
+    pub fn post(&self, method: &str, mut params: Value) -> reqwest::RequestBuilder {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let mut request = reqwest::Client::new()
+            .post(&self.url)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", method)
+            .bearer_auth(&self.token)
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}));
+        if let Some(name) = params["name"].as_str() {
+            request = request.header("mcp-name", name);
+        }
+        if let Some(connection) = &self.connection {
+            request = request.header("relay-connection", connection);
+        }
+        request
+    }
+
+    /// Sends one request and returns the whole JSON-RPC response.
+    pub async fn rpc(&self, method: &str, params: Value) -> Value {
+        let response = self.post(method, params).send().await.unwrap();
+        response.json().await.unwrap()
+    }
+
+    pub async fn call(&self, tool: &str, args: Value) -> Value {
+        let response = self
+            .rpc("tools/call", json!({"name": tool, "arguments": args}))
+            .await;
+        match response["result"]["structuredContent"].clone() {
+            Value::Null => response["error"].clone(),
+            result => result,
+        }
+    }
+
+    /// Calls a tool that must succeed.
+    pub async fn ok(&self, tool: &str, args: Value) -> Value {
+        let result = self.call(tool, args.clone()).await;
+        assert!(
+            result.get("error").is_none() && result.get("code").is_none(),
+            "{tool} {args}: {result}"
+        );
+        result
+    }
+
+    /// Opens a push stream and returns its frames as they arrive.
+    pub async fn stream(&self, cursor: Option<&str>) -> Frames {
+        let mut params = json!({"name": "relay.delivery"});
+        if let Some(cursor) = cursor {
+            params["cursor"] = json!(cursor);
+        }
+        let response = self.post("events/stream", params).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        Frames {
+            body: Box::pin(response.bytes_stream()),
+            buffer: String::new(),
+        }
+    }
+}
+
+pub struct Frames {
+    body: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = reqwest::Result<axum::body::Bytes>> + Send>,
+    >,
+    buffer: String,
+}
+
+impl Frames {
+    /// The next notification with this method, skipping others.
+    pub async fn next(&mut self, method: &str) -> Value {
+        let find = async {
+            loop {
+                while let Some(end) = self.buffer.find('\n') {
+                    let line: String = self.buffer.drain(..=end).collect();
+                    if let Some(data) = line.strip_prefix("data:")
+                        && let Ok(frame) = serde_json::from_str::<Value>(data.trim())
+                        && frame["method"] == method
+                    {
+                        return frame["params"].clone();
+                    }
+                }
+                let chunk = self.body.next().await.expect("stream ended").unwrap();
+                self.buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), find)
+            .await
+            .unwrap_or_else(|_| panic!("no {method} frame"))
+    }
+}

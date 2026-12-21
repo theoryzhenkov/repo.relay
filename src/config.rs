@@ -1,54 +1,158 @@
-use std::path::PathBuf;
+//! Limits and durations. Their values live only in `config/relay.default.toml`.
 
-pub const DEFAULT_HUB_PORT: u16 = 7420;
-pub const DEFAULT_NODE_PORT: u16 = 7421;
-pub const DEFAULT_WAIT_MS: u64 = 1500;
-pub const MAX_WAIT_MS: u64 = 5000;
-/// Peers not seen for longer than this are excluded from WORKSPACE_BUSY warnings.
-pub const PEER_ACTIVE_TTL_SECS: i64 = 900;
+use std::{path::Path, time::Duration};
 
-/// Hub <-> node wire protocol version. Bump only on incompatible REST/WS changes.
-pub const PROTOCOL_VERSION: u32 = 1;
-/// Header nodes send so a hub can reject incompatible peers with a clear error.
-pub const PROTOCOL_HEADER: &str = "x-relay-protocol";
-/// Default retention window for messages and stale agents (0 disables pruning).
-pub const DEFAULT_RETENTION_DAYS: i64 = 30;
-/// How often the hub runs its retention sweep.
-pub const RETENTION_SWEEP_SECS: u64 = 3600;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Deserializer};
 
-pub fn default_host_name() -> String {
-    hostname::get()
-        .ok()
-        .and_then(|s| s.into_string().ok())
-        .map(|s| s.split('.').next().unwrap_or(&s).to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "localhost".to_string())
+const DEFAULT: &str = include_str!("../config/relay.default.toml");
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub sessions: Sessions,
+    pub limits: Limits,
+    pub holds: Holds,
+    pub events: Events,
+    pub jobs: Jobs,
+    pub retention: Retention,
+    pub node: Node,
+    pub sync: Sync,
 }
 
-pub fn default_db_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
-        return PathBuf::from(xdg).join("relay").join("hub.db");
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("relay")
-            .join("hub.db");
-    }
-    PathBuf::from("./relay-hub.db")
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sessions {
+    #[serde(deserialize_with = "duration")]
+    pub inactive_after: Duration,
 }
 
-pub fn default_node_state_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
-        return PathBuf::from(xdg).join("relay").join("node-sessions.json");
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub handle_bytes: usize,
+    pub summary_bytes: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Holds {
+    pub pattern_max_bytes: usize,
+    pub pattern_max_dfa_bytes: usize,
+    pub context_max_bytes: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Events {
+    #[serde(deserialize_with = "duration")]
+    pub check_interval: Duration,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jobs {
+    pub output_tail_bytes: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retention {
+    #[serde(deserialize_with = "duration")]
+    pub window: Duration,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    #[serde(deserialize_with = "duration")]
+    pub reconnect_backoff_max: Duration,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sync {
+    #[serde(deserialize_with = "duration")]
+    pub max_clock_skew: Duration,
+}
+
+fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    humantime::parse_duration(&text).map_err(serde::de::Error::custom)
+}
+
+impl Config {
+    /// The shipped defaults, with the keys of the operator's file laid over them.
+    pub fn load(operator_file: Option<&Path>) -> Result<Self> {
+        let overrides = match operator_file {
+            Some(path) => std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read config {}", path.display()))?,
+            None => String::new(),
+        };
+        Self::with_overrides(&overrides)
     }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("relay")
-            .join("node-sessions.json");
+
+    pub fn with_overrides(overrides: &str) -> Result<Self> {
+        let mut merged: toml::Table = DEFAULT.parse().context("invalid default config")?;
+        overlay(&mut merged, overrides.parse().context("invalid config")?);
+        merged.try_into().context("invalid config")
     }
-    PathBuf::from("./relay-node-sessions.json")
+}
+
+fn overlay(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(over)) => overlay(base, over),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec: docs/topology/L1-topology#config-override
+    #[test]
+    fn operator_file_overrides_single_keys_and_unknown_keys_fail() {
+        let shipped = Config::load(None).unwrap();
+        let config = Config::with_overrides("[limits]\nsummary_bytes = 7").unwrap();
+        assert_eq!(config.limits.summary_bytes, 7);
+        assert_eq!(config.limits.handle_bytes, shipped.limits.handle_bytes);
+        for unknown in ["[limits]\nsumary_bytes = 7", "[limit]\nx = 1", "x = 1"] {
+            assert!(Config::with_overrides(unknown).is_err(), "{unknown}");
+        }
+    }
+
+    // spec: docs/topology/L1-topology#config-keys
+    // spec: docs/topology/L1-topology#config-shipped
+    #[test]
+    fn every_key_comes_from_the_shipped_file() {
+        // Removing any key from the shipped file must break loading: there is
+        // no second default in the code.
+        let shipped: toml::Table = DEFAULT.parse().unwrap();
+        for (section, keys) in &shipped {
+            for key in keys.as_table().unwrap().keys() {
+                let mut without = shipped.clone();
+                without[section].as_table_mut().unwrap().remove(key);
+                assert!(without.try_into::<Config>().is_err(), "{section}.{key}");
+            }
+        }
+        for key in [
+            "sessions.inactive_after",
+            "limits.handle_bytes",
+            "limits.summary_bytes",
+            "holds.pattern_max_bytes",
+            "holds.context_max_bytes",
+            "jobs.output_tail_bytes",
+            "retention.window",
+            "node.reconnect_backoff_max",
+            "sync.max_clock_skew",
+        ] {
+            let (section, key) = key.split_once('.').unwrap();
+            assert!(shipped[section].get(key).is_some(), "{section}.{key}");
+        }
+    }
 }

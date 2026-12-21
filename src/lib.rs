@@ -1,13 +1,8 @@
-pub mod cli;
-pub mod client;
+//! relay records facts about coding agents and routes changes to those watching.
+
 pub mod config;
-pub mod hub;
 pub mod mcp;
-pub mod mcp_stdio;
-pub mod model;
 pub mod node;
-pub mod repo;
-pub mod runner;
+pub mod pattern;
+pub mod rev;
 pub mod store;
-pub mod t3code;
-pub mod wake;

@@ -1,0 +1,331 @@
+//! Sessions, the secrets that act as them, and token scopes.
+
+use rusqlite::{OptionalExtension, params};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Error, Result, Tx, hash, iso, secret};
+
+/// Patterns over `<collection>/<key>` that a token may read and write.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    #[serde(default)]
+    pub read: Vec<String>,
+    #[serde(default)]
+    pub write: Vec<String>,
+}
+
+impl Scope {
+    pub fn mesh() -> Self {
+        let everything = || vec!["(?s).*".to_owned()];
+        Self {
+            read: everything(),
+            write: everything(),
+        }
+    }
+}
+
+/// The session a request acts as.
+pub struct Session {
+    pub id: String,
+    pub scope: Scope,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Join {
+    /// Token that sets what the session may read and write. Not needed when the connection carries one or when resuming.
+    pub token: Option<String>,
+    /// Credential from an earlier `join`, to resume that session.
+    pub credential: Option<String>,
+    /// One line shown to other sessions.
+    pub summary: Option<String>,
+    /// One line shown to other sessions; relay does not interpret it.
+    pub status: Option<String>,
+}
+
+impl Tx<'_> {
+    pub(super) fn join(
+        &mut self,
+        connection: Option<&str>,
+        connection_token: Option<&str>,
+        args: Join,
+    ) -> Result<(Value, String)> {
+        let connection = connection.ok_or_else(|| {
+            Error::Refused("the client sent no Relay-Connection header to bind a session to".into())
+        })?;
+        for text in [&args.summary, &args.status].into_iter().flatten() {
+            self.summary(text)?;
+        }
+        let existing = match &args.credential {
+            Some(credential) => Some(self.session_with(credential)?.ok_or_else(|| {
+                Error::Refused(
+                    "unknown credential: that session ended or belongs to another node".into(),
+                )
+            })?),
+            None => self.session_with(connection)?,
+        };
+        let (id, resumed) = match existing {
+            Some(session) => (session.id, true),
+            None => {
+                let scope = self.token_scope(args.token.as_deref().or(connection_token))?;
+                let id = Uuid::new_v4().simple().to_string()[..12].to_owned();
+                self.db.execute(
+                    "INSERT INTO sessions (id, scope, last_seen) VALUES (?, ?, ?)",
+                    params![id, serde_json::to_string(&scope)?, self.now],
+                )?;
+                (id, false)
+            }
+        };
+        self.touch(&id)?;
+        self.bind(connection, &id)?;
+        let credential = match args.credential {
+            Some(credential) => credential,
+            None => {
+                let credential = secret();
+                self.bind(&credential, &id)?;
+                credential
+            }
+        };
+
+        let before = self.session_data(&id)?;
+        let keep = |new: Option<String>, field: &str| match new {
+            Some(new) => json!(new),
+            None => before[field].clone(),
+        };
+        let summary = keep(args.summary, "summary");
+        let data = json!({
+            "action": "join",
+            "host": self.host,
+            "summary": summary,
+            "status": keep(args.status, "status"),
+            "joined_at": match &before["joined_at"] {
+                Value::Null => json!(iso(self.now)),
+                joined_at => joined_at.clone(),
+            },
+        });
+        self.write(
+            &id,
+            "session",
+            &id,
+            summary.as_str().unwrap_or("join"),
+            None,
+            data,
+        )?;
+        Ok((
+            json!({"session": id, "credential": credential, "resumed": resumed}),
+            id,
+        ))
+    }
+
+    pub fn leave(&mut self, me: &Session) -> Result<Value> {
+        let released = self.end_session(&me.id, "leave")?;
+        Ok(json!({"left": me.id, "released": released}))
+    }
+
+    /// Ends a session: its holds are released, and its watches, queue, and
+    /// secrets go with it.
+    pub(super) fn end_session(&mut self, id: &str, action: &str) -> Result<Vec<String>> {
+        let holds = self.holds_of(id)?;
+        for hold in &holds {
+            self.end_hold(id, id, &hold.key, "release")?;
+        }
+        self.write(id, "session", id, action, None, json!({"action": action}))?;
+        self.db.execute(
+            "DELETE FROM current WHERE collection = 'watch' AND holder = ?",
+            [id],
+        )?;
+        self.db.execute("DELETE FROM sessions WHERE id = ?", [id])?;
+        self.patterns.clear();
+        Ok(holds.into_iter().map(|hold| hold.key).collect())
+    }
+
+    pub fn session_observe(&mut self, me: &Session, id: Option<&str>) -> Result<Value> {
+        if let Some(id) = id {
+            self.require_read(&me.scope, "session", id)?;
+            let mut session = self.describe(id)?;
+            session["holds"] = self
+                .holds_of(id)?
+                .iter()
+                .map(super::holds::hold_json)
+                .collect();
+            return Ok(json!({"sessions": [session]}));
+        }
+        let mut sessions = Vec::new();
+        for entry in self.current("session")? {
+            if self.may_read(&me.scope, "session", &entry.key)? {
+                sessions.push(self.describe(&entry.key)?);
+            }
+        }
+        Ok(json!({"sessions": sessions}))
+    }
+
+    fn describe(&self, id: &str) -> Result<Value> {
+        let last_seen: u64 = self
+            .db
+            .query_row("SELECT last_seen FROM sessions WHERE id = ?", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .ok_or_else(|| Error::Refused(format!("no session `{id}`")))?;
+        let data = self.session_data(id)?;
+        let silent = u128::from(self.now.saturating_sub(last_seen));
+        Ok(json!({
+            "session": id,
+            "host": data["host"],
+            "summary": data["summary"],
+            "status": data["status"],
+            "joined_at": data["joined_at"],
+            "last_seen": iso(last_seen),
+            "active": silent <= self.config.sessions.inactive_after.as_millis(),
+        }))
+    }
+
+    pub(super) fn session_data(&self, id: &str) -> Result<Value> {
+        let entries = self.entries(
+            "FROM current WHERE collection = 'session' AND key = ?",
+            [id],
+        )?;
+        Ok(entries
+            .into_iter()
+            .next()
+            .map_or(Value::Null, |entry| entry.data))
+    }
+
+    pub(super) fn last_seen(&self, id: &str) -> Result<String> {
+        Ok(iso(self.db.query_row(
+            "SELECT last_seen FROM sessions WHERE id = ?",
+            [id],
+            |row| row.get(0),
+        )?))
+    }
+
+    pub(super) fn session_ids(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .db
+            .prepare_cached("SELECT id FROM sessions ORDER BY rowid")?;
+        let ids = statement.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn session_on(&self, connection: Option<&str>) -> Result<Session> {
+        connection
+            .map(|connection| self.session_with(connection))
+            .transpose()?
+            .flatten()
+            .ok_or(Error::NotJoined)
+    }
+
+    fn session_with(&self, secret: &str) -> Result<Option<Session>> {
+        let row: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT id, scope FROM sessions
+                 WHERE id = (SELECT session FROM connections WHERE hash = ?)",
+                [hash(secret)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(id, scope)| {
+            Ok(Session {
+                id,
+                scope: serde_json::from_str(&scope)?,
+            })
+        })
+        .transpose()
+    }
+
+    fn bind(&self, secret: &str, session: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO connections (hash, session) VALUES (?, ?)",
+            [&hash(secret), session],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn touch(&self, id: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE sessions SET last_seen = ? WHERE id = ?",
+            params![self.now, id],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn token_scope(&self, token: Option<&str>) -> Result<Scope> {
+        let token = token.ok_or_else(|| Error::Refused("a token is required".into()))?;
+        let scope: String = self
+            .db
+            .query_row(
+                "SELECT scope FROM tokens WHERE hash = ?",
+                [hash(token)],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Refused("unknown token".into()))?;
+        Ok(serde_json::from_str(&scope)?)
+    }
+
+    pub(super) fn mint(&mut self, own: &Scope, scope: &Scope) -> Result<String> {
+        for (what, own, new) in [
+            ("read", &own.read, &scope.read),
+            ("write", &own.write, &scope.write),
+        ] {
+            let wider = self.stored(own)?;
+            // Compiled together too, because that is how requests will use them.
+            self.stored(new)?;
+            for source in new {
+                if let Some(example) = self.compile(source)?.escapes("", &wider) {
+                    return Err(Error::Refused(format!(
+                        "{what} pattern `{source}` matches `{example}`, which the minting token cannot {what}"
+                    )));
+                }
+            }
+        }
+        let token = secret();
+        self.db.execute(
+            "INSERT INTO tokens (hash, scope) VALUES (?, ?)",
+            [&hash(&token), &serde_json::to_string(scope)?],
+        )?;
+        Ok(token)
+    }
+
+    pub(super) fn may_read(&mut self, scope: &Scope, collection: &str, key: &str) -> Result<bool> {
+        Ok(self
+            .stored(&scope.read)?
+            .matches(&format!("{collection}/{key}")))
+    }
+
+    pub(super) fn require_read(
+        &mut self,
+        scope: &Scope,
+        collection: &str,
+        key: &str,
+    ) -> Result<()> {
+        if self.may_read(scope, collection, key)? {
+            return Ok(());
+        }
+        Err(Error::Refused(format!(
+            "this session's token cannot read `{collection}/{key}`"
+        )))
+    }
+
+    pub(super) fn require_write(
+        &mut self,
+        scope: &Scope,
+        collection: &str,
+        key: &str,
+    ) -> Result<()> {
+        if self
+            .stored(&scope.write)?
+            .matches(&format!("{collection}/{key}"))
+        {
+            return Ok(());
+        }
+        Err(Error::Refused(format!(
+            "this session's token cannot write `{collection}/{key}`"
+        )))
+    }
+}

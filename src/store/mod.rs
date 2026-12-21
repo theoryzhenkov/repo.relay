@@ -1,225 +1,520 @@
-mod agents;
-mod context;
+//! The node's durable store: one change log, and the tables derived from it.
+//!
+//! Every write becomes an [`Entry`]. [`Tx::write`] stamps it with a revision and
+//! [`Tx::apply`] stores it, updates current values, and queues deliveries, all
+//! in the transaction of the request that caused it.
+
+mod deliveries;
+mod holds;
 mod messages;
 mod retention;
-mod tasks;
+mod sessions;
+mod state;
+mod watches;
 
-pub use agents::{is_umbrella_dir, paths_disjoint};
-pub use retention::{GcReport, RetentionPolicy};
+use std::{collections::HashMap, path::Path, sync::Arc, sync::Mutex};
 
-use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
-use rusqlite::Connection;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
+use uuid::Uuid;
 
-/// On-disk schema version stored in `PRAGMA user_version`. Bump when the schema changes so an
-/// older binary refuses to open a newer database instead of silently misreading it.
-pub const SCHEMA_VERSION: i64 = 1;
-/// Cap the WAL file at 8 MiB after checkpoints so it never grows without bound.
-const JOURNAL_SIZE_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
+use crate::{config::Config, pattern::Pattern, rev};
 
-#[derive(Clone)]
-pub struct Store {
-    pub(crate) conn: Arc<Mutex<Connection>>,
+pub use deliveries::{Batch, Delivery};
+pub use holds::{Break, HoldSet, Take};
+pub use messages::{Kind, Send};
+pub use sessions::{Join, Scope, Session};
+pub use state::StateSet;
+pub use watches::{Collection, Mode, NewWatch, WatchSet};
+
+const SCHEMA: &str = include_str!("schema.sql");
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("not joined: this connection has no session; call `join` first")]
+    NotJoined,
+    /// The request is invalid or not allowed; the text is for the caller.
+    #[error("{0}")]
+    Refused(String),
+    #[error("storage failure")]
+    Storage(#[from] rusqlite::Error),
 }
 
-impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create db dir {}", parent.display()))?;
-        }
-        let conn = Connection::open(path)
-            .with_context(|| format!("failed to open sqlite db at {}", path.display()))?;
-        Self::init_conn(conn)
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
     }
+}
 
-    pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
-        Self::init_conn(conn)
+impl From<serde_json::Error> for Error {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Storage(rusqlite::Error::ToSqlConversionFailure(error.into()))
     }
+}
 
-    fn init_conn(conn: Connection) -> Result<Self> {
-        let on_disk_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if on_disk_version > SCHEMA_VERSION {
-            bail!(
-                "this relay database uses schema version {on_disk_version}, but this relay binary \
-                 only understands up to {SCHEMA_VERSION}; upgrade relay (or point --db at a \
-                 different file)"
-            );
-        }
+pub type Result<T> = std::result::Result<T, Error>;
 
-        // Enable incremental auto-vacuum so pruned rows shrink the file. Switching an existing
-        // database requires a one-time VACUUM, which must run before WAL mode is enabled.
-        let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
-        if auto_vacuum != 2 {
-            conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
-        }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
-        conn.execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS agents (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                aliases TEXT NOT NULL DEFAULT '[]',
-                role TEXT,
-                host TEXT NOT NULL,
-                repo_id TEXT NOT NULL,
-                workspace_root TEXT NOT NULL,
-                workspace_name TEXT,
-                bookmark TEXT,
-                cwd TEXT NOT NULL,
-                status TEXT NOT NULL,
-                has_explicit_checkin INTEGER NOT NULL DEFAULT 0,
-                harness_name TEXT,
-                harness_aliases TEXT NOT NULL DEFAULT '[]',
-                turn_state TEXT,
-                last_turn_at TEXT,
-                pending_permission INTEGER NOT NULL DEFAULT 0,
-                last_activity TEXT,
-                provider TEXT,
-                model TEXT,
-                mode_id TEXT,
-                thinking_option_id TEXT,
-                summary TEXT,
-                claimed_paths TEXT NOT NULL DEFAULT '[]',
-                active_jobs TEXT NOT NULL DEFAULT '[]',
-                last_seen TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_agents_repo ON agents(repo_id);
-            CREATE INDEX IF NOT EXISTS idx_agents_ws ON agents(host, workspace_root);
+pub type Clock = Arc<dyn Fn() -> u64 + std::marker::Send + Sync>;
 
-            CREATE TABLE IF NOT EXISTS messages (
-                id TEXT PRIMARY KEY,
-                repo_id TEXT NOT NULL,
-                thread_id TEXT,
-                from_agent TEXT NOT NULL,
-                to_target TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                priority TEXT NOT NULL,
-                body TEXT NOT NULL,
-                read_by TEXT NOT NULL DEFAULT '[]',
-                resolved_targets TEXT NOT NULL DEFAULT '[]',
-                delivered_to TEXT NOT NULL DEFAULT '[]',
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_repo ON messages(repo_id, created_at);
-            CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+pub fn system_clock() -> Clock {
+    Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64)
+}
 
-            CREATE TABLE IF NOT EXISTS message_targets (
-                message_id TEXT NOT NULL,
-                agent_id TEXT NOT NULL,
-                delivered_at TEXT,
-                read_at TEXT,
-                PRIMARY KEY (message_id, agent_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_msg_targets_agent_read ON message_targets(agent_id, read_at);
-            CREATE INDEX IF NOT EXISTS idx_msg_targets_agent_deliv ON message_targets(agent_id, delivered_at);
+pub struct Store {
+    inner: Mutex<Inner>,
+    config: Config,
+    clock: Clock,
+    host: String,
+    /// Signalled after a transaction that queued a delivery.
+    queued: Notify,
+}
 
-            CREATE TABLE IF NOT EXISTS ask_watchers (
-                thread_id TEXT NOT NULL,
-                repo_id TEXT NOT NULL,
-                asker_agent TEXT NOT NULL,
-                target_agent TEXT NOT NULL,
-                notified INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (thread_id, target_agent)
-            );
-            CREATE INDEX IF NOT EXISTS idx_ask_watchers_target ON ask_watchers(target_agent, notified);
+struct Inner {
+    db: Connection,
+    patterns: HashMap<Vec<String>, Arc<Pattern>>,
+}
 
-            CREATE TABLE IF NOT EXISTS tasks (
-                id TEXT PRIMARY KEY,
-                repo_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                description TEXT NOT NULL,
-                status TEXT NOT NULL,
-                created_by TEXT NOT NULL,
-                assignee TEXT,
-                role TEXT,
-                depends_on TEXT NOT NULL DEFAULT '[]',
-                tags TEXT NOT NULL DEFAULT '[]',
-                note TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_tasks_repo ON tasks(repo_id, status);
+/// One change log entry.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub pos: i64,
+    pub rev: String,
+    pub collection: String,
+    pub key: String,
+    pub actor: String,
+    pub summary: String,
+    pub cause: Option<String>,
+    /// The actor's delivery cursor when it wrote.
+    pub seen: i64,
+    pub data: Value,
+}
 
-            CREATE TABLE IF NOT EXISTS context_entries (
-                repo_id TEXT NOT NULL,
-                key TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                value TEXT NOT NULL,
-                version INTEGER NOT NULL,
-                updated_by TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (repo_id, key)
-            );
-            "#,
-        )?;
+const ENTRY: &str = "pos, rev, collection, key, actor, summary, cause, seen, data";
 
-        // Forward-compatible column migrations for existing SQLite databases.
-        let migrations = [
-            "ALTER TABLE agents ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'",
-            "ALTER TABLE agents ADD COLUMN has_explicit_checkin INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE agents ADD COLUMN harness_name TEXT",
-            "ALTER TABLE agents ADD COLUMN harness_aliases TEXT NOT NULL DEFAULT '[]'",
-            "ALTER TABLE agents ADD COLUMN turn_state TEXT",
-            "ALTER TABLE agents ADD COLUMN last_turn_at TEXT",
-            "ALTER TABLE agents ADD COLUMN pending_permission INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE agents ADD COLUMN last_activity TEXT",
-            "ALTER TABLE agents ADD COLUMN provider TEXT",
-            "ALTER TABLE agents ADD COLUMN model TEXT",
-            "ALTER TABLE agents ADD COLUMN mode_id TEXT",
-            "ALTER TABLE agents ADD COLUMN thinking_option_id TEXT",
-            "ALTER TABLE messages ADD COLUMN resolved_targets TEXT NOT NULL DEFAULT '[]'",
-            "ALTER TABLE messages ADD COLUMN delivered_to TEXT NOT NULL DEFAULT '[]'",
-        ];
-        for sql in migrations {
-            let _ = conn.execute(sql, []);
-        }
-
-        // Normalize legacy status values to active / blocked / ready / finished.
-        for (old, new) in [
-            ("working", "active"),
-            ("waiting", "blocked"),
-            ("idle", "ready"),
-            ("offline", "finished"),
-        ] {
-            let _ = conn.execute(
-                "UPDATE agents SET status = ?2 WHERE status = ?1",
-                rusqlite::params![old, new],
-            );
-        }
-
-        messages::backfill_message_targets(&conn)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-
+impl Entry {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            pos: row.get(0)?,
+            rev: row.get(1)?,
+            collection: row.get(2)?,
+            key: row.get(3)?,
+            actor: row.get(4)?,
+            summary: row.get(5)?,
+            cause: row.get(6)?,
+            seen: row.get(7)?,
+            data: row.get(8)?,
+        })
+    }
+
+    fn time(&self) -> String {
+        iso(rev::time_ms(&self.rev))
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "pos": self.pos, "rev": self.rev, "collection": self.collection, "key": self.key,
+            "actor": self.actor, "summary": self.summary, "cause": self.cause,
+            "seen": self.seen, "at": self.time(), "data": self.data,
         })
     }
 }
 
-pub(crate) fn enum_to_str<T: serde::Serialize>(val: &T) -> String {
-    serde_json::to_string(val)
+/// What a request gets back: its own result, plus what every response carries.
+pub struct Response {
+    pub result: Result<Value>,
+    /// The change log position the result reflects.
+    pub pos: Option<i64>,
+    pub deliveries: Vec<Delivery>,
+}
+
+impl Store {
+    pub fn open(path: &Path, config: Config, clock: Clock) -> anyhow::Result<Self> {
+        let db = Connection::open(path)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        db.execute_batch(SCHEMA)?;
+        let node = &Uuid::new_v4().simple().to_string()[..8];
+        db.execute(
+            "INSERT INTO meta (id, node, rev, pruned_pos) VALUES (0, ?, '', 0) ON CONFLICT DO NOTHING",
+            [node],
+        )?;
+        Ok(Self {
+            inner: Mutex::new(Inner {
+                db,
+                patterns: HashMap::new(),
+            }),
+            config,
+            clock,
+            host: hostname::get()?.to_string_lossy().into_owned(),
+            queued: Notify::new(),
+        })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Runs `work` in one transaction, after pruning what retention has expired.
+    pub fn transact<T>(&self, work: impl FnOnce(&mut Tx<'_>) -> Result<T>) -> Result<T> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Inner { db, patterns } = &mut *inner;
+        let mut tx = Tx {
+            db: db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?,
+            patterns,
+            config: &self.config,
+            host: &self.host,
+            now: (self.clock)(),
+            queued: false,
+        };
+        tx.prune()?;
+        let value = work(&mut tx)?;
+        let queued = tx.queued;
+        tx.db.commit()?;
+        if queued {
+            self.queued.notify_waiters();
+        }
+        Ok(value)
+    }
+
+    /// Runs one request of the session bound to `connection`. A refused request
+    /// changes nothing, but still counts as activity and carries deliveries.
+    pub fn request(
+        &self,
+        connection: Option<&str>,
+        work: impl FnOnce(&mut Tx<'_>, &Session) -> Result<Value>,
+    ) -> Response {
+        self.respond(|tx| {
+            let session = tx.session_on(connection)?;
+            tx.touch(&session.id)?;
+            let result = tx.attempt(|tx| work(tx, &session))?;
+            Ok((result, session.id))
+        })
+    }
+
+    pub fn join(&self, connection: Option<&str>, token: Option<&str>, args: Join) -> Response {
+        self.respond(|tx| {
+            let (value, id) = tx.join(connection, token, args)?;
+            Ok((Ok(value), id))
+        })
+    }
+
+    fn respond(
+        &self,
+        work: impl FnOnce(&mut Tx<'_>) -> Result<(Result<Value>, String)>,
+    ) -> Response {
+        self.transact(|tx| {
+            let (result, session) = work(tx)?;
+            Ok(Response {
+                result,
+                deliveries: tx.take_pending(&session)?,
+                pos: Some(tx.head()?),
+            })
+        })
+        .unwrap_or_else(|error| Response {
+            result: Err(error),
+            pos: None,
+            deliveries: Vec::new(),
+        })
+    }
+
+    /// Waits until the session has pending deliveries or `timeout` passes.
+    pub async fn wait(&self, connection: Option<&str>, timeout: std::time::Duration) -> Response {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            // Listen before looking, so a delivery queued in between is not missed.
+            let queued = self.queued.notified();
+            tokio::pin!(queued);
+            queued.as_mut().enable();
+            let mut response = self.request(connection, |_, _| Ok(json!({"timed_out": false})));
+            if response.result.is_err() || !response.deliveries.is_empty() {
+                return response;
+            }
+            if tokio::time::timeout_at(deadline, queued).await.is_err() {
+                response.result = Ok(json!({"timed_out": true}));
+                return response;
+            }
+        }
+    }
+
+    /// The change log after `since`, as far as `token` may read it.
+    pub fn log(&self, token: Option<&str>, since: i64) -> Result<Value> {
+        self.transact(|tx| {
+            let scope = tx.token_scope(token)?;
+            let mut entries = tx.entries("FROM log WHERE pos > ? ORDER BY pos", [since])?;
+            let mut readable = Vec::new();
+            for entry in entries.drain(..) {
+                if tx.may_read(&scope, &entry.collection, &entry.key)? {
+                    readable.push(entry.to_json());
+                }
+            }
+            Ok(json!({"entries": readable, "pos": tx.head()?, "pruned_pos": tx.pruned_pos()?}))
+        })
+    }
+
+    pub fn mint(&self, token: Option<&str>, scope: Scope) -> Result<String> {
+        self.transact(|tx| {
+            let own = tx.token_scope(token)?;
+            tx.mint(&own, &scope)
+        })
+    }
+
+    /// Creates a token that can read and write everything.
+    pub fn mint_mesh(&self) -> Result<String> {
+        self.transact(|tx| tx.mint(&Scope::mesh(), &Scope::mesh()))
+    }
+}
+
+/// One transaction. Its methods are spread over this module's files by topic.
+pub struct Tx<'a> {
+    db: Transaction<'a>,
+    patterns: &'a mut HashMap<Vec<String>, Arc<Pattern>>,
+    config: &'a Config,
+    host: &'a str,
+    now: u64,
+    queued: bool,
+}
+
+impl Tx<'_> {
+    /// Runs `work`, undoing its writes if the request is refused.
+    fn attempt<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<Result<T>> {
+        self.db.execute_batch("SAVEPOINT request")?;
+        let result = work(self);
+        match result {
+            Err(Error::Storage(error)) => return Err(error.into()),
+            Err(_) => self
+                .db
+                .execute_batch("ROLLBACK TO request; RELEASE request")?,
+            Ok(_) => self.db.execute_batch("RELEASE request")?,
+        }
+        Ok(result)
+    }
+
+    /// Records a change made by the session `actor`.
+    fn write(
+        &mut self,
+        actor: &str,
+        collection: &str,
+        key: &str,
+        summary: &str,
+        cause: Option<&str>,
+        data: Value,
+    ) -> Result<Entry> {
+        let (node, last): (String, String) =
+            self.db.query_row("SELECT node, rev FROM meta", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        let seen = self
+            .db
+            .query_row("SELECT seen FROM sessions WHERE id = ?", [actor], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        self.apply(Entry {
+            pos: 0,
+            rev: rev::next(&last, self.now, &node),
+            collection: collection.to_owned(),
+            key: key.to_owned(),
+            actor: actor.to_owned(),
+            summary: summary.to_owned(),
+            cause: cause.map(str::to_owned),
+            seen: seen.unwrap_or(0),
+            data,
+        })
+    }
+
+    /// Stores an entry, updates the current values it changes, and queues it
+    /// for the watches it matches.
+    fn apply(&mut self, mut entry: Entry) -> Result<Entry> {
+        self.db.execute(
+            "INSERT INTO log (rev, collection, key, actor, summary, cause, seen, data)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                entry.rev,
+                entry.collection,
+                entry.key,
+                entry.actor,
+                entry.summary,
+                entry.cause,
+                entry.seen,
+                entry.data
+            ],
+        )?;
+        entry.pos = self.db.last_insert_rowid();
+        self.db
+            .execute("UPDATE meta SET rev = max(rev, ?)", [&entry.rev])?;
+        self.update_current(&entry)?;
+        self.route(&entry)?;
+        Ok(entry)
+    }
+
+    fn update_current(&mut self, entry: &Entry) -> Result<()> {
+        // Several sessions can hold the same pattern; every other key has one value.
+        let holder = match entry.collection.as_str() {
+            "hold" => entry.data["session"].as_str().unwrap_or_default(),
+            "watch" => &entry.actor,
+            "state" | "session" => "",
+            _ => return Ok(()),
+        };
+        if entry.collection == "state" || entry.sets_value() {
+            self.db.execute(
+                "INSERT INTO current (holder, pos, rev, collection, key, actor, summary, cause, seen, data)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (collection, key, holder) DO UPDATE SET
+                   pos = excluded.pos, rev = excluded.rev, actor = excluded.actor,
+                   summary = excluded.summary, cause = excluded.cause, seen = excluded.seen,
+                   data = excluded.data
+                 WHERE excluded.rev > current.rev",
+                params![
+                    holder,
+                    entry.pos,
+                    entry.rev,
+                    entry.collection,
+                    entry.key,
+                    entry.actor,
+                    entry.summary,
+                    entry.cause,
+                    entry.seen,
+                    entry.data
+                ],
+            )?;
+        } else {
+            self.db.execute(
+                "DELETE FROM current WHERE collection = ? AND key = ? AND holder = ?",
+                params![entry.collection, entry.key, holder],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Current values in a collection. An inbox's is its newest message.
+    fn current(&self, collection: &str) -> Result<Vec<Entry>> {
+        if collection == "inbox" {
+            return self.entries(
+                "FROM log WHERE pos IN
+                 (SELECT max(pos) FROM log WHERE collection = 'inbox' GROUP BY key) ORDER BY pos",
+                [],
+            );
+        }
+        let mut entries = self.entries(
+            "FROM current WHERE collection = ? ORDER BY pos",
+            [collection],
+        )?;
+        entries.retain(Entry::sets_value);
+        Ok(entries)
+    }
+
+    fn entries(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<Entry>> {
+        let mut statement = self.db.prepare_cached(&format!("SELECT {ENTRY} {tail}"))?;
+        let rows = statement.query_map(params, Entry::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn head(&self) -> Result<i64> {
+        self.last_id("log")
+    }
+
+    /// The highest id a table ever assigned, whether or not that row remains.
+    fn last_id(&self, table: &str) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name = ?",
+                [table],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    fn pruned_pos(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT pruned_pos FROM meta", [], |row| row.get(0))?)
+    }
+
+    /// Compiles a pattern given in a request.
+    fn compile(&self, source: &str) -> Result<Pattern> {
+        Ok(Pattern::compile(&[source], &self.config.holds)?)
+    }
+
+    /// A stored pattern set, compiled once and kept while sessions use it.
+    fn stored(&mut self, sources: &[String]) -> Result<Arc<Pattern>> {
+        if let Some(pattern) = self.patterns.get(sources) {
+            return Ok(pattern.clone());
+        }
+        let pattern = Arc::new(Pattern::compile(sources, &self.config.holds)?);
+        self.patterns.insert(sources.to_vec(), pattern.clone());
+        Ok(pattern)
+    }
+
+    fn summary(&self, summary: &str) -> Result<()> {
+        let limit = self.config.limits.summary_bytes;
+        if summary.trim().is_empty() || summary.contains(['\n', '\r']) {
+            return Err(Error::Refused("summary must be one non-empty line".into()));
+        }
+        within("summary", summary, "limits.summary_bytes", limit)
+    }
+
+    fn handle(&self, what: &str, handle: &str) -> Result<()> {
+        if handle.is_empty() {
+            return Err(Error::Refused(format!("{what} must not be empty")));
+        }
+        within(
+            what,
+            handle,
+            "limits.handle_bytes",
+            self.config.limits.handle_bytes,
+        )
+    }
+}
+
+impl Entry {
+    /// Whether the entry gives its key a value rather than ending it.
+    fn sets_value(&self) -> bool {
+        match self.data["action"].as_str() {
+            Some(action) => !matches!(
+                action,
+                "release" | "break" | "leave" | "expire" | "cancel" | "end" | "delete"
+            ),
+            None => true,
+        }
+    }
+}
+
+fn within(what: &str, text: &str, key: &str, limit: usize) -> Result<()> {
+    if text.len() > limit {
+        return Err(Error::Refused(format!(
+            "{what} is {} bytes; {key} is {limit}",
+            text.len()
+        )));
+    }
+    Ok(())
+}
+
+fn iso(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64)
         .unwrap_or_default()
-        .trim_matches('"')
-        .to_string()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-pub(crate) fn str_to_enum<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
-    serde_json::from_str(&format!("\"{}\"", s)).unwrap_or_default()
+/// A fresh secret for a credential or token.
+fn secret() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-pub(crate) fn parse_dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now())
+/// How secrets are stored: they are random, so a plain hash cannot be reversed.
+fn hash(secret: &str) -> String {
+    Sha256::digest(secret)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
+
+#[cfg(test)]
+mod tests;
