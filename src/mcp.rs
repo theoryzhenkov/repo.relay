@@ -346,12 +346,12 @@ pub async fn call(
             let args: SessionObserve = parse(args)?;
             tx.session_observe(me, args.session.as_deref())
         }),
-        "hold_set" => store.request(connection, |tx, me| tx.hold_set(me, parse(args)?)),
+        "hold_set" => store.hold_set(connection, parse(args)).await,
         "hold_observe" => store.request(connection, |tx, me| {
             let args: HoldObserve = parse(args)?;
             tx.hold_observe(me, args.pattern.as_deref(), args.session.as_deref())
         }),
-        "state_set" => store.request(connection, |tx, me| tx.state_set(me, parse(args)?)),
+        "state_set" => store.state_set(connection, parse(args)).await,
         "state_observe" => store.request(connection, |tx, me| {
             let args: StateObserve = parse(args)?;
             tx.state_observe(me, args.key.as_deref(), args.prefix.as_deref())
@@ -391,6 +391,7 @@ fn result(response: Response) -> CallToolResult {
     });
     if let Some(pos) = response.pos {
         body["pos"] = json!(pos);
+        body["complete"] = json!(response.complete);
     }
     if !response.deliveries.is_empty() {
         body["_deliveries"] = response

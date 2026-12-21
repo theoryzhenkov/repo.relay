@@ -215,13 +215,13 @@ impl Tx<'_> {
     ) -> Result<()> {
         self.db.execute(
             "INSERT INTO deliveries
-             (id, session, watch, selector, collection, key, rev, actor, summary, gap, at)
+             (id, session, watch, definition, collection, key, rev, actor, summary, gap, at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 Uuid::new_v4().simple().to_string(),
                 watch.session,
                 watch.id,
-                serde_json::to_string(&watch.selector)?,
+                watch.definition(),
                 watch.selector.collection.name(),
                 entry.map(|entry| &entry.key),
                 entry.map(|entry| &entry.rev),

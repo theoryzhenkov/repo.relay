@@ -1,4 +1,5 @@
-//! The node: one store, served over HTTP to the sessions on this machine.
+//! The two servers over a store: a node for the sessions on this machine, and
+//! the hub that connects nodes.
 
 use std::{
     net::SocketAddr,
@@ -21,11 +22,24 @@ use tokio::net::TcpListener;
 
 use crate::{
     config::Config,
+    link::{HttpHub, Link, Upstream},
     mcp,
     store::{self, Scope, Store, system_clock},
 };
 
 pub struct Node {
+    listener: TcpListener,
+    router: Router,
+    link: Option<Link<HttpHub>>,
+}
+
+/// The hub a node belongs to.
+pub struct HubAddress {
+    pub url: String,
+    pub credential: String,
+}
+
+pub struct Hub {
     listener: TcpListener,
     router: Router,
 }
@@ -36,31 +50,62 @@ pub fn token_path(state_dir: &Path) -> PathBuf {
 }
 
 impl Node {
-    pub async fn bind(address: SocketAddr, state_dir: &Path, config: Config) -> Result<Self> {
-        let listener = TcpListener::bind(address)
-            .await
-            .with_context(|| format!("cannot listen on {address}"))?;
-        std::fs::create_dir_all(state_dir)?;
-        archive_v02(state_dir)?;
-        let store = Arc::new(Store::open(
-            &state_dir.join("relay.db"),
-            config,
-            system_clock(),
-        )?);
-        let token = token_path(state_dir);
-        if !token.exists() {
-            write_private(&token, &store.mint_mesh()?)?;
+    pub async fn bind(
+        address: SocketAddr,
+        state_dir: &Path,
+        config: Config,
+        hub: Option<HubAddress>,
+    ) -> Result<Self> {
+        let max_silence = config.sync.max_silence;
+        let (listener, mut store) = open(address, state_dir, config).await?;
+        let mut link = None;
+        if let Some(HubAddress { url, credential }) = hub {
+            let scope = store::credential_scope(&credential)
+                .context("the node credential is malformed; mint one with `token mint --node`")?;
+            let (upstream, asks) = Upstream::new(scope);
+            store = store.behind(upstream);
+            link = Some((HttpHub::new(&url, credential, max_silence)?, asks));
         }
+        let store = Arc::new(store);
+        let link = link.map(|(hub, asks)| Link::new(store.clone(), hub, asks));
 
-        let mut router = Router::new()
-            .route("/api/token", post(mint))
-            .route("/api/log", get(log))
-            .route("/api/gc", post(gc))
+        let mut router = operator_routes()
             .with_state(store.clone())
             .nest_service("/mcp", mcp::service(store)?);
         if listener.local_addr()?.ip().is_loopback() {
             router = router.layer(middleware::from_fn(loopback_only));
         }
+        Ok(Self {
+            listener,
+            router,
+            link,
+        })
+    }
+
+    pub fn address(&self) -> Result<SocketAddr> {
+        Ok(self.listener.local_addr()?)
+    }
+
+    pub async fn serve(self) -> Result<()> {
+        let serve = axum::serve(self.listener, self.router).into_future();
+        match self.link {
+            Some(link) => tokio::select! {
+                served = serve => Ok(served?),
+                () = link.run() => unreachable!("the link runs for ever"),
+            },
+            None => Ok(serve.await?),
+        }
+    }
+}
+
+impl Hub {
+    /// Every route needs a node credential or a token, whatever the address.
+    pub async fn bind(address: SocketAddr, state_dir: &Path, config: Config) -> Result<Self> {
+        let (listener, store) = open(address, state_dir, config).await?;
+        let router = operator_routes()
+            .route("/api/node", post(mint_node))
+            .route("/api/sync", post(sync))
+            .with_state(Arc::new(store));
         Ok(Self { listener, router })
     }
 
@@ -71,6 +116,32 @@ impl Node {
     pub async fn serve(self) -> Result<()> {
         Ok(axum::serve(self.listener, self.router).await?)
     }
+}
+
+/// Listens first, so that a second server on the address never touches the store.
+async fn open(
+    address: SocketAddr,
+    state_dir: &Path,
+    config: Config,
+) -> Result<(TcpListener, Store)> {
+    let listener = TcpListener::bind(address)
+        .await
+        .with_context(|| format!("cannot listen on {address}"))?;
+    std::fs::create_dir_all(state_dir)?;
+    archive_v02(state_dir)?;
+    let store = Store::open(&state_dir.join("relay.db"), config, system_clock())?;
+    let token = token_path(state_dir);
+    if !token.exists() {
+        write_private(&token, &store.mint_mesh()?)?;
+    }
+    Ok((listener, store))
+}
+
+fn operator_routes() -> Router<Arc<Store>> {
+    Router::new()
+        .route("/api/token", post(mint))
+        .route("/api/log", get(log))
+        .route("/api/gc", post(gc))
 }
 
 /// Moves a v0.2 database aside; v0.3 imports nothing from it.
@@ -152,6 +223,42 @@ async fn mint(
             .mint(mcp::bearer(&headers), scope)
             .map(|token| json!({"token": token})),
     )
+}
+
+async fn mint_node(
+    State(store): State<Arc<Store>>,
+    headers: HeaderMap,
+    Json(scope): Json<Scope>,
+) -> Response {
+    answer(
+        store
+            .mint_node(mcp::bearer(&headers), scope)
+            .map(|credential| json!({"credential": credential})),
+    )
+}
+
+/// Reads the body only once the node has shown its credential. Its size has no
+/// limit of its own, because one entry can be larger than a batch.
+async fn sync(State(store): State<Arc<Store>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let credential = mcp::bearer(&parts.headers);
+    if let Err(error) = store.authenticate(credential) {
+        return answer(Err(error));
+    }
+    let request = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(body) => serde_json::from_slice(&body),
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let request = match request {
+        Ok(request) => request,
+        Err(error) => {
+            let error = format!("invalid exchange: {error}");
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
+    };
+    let patience = store.config().sync.max_silence / 2;
+    let reply = store.answer(credential, request, patience).await;
+    answer(reply.map(|reply| json!(reply)))
 }
 
 async fn gc(State(store): State<Arc<Store>>, headers: HeaderMap) -> Response {

@@ -172,6 +172,9 @@ pub enum Watch {
 pub enum Token {
     /// Mint a token that can read and write keys matching these patterns over <collection>/<key>.
     Mint {
+        /// Mint a node credential instead; --url names the hub.
+        #[arg(long)]
+        node: bool,
         #[arg(long)]
         read: Vec<String>,
         #[arg(long)]
@@ -192,10 +195,11 @@ impl Command {
     pub async fn run(self, target: Target, state_dir: PathBuf) -> Result<()> {
         let client = Client { target, state_dir };
         let result = match self {
-            Self::Token(Token::Mint { read, write }) => {
+            Self::Token(Token::Mint { node, read, write }) => {
                 let scope = json!({"read": read, "write": write});
+                let kind = if node { "node" } else { "token" };
                 client
-                    .operator(|http, url| http.post(format!("{url}/api/token")).json(&scope))
+                    .operator(|http, url| http.post(format!("{url}/api/{kind}")).json(&scope))
                     .await?
             }
             Self::Log { since } => {

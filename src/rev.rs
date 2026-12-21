@@ -18,6 +18,18 @@ pub fn next(highest_seen: &str, now_ms: u64, node: &str) -> String {
     format!("{ms:012x}-{counter:04x}-{node}")
 }
 
+/// Id of the node that wrote a revision.
+pub fn node(rev: &str) -> &str {
+    rev.rsplit('-').next().unwrap_or_default()
+}
+
+/// Whether text from another store has the exact form that makes revisions comparable.
+pub fn is_valid(rev: &str) -> bool {
+    let widths = rev.split('-').map(str::len);
+    let hex = |byte: u8| byte == b'-' || matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    widths.eq([12, 4, 8]) && rev.bytes().all(hex)
+}
+
 /// Wall-clock part of a revision, in Unix milliseconds.
 pub fn time_ms(rev: &str) -> u64 {
     parts(rev).0
@@ -56,6 +68,21 @@ mod tests {
         assert!(next(full, 0, "aaaaaaaa").as_str() > full);
         // The same instant on two nodes still gives two ordered revisions.
         assert_ne!(next("", 1, "aaaaaaaa"), next("", 1, "bbbbbbbb"));
+    }
+
+    #[test]
+    fn only_the_fixed_width_form_is_valid() {
+        let rev = next("", 1_000, "00c0ffee");
+        assert!(is_valid(&rev));
+        assert_eq!(node(&rev), "00c0ffee");
+        for bad in [
+            "",
+            &rev[1..],
+            &rev.to_uppercase(),
+            "zzzzzzzzzzzz-0000-00c0ffee",
+        ] {
+            assert!(!is_valid(bad), "{bad}");
+        }
     }
 
     #[test]

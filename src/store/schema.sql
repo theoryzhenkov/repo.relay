@@ -4,7 +4,27 @@ CREATE TABLE IF NOT EXISTS meta (
   -- Highest revision this store has seen.
   rev TEXT NOT NULL,
   -- Highest change log position retention has pruned.
-  pruned_pos INTEGER NOT NULL
+  pruned_pos INTEGER NOT NULL DEFAULT 0,
+  -- Highest position of an ended value that retention has forgotten. A store
+  -- that had not read that far may still show the value.
+  forgotten_pos INTEGER NOT NULL DEFAULT 0,
+
+  -- What a node knows about its exchange with the hub:
+  -- the hub's store, by its `node`;
+  hub TEXT NOT NULL DEFAULT '',
+  -- the hub position up to which this store has every entry it may read;
+  hub_pos INTEGER NOT NULL DEFAULT 0,
+  -- the hub's highest revision then, which a rolled-back hub does not have;
+  hub_rev TEXT NOT NULL DEFAULT '',
+  -- the position here up to which the hub has dealt with this node's entries;
+  sent_pos INTEGER NOT NULL DEFAULT 0,
+  -- the last position here from before it met this hub, until it has caught up:
+  -- the hub cannot be expected to have those values;
+  kept_pos INTEGER NOT NULL DEFAULT 0,
+  -- when the hub last answered;
+  hub_at INTEGER NOT NULL DEFAULT 0,
+  -- and how many entries expired unsent since the last report.
+  dropped INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS log (
@@ -22,7 +42,9 @@ CREATE INDEX IF NOT EXISTS log_key ON log (collection, key, pos);
 CREATE INDEX IF NOT EXISTS log_thread ON log (json_extract(data, '$.thread')) WHERE collection = 'inbox';
 CREATE INDEX IF NOT EXISTS log_message ON log (json_extract(data, '$.message')) WHERE collection = 'inbox';
 
--- The latest entry for each state key, session, hold, and watch.
+-- The entry with the highest revision for each state key, session, hold, and
+-- watch. One that ended its value stays for the retention window, so that an
+-- older entry arriving late cannot bring the value back.
 CREATE TABLE IF NOT EXISTS current (
   collection TEXT NOT NULL,
   key TEXT NOT NULL,
@@ -35,22 +57,38 @@ CREATE TABLE IF NOT EXISTS current (
   cause TEXT,
   seen INTEGER NOT NULL,
   data TEXT NOT NULL,
+  ended INTEGER NOT NULL,
   PRIMARY KEY (collection, key, holder)
 );
+CREATE INDEX IF NOT EXISTS current_pos ON current (pos);
 CREATE INDEX IF NOT EXISTS current_holder ON current (collection, holder, pos);
-CREATE INDEX IF NOT EXISTS current_deleted ON current (rev)
-  WHERE collection = 'state' AND json_extract(data, '$.action') = 'delete';
+CREATE INDEX IF NOT EXISTS current_ended ON current (rev) WHERE ended;
 
--- The tables below belong to this node alone and are not in the change log.
+-- The tables below belong to this store alone and are not in the change log.
 
 CREATE TABLE IF NOT EXISTS tokens (
   hash TEXT PRIMARY KEY,
   scope TEXT NOT NULL
 );
 
+-- Node credentials a hub accepts.
+CREATE TABLE IF NOT EXISTS nodes (
+  hash TEXT PRIMARY KEY,
+  scope TEXT NOT NULL
+);
+
+-- The node credential each session's entries come through, at a hub.
+CREATE TABLE IF NOT EXISTS homes (
+  session TEXT PRIMARY KEY,
+  node TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS homes_at ON homes (at);
+
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
-  scope TEXT NOT NULL,
+  -- NULL for a session of another node.
+  scope TEXT,
   last_seen INTEGER NOT NULL,
   -- Highest delivery handed out to the session.
   seen INTEGER NOT NULL DEFAULT 0,
@@ -71,8 +109,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   id TEXT NOT NULL UNIQUE,
   session TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
   watch TEXT NOT NULL,
-  -- The watch's selector, which outlives a `once` watch.
-  selector TEXT NOT NULL,
+  -- What the watch selects and may read, which outlives a `once` watch.
+  definition TEXT NOT NULL,
   collection TEXT NOT NULL,
   key TEXT,
   rev TEXT,

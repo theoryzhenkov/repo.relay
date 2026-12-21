@@ -25,6 +25,18 @@ pub struct StateSet {
 
 impl Tx<'_> {
     pub fn state_set(&mut self, me: &Session, args: StateSet) -> Result<Value> {
+        let expected = args.expected_rev.clone();
+        let entry = self.state_draft(me, args)?;
+        if let Some(expected) = expected {
+            self.require_rev(&entry.key, &expected)?;
+        }
+        self.appended = true;
+        let entry = self.apply(entry)?;
+        Ok(json!({"key": entry.key, "rev": entry.rev}))
+    }
+
+    /// The entry a write would store, once everything but `expected_rev` is checked.
+    pub(crate) fn state_draft(&mut self, me: &Session, args: StateSet) -> Result<Entry> {
         self.handle("key", &args.key)?;
         self.summary(&args.summary)?;
         self.require_write(&me.scope, "state", &args.key)?;
@@ -37,20 +49,19 @@ impl Tx<'_> {
                 ));
             }
         };
-        if let Some(expected) = &args.expected_rev {
-            let current = self
-                .state(&args.key)?
-                .map_or(String::new(), |entry| entry.rev);
-            if *expected != current {
-                return Err(Error::Refused(format!(
-                    "`{}` is at revision `{current}`, not `{expected}`; nothing was written",
-                    args.key
-                )));
-            }
-        }
         let cause = args.cause.as_deref();
-        let entry = self.write(&me.id, "state", &args.key, &args.summary, cause, data)?;
-        Ok(json!({"key": entry.key, "rev": entry.rev}))
+        self.draft(&me.id, "state", &args.key, &args.summary, cause, data)
+    }
+
+    /// Refuses unless the key is at this revision, or does not exist if it is empty.
+    pub(super) fn require_rev(&self, key: &str, expected: &str) -> Result<()> {
+        let current = self.state(key)?.map_or(String::new(), |entry| entry.rev);
+        if expected != current {
+            return Err(Error::Refused(format!(
+                "`{key}` is at revision `{current}`, not `{expected}`; nothing was written"
+            )));
+        }
+        Ok(())
     }
 
     pub fn state_observe(
@@ -90,7 +101,10 @@ impl Tx<'_> {
     }
 
     fn state(&self, key: &str) -> Result<Option<Entry>> {
-        let entries = self.entries("FROM current WHERE collection = 'state' AND key = ?", [key])?;
-        Ok(entries.into_iter().find(Entry::sets_value))
+        let entries = self.entries(
+            "FROM current WHERE collection = 'state' AND key = ? AND NOT ended",
+            [key],
+        )?;
+        Ok(entries.into_iter().next())
     }
 }

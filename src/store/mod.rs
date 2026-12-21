@@ -10,23 +10,26 @@ mod messages;
 mod retention;
 mod sessions;
 mod state;
+mod sync;
 mod watches;
 
 use std::{collections::HashMap, path::Path, sync::Arc, sync::Mutex};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::{config::Config, pattern::Pattern, rev};
+use crate::{config::Config, link::Upstream, pattern::Pattern, rev};
 
 pub use deliveries::{Batch, Delivery};
 pub use holds::{Break, HoldSet, Take};
 pub use messages::{Kind, Send};
 pub use sessions::{Join, Scope, Session};
 pub use state::StateSet;
+pub use sync::{Absorbed, Cas, Reply, Request, Verdict, credential_scope};
 pub use watches::{Collection, Mode, NewWatch, WatchSet};
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -67,8 +70,12 @@ pub struct Store {
     config: Config,
     clock: Clock,
     host: String,
+    /// The hub this node belongs to, if one is configured.
+    upstream: Option<Upstream>,
     /// Signalled after a transaction that queued a delivery.
     queued: Notify,
+    /// Signalled after a transaction that stored what other stores should get.
+    appended: Notify,
 }
 
 struct Inner {
@@ -77,8 +84,10 @@ struct Inner {
 }
 
 /// One change log entry.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {
+    /// Where this store has it; every store numbers for itself.
+    #[serde(skip)]
     pub pos: i64,
     pub rev: String,
     pub collection: String,
@@ -126,6 +135,8 @@ pub struct Response {
     pub result: Result<Value>,
     /// The change log position the result reflects.
     pub pos: Option<i64>,
+    /// Whether the store had everything the hub had, as far as it may read.
+    pub complete: bool,
     pub deliveries: Vec<Delivery>,
 }
 
@@ -134,6 +145,7 @@ impl Response {
         Self {
             result: Err(error),
             pos: None,
+            complete: false,
             deliveries: Vec::new(),
         }
     }
@@ -148,7 +160,7 @@ impl Store {
         db.execute_batch(SCHEMA)?;
         let node = &Uuid::new_v4().simple().to_string()[..8];
         db.execute(
-            "INSERT INTO meta (id, node, rev, pruned_pos) VALUES (0, ?, '', 0) ON CONFLICT DO NOTHING",
+            "INSERT INTO meta (id, node, rev) VALUES (0, ?, '') ON CONFLICT DO NOTHING",
             [node],
         )?;
         Ok(Self {
@@ -159,12 +171,25 @@ impl Store {
             config,
             clock,
             host: hostname::get()?.to_string_lossy().into_owned(),
+            upstream: None,
             queued: Notify::new(),
+            appended: Notify::new(),
         })
+    }
+
+    /// Makes the store part of a mesh. Until the hub is reached it works alone
+    /// and says that what it returns may be incomplete.
+    pub fn behind(mut self, upstream: Upstream) -> Self {
+        self.upstream = Some(upstream);
+        self
     }
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub(crate) fn upstream(&self) -> Option<&Upstream> {
+        self.upstream.as_ref()
     }
 
     /// Runs `work` in one transaction, after pruning what retention has expired.
@@ -179,13 +204,18 @@ impl Store {
             patterns,
             config: &self.config,
             host: &self.host,
+            node_scope: self.upstream.as_ref().map(|upstream| &upstream.scope),
             now: (self.clock)(),
             queued: false,
+            appended: false,
         };
         tx.prune()?;
         let value = work(&mut tx)?;
-        let queued = tx.queued;
+        let (queued, appended) = (tx.queued, tx.appended);
         tx.db.commit()?;
+        if appended {
+            self.appended.notify_waiters();
+        }
         if queued {
             self.queued.notify_waiters();
         }
@@ -207,6 +237,20 @@ impl Store {
         })
     }
 
+    /// Like `request`, for the first part of a request that ends in another
+    /// transaction: hands out no deliveries, so none are lost in between.
+    pub(crate) fn begin<T>(
+        &self,
+        connection: Option<&str>,
+        work: impl FnOnce(&mut Tx<'_>, &Session) -> Result<T>,
+    ) -> Result<T> {
+        self.transact(|tx| {
+            let session = tx.session_on(connection)?;
+            tx.touch(&session.id)?;
+            tx.attempt(|tx| work(tx, &session))
+        })?
+    }
+
     pub fn join(&self, connection: Option<&str>, token: Option<&str>, args: Join) -> Response {
         self.respond(|tx| {
             let (value, id) = tx.join(connection, token, args)?;
@@ -218,9 +262,11 @@ impl Store {
         &self,
         work: impl FnOnce(&mut Tx<'_>) -> Result<(Result<Value>, String)>,
     ) -> Response {
+        let complete = self.is_complete();
         self.transact(|tx| {
             let (result, session) = work(tx)?;
             Ok(Response {
+                complete,
                 result,
                 deliveries: tx.take_pending(&session)?,
                 pos: Some(tx.head()?),
@@ -256,6 +302,7 @@ impl Store {
 
     /// The change log after `since`, as far as `token` may read it.
     pub fn log(&self, token: Option<&str>, since: i64) -> Result<Value> {
+        let complete = self.is_complete();
         self.transact(|tx| {
             let scope = tx.token_scope(token)?;
             let mut entries = tx.entries("FROM log WHERE pos > ? ORDER BY pos", [since])?;
@@ -265,7 +312,10 @@ impl Store {
                     readable.push(entry.to_json());
                 }
             }
-            Ok(json!({"entries": readable, "pos": tx.head()?, "pruned_pos": tx.pruned_pos()?}))
+            Ok(json!({
+                "entries": readable, "pos": tx.head()?, "pruned_pos": tx.pruned_pos()?,
+                "complete": complete,
+            }))
         })
     }
 
@@ -296,8 +346,11 @@ pub struct Tx<'a> {
     patterns: &'a mut HashMap<Vec<String>, Arc<Pattern>>,
     config: &'a Config,
     host: &'a str,
+    /// What the node's credential lets anything here read and write.
+    node_scope: Option<&'a Scope>,
     now: u64,
     queued: bool,
+    appended: bool,
 }
 
 impl Tx<'_> {
@@ -325,19 +378,30 @@ impl Tx<'_> {
         cause: Option<&str>,
         data: Value,
     ) -> Result<Entry> {
-        let (node, last): (String, String) =
-            self.db.query_row("SELECT node, rev FROM meta", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+        let entry = self.draft(actor, collection, key, summary, cause, data)?;
+        self.appended = true;
+        self.apply(entry)
+    }
+
+    /// A stamped entry that is not stored yet.
+    fn draft(
+        &mut self,
+        actor: &str,
+        collection: &str,
+        key: &str,
+        summary: &str,
+        cause: Option<&str>,
+        data: Value,
+    ) -> Result<Entry> {
         let seen = self
             .db
             .query_row("SELECT seen FROM sessions WHERE id = ?", [actor], |row| {
                 row.get(0)
             })
             .optional()?;
-        self.apply(Entry {
+        Ok(Entry {
             pos: 0,
-            rev: rev::next(&last, self.now, &node),
+            rev: self.stamp()?,
             collection: collection.to_owned(),
             key: key.to_owned(),
             actor: actor.to_owned(),
@@ -346,6 +410,17 @@ impl Tx<'_> {
             seen: seen.unwrap_or(0),
             data,
         })
+    }
+
+    /// A new revision, higher than every one this store has seen.
+    fn stamp(&self) -> Result<String> {
+        let (node, last): (String, String) =
+            self.db.query_row("SELECT node, rev FROM meta", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        let rev = rev::next(&last, self.now, &node);
+        self.db.execute("UPDATE meta SET rev = ?", [&rev])?;
+        Ok(rev)
     }
 
     /// Stores an entry, updates the current values it changes, and queues it
@@ -368,48 +443,55 @@ impl Tx<'_> {
         entry.pos = self.db.last_insert_rowid();
         self.db
             .execute("UPDATE meta SET rev = max(rev, ?)", [&entry.rev])?;
-        self.update_current(&entry)?;
-        self.route(&entry)?;
+        let is_current = self.update_current(&entry)?;
+        self.route(&entry, is_current)?;
         Ok(entry)
     }
 
-    fn update_current(&mut self, entry: &Entry) -> Result<()> {
-        // Several sessions can hold the same pattern; every other key has one value.
-        let holder = match entry.collection.as_str() {
-            "hold" => entry.data["session"].as_str().unwrap_or_default(),
-            "watch" => &entry.actor,
-            "state" | "session" => "",
-            _ => return Ok(()),
+    /// Makes the entry its key's current one unless that has a higher revision.
+    fn update_current(&mut self, entry: &Entry) -> Result<bool> {
+        let Some(holder) = entry.holder() else {
+            return Ok(true);
         };
-        if entry.collection == "state" || entry.sets_value() {
+        let changed = self.db.execute(
+            "INSERT INTO current (holder, pos, rev, collection, key, actor, summary, cause, seen, data, ended)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (collection, key, holder) DO UPDATE SET
+               pos = excluded.pos, rev = excluded.rev, actor = excluded.actor,
+               summary = excluded.summary, cause = excluded.cause, seen = excluded.seen,
+               data = excluded.data, ended = excluded.ended
+             WHERE excluded.rev > current.rev",
+            params![
+                holder,
+                entry.pos,
+                entry.rev,
+                entry.collection,
+                entry.key,
+                entry.actor,
+                entry.summary,
+                entry.cause,
+                entry.seen,
+                entry.data,
+                !entry.sets_value()
+            ],
+        )?;
+        let session = match entry.collection.as_str() {
+            "session" => &entry.key,
+            "hold" | "watch" => holder,
+            _ => return Ok(changed > 0),
+        };
+        if changed > 0 && entry.sets_value() {
+            // A session joined here has its row already. One known only by its
+            // holds needs a row too, so that they end when it falls silent.
             self.db.execute(
-                "INSERT INTO current (holder, pos, rev, collection, key, actor, summary, cause, seen, data)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (collection, key, holder) DO UPDATE SET
-                   pos = excluded.pos, rev = excluded.rev, actor = excluded.actor,
-                   summary = excluded.summary, cause = excluded.cause, seen = excluded.seen,
-                   data = excluded.data
-                 WHERE excluded.rev > current.rev",
-                params![
-                    holder,
-                    entry.pos,
-                    entry.rev,
-                    entry.collection,
-                    entry.key,
-                    entry.actor,
-                    entry.summary,
-                    entry.cause,
-                    entry.seen,
-                    entry.data
-                ],
+                "INSERT INTO sessions (id, last_seen) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                params![session, rev::time_ms(&entry.rev)],
             )?;
-        } else {
-            self.db.execute(
-                "DELETE FROM current WHERE collection = ? AND key = ? AND holder = ?",
-                params![entry.collection, entry.key, holder],
-            )?;
+        } else if changed > 0 && entry.collection == "session" {
+            self.db
+                .execute("DELETE FROM sessions WHERE id = ?", [session])?;
         }
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Current values in a collection. An inbox's is its newest message.
@@ -417,16 +499,15 @@ impl Tx<'_> {
         if collection == "inbox" {
             return self.entries(
                 "FROM log WHERE pos IN
-                 (SELECT max(pos) FROM log WHERE collection = 'inbox' GROUP BY key) ORDER BY pos",
+                 (SELECT pos FROM (SELECT pos, max(rev) FROM log
+                  WHERE collection = 'inbox' GROUP BY key)) ORDER BY pos",
                 [],
             );
         }
-        let mut entries = self.entries(
-            "FROM current WHERE collection = ? ORDER BY pos",
+        self.entries(
+            "FROM current WHERE collection = ? AND NOT ended ORDER BY pos",
             [collection],
-        )?;
-        entries.retain(Entry::sets_value);
-        Ok(entries)
+        )
     }
 
     fn entries(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<Entry>> {
@@ -495,6 +576,17 @@ impl Tx<'_> {
 }
 
 impl Entry {
+    /// Whose value the entry sets, for keys that have a current value. Several
+    /// sessions can hold the same pattern; every other key has one value.
+    fn holder(&self) -> Option<&str> {
+        match self.collection.as_str() {
+            "hold" => Some(self.data["session"].as_str().unwrap_or_default()),
+            "watch" => Some(&self.actor),
+            "state" | "session" => Some(""),
+            _ => None,
+        }
+    }
+
     /// Whether the entry gives its key a value rather than ending it.
     fn sets_value(&self) -> bool {
         match self.data["action"].as_str() {

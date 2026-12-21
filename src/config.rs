@@ -75,6 +75,9 @@ pub struct Node {
 pub struct Sync {
     #[serde(deserialize_with = "duration")]
     pub max_clock_skew: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub max_silence: Duration,
+    pub batch_bytes: usize,
 }
 
 fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
@@ -153,6 +156,8 @@ mod tests {
             "retention.window",
             "node.reconnect_backoff_max",
             "sync.max_clock_skew",
+            "sync.max_silence",
+            "sync.batch_bytes",
         ] {
             let (section, key) = key.split_once('.').unwrap();
             assert!(shipped[section].get(key).is_some(), "{section}.{key}");

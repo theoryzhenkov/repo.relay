@@ -183,6 +183,12 @@ fn the_node_has_no_code_that_starts_processes_or_calls_out() {
         {
             let source = std::fs::read_to_string(&path).unwrap();
             for word in ["process::", "reqwest", "TcpStream"] {
+                // A node calls its hub, whose address only the operator sets.
+                if word == "reqwest" && path.ends_with("link.rs") {
+                    assert_eq!(source.matches("reqwest::Client::builder").count(), 1);
+                    assert_eq!(source.matches(".post(&self.url)").count(), 1);
+                    continue;
+                }
                 assert!(!source.contains(word), "{word} in {}", path.display());
             }
         }

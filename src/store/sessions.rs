@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::{Error, Result, Tx, hash, holds::own_handle, iso, secret};
 
 /// Patterns over `<collection>/<key>` that a token may read and write.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     #[serde(default)]
@@ -177,6 +177,9 @@ impl Tx<'_> {
             .optional()?
             .ok_or_else(|| Error::Refused(format!("no session `{id}`")))?;
         let data = self.session_data(id)?;
+        if data.is_null() {
+            return Err(Error::Refused(format!("no session `{id}`")));
+        }
         let silent = u128::from(self.now.saturating_sub(last_seen));
         Ok(json!({
             "session": id,
@@ -191,7 +194,7 @@ impl Tx<'_> {
 
     pub(super) fn session_data(&self, id: &str) -> Result<Value> {
         let entries = self.entries(
-            "FROM current WHERE collection = 'session' AND key = ?",
+            "FROM current WHERE collection = 'session' AND key = ? AND NOT ended",
             [id],
         )?;
         Ok(entries
@@ -200,18 +203,22 @@ impl Tx<'_> {
             .map_or(Value::Null, |entry| entry.data))
     }
 
-    pub(super) fn last_seen(&self, id: &str) -> Result<String> {
-        Ok(iso(self.db.query_row(
-            "SELECT last_seen FROM sessions WHERE id = ?",
-            [id],
-            |row| row.get(0),
-        )?))
+    /// When the session last made a request, unless this node may not read it.
+    pub(super) fn last_seen(&self, id: &str) -> Result<Option<String>> {
+        let last_seen = self
+            .db
+            .query_row("SELECT last_seen FROM sessions WHERE id = ?", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(last_seen.map(iso))
     }
 
-    pub(super) fn session_ids(&self) -> Result<Vec<String>> {
+    /// Sessions that joined through this node.
+    pub(super) fn local_sessions(&self) -> Result<Vec<String>> {
         let mut statement = self
             .db
-            .prepare_cached("SELECT id FROM sessions ORDER BY rowid")?;
+            .prepare_cached("SELECT id FROM sessions WHERE scope IS NOT NULL ORDER BY rowid")?;
         let ids = statement.query_map([], |row| row.get(0))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
@@ -274,6 +281,17 @@ impl Tx<'_> {
     }
 
     pub(super) fn mint(&mut self, own: &Scope, scope: &Scope) -> Result<String> {
+        self.require_narrower(own, scope)?;
+        let token = secret();
+        self.db.execute(
+            "INSERT INTO tokens (hash, scope) VALUES (?, ?)",
+            [&hash(&token), &serde_json::to_string(scope)?],
+        )?;
+        Ok(token)
+    }
+
+    /// Refuses a scope that reaches beyond that of the token minting it.
+    pub(super) fn require_narrower(&mut self, own: &Scope, scope: &Scope) -> Result<()> {
         for (what, own, new) in [
             ("read", &own.read, &scope.read),
             ("write", &own.write, &scope.write),
@@ -293,18 +311,25 @@ impl Tx<'_> {
                 )?;
             }
         }
-        let token = secret();
-        self.db.execute(
-            "INSERT INTO tokens (hash, scope) VALUES (?, ?)",
-            [&hash(&token), &serde_json::to_string(scope)?],
-        )?;
-        Ok(token)
+        Ok(())
     }
 
     pub(super) fn may_read(&mut self, scope: &Scope, collection: &str, key: &str) -> Result<bool> {
-        Ok(self
-            .stored(&scope.read)?
-            .matches(&format!("{collection}/{key}")))
+        let name = format!("{collection}/{key}");
+        let node = match self.node_scope {
+            Some(node) => self.stored(&node.read)?.matches(&name),
+            None => true,
+        };
+        Ok(node && self.stored(&scope.read)?.matches(&name))
+    }
+
+    /// The write patterns a session is bound by, and what each belongs to.
+    pub(super) fn write_scopes(&self, scope: &Scope) -> Vec<(Vec<String>, &'static str)> {
+        let session = (scope.write.clone(), "this session's token");
+        let node = self
+            .node_scope
+            .map(|node| (node.write.clone(), "this node's credential"));
+        std::iter::once(session).chain(node).collect()
     }
 
     pub(super) fn require_read(
@@ -327,14 +352,12 @@ impl Tx<'_> {
         collection: &str,
         key: &str,
     ) -> Result<()> {
-        if self
-            .stored(&scope.write)?
-            .matches(&format!("{collection}/{key}"))
-        {
-            return Ok(());
+        let name = format!("{collection}/{key}");
+        for (write, who) in self.write_scopes(scope) {
+            if !self.stored(&write)?.matches(&name) {
+                return Err(Error::Refused(format!("{who} cannot write `{name}`")));
+            }
         }
-        Err(Error::Refused(format!(
-            "this session's token cannot write `{collection}/{key}`"
-        )))
+        Ok(())
     }
 }

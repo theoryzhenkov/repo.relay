@@ -43,3 +43,8 @@ reconnect_backoff_max = "15s"
 [sync]
 # How far ahead of the hub's clock an entry's revision may be.
 max_clock_skew = "5m"
+# Longest a node waits for an answer before it treats the hub as unreachable.
+# An idle hub answers after half of this.
+max_silence = "10s"
+# How many bytes of entries one exchange carries. A larger entry travels alone.
+batch_bytes = 1048576

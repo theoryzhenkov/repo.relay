@@ -52,7 +52,7 @@ pub(super) fn own_handle(session: &str) -> String {
 }
 
 impl Tx<'_> {
-    pub fn hold_set(&mut self, me: &Session, args: HoldSet) -> Result<Value> {
+    pub fn hold_set(&mut self, me: &Session, args: &HoldSet) -> Result<Value> {
         let mut released = Vec::new();
         for source in &args.release {
             let pattern = self.compile(source)?;
@@ -68,14 +68,26 @@ impl Tx<'_> {
         for target in &args.break_ {
             broken.push(self.break_hold(me, target)?);
         }
-        let mut taken = Vec::new();
         for take in &args.take {
-            taken.push(self.take(me, take)?);
+            self.take(me, take)?;
         }
-        Ok(json!({"taken": taken, "released": released, "broken": broken}))
+        Ok(json!({"released": released, "broken": broken}))
     }
 
-    fn take(&mut self, me: &Session, take: &Take) -> Result<Value> {
+    /// What the reply says about each hold taken.
+    pub fn taken(&mut self, me: &Session, take: &[Take], complete: bool) -> Result<Value> {
+        let mut taken = Vec::new();
+        for Take { pattern, .. } in take {
+            let compiled = self.compile(pattern)?;
+            let collisions = self.collisions(me, &compiled)?;
+            taken.push(json!({
+                "pattern": pattern, "collisions": collisions, "complete": complete,
+            }));
+        }
+        Ok(json!(taken))
+    }
+
+    fn take(&mut self, me: &Session, take: &Take) -> Result<()> {
         let limit = self.config.holds.context_max_bytes;
         if take.context.trim().is_empty() {
             return Err(Error::Refused("a hold needs a context".into()));
@@ -85,11 +97,7 @@ impl Tx<'_> {
         self.require_hold_scope(me, &take.pattern, &pattern)?;
         let data = json!({"action": "take", "session": me.id, "context": take.context});
         self.write(&me.id, "hold", &take.pattern, "take", None, data)?;
-        Ok(json!({
-            "pattern": take.pattern,
-            "collisions": self.collisions(me, &pattern)?,
-            "complete": true,
-        }))
+        Ok(())
     }
 
     fn break_hold(&mut self, me: &Session, target: &Break) -> Result<Value> {
@@ -133,18 +141,41 @@ impl Tx<'_> {
 
     pub(super) fn holds_of(&self, session: &str) -> Result<Vec<Entry>> {
         self.entries(
-            "FROM current WHERE collection = 'hold' AND holder = ? ORDER BY pos",
+            "FROM current WHERE collection = 'hold' AND holder = ? AND NOT ended ORDER BY pos",
             [session],
         )
     }
 
+    /// Sessions with holds, including those of which only the holds are readable.
+    fn all_holders(&self) -> Result<Vec<String>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT holder FROM current WHERE collection = 'hold' AND NOT ended
+             GROUP BY holder ORDER BY min(pos)",
+        )?;
+        let ids = statement.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn require_hold_scope(&mut self, me: &Session, source: &str, pattern: &Pattern) -> Result<()> {
-        let scope = self.stored(&me.scope.write)?;
-        let token = "this session's token cannot hold";
+        for (scope, who) in self.write_scopes(&me.scope) {
+            self.require_holdable(source, pattern, &scope, who)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a pattern covering a handle that `who` may not hold.
+    pub(super) fn require_holdable(
+        &mut self,
+        source: &str,
+        pattern: &Pattern,
+        write: &[String],
+        who: &str,
+    ) -> Result<()> {
+        let scope = self.stored(write)?;
         self.require_inside(
             source,
             "covers",
-            token,
+            &format!("{who} cannot hold"),
             pattern.escapes("hold/", &scope, &self.config.holds),
         )
     }
@@ -178,7 +209,7 @@ impl Tx<'_> {
     /// Other sessions with holds that overlap `pattern`.
     fn collisions(&mut self, me: &Session, pattern: &Pattern) -> Result<Vec<Value>> {
         let mut collisions = Vec::new();
-        for session in self.session_ids()? {
+        for session in self.all_holders()? {
             if session == me.id {
                 continue;
             }
@@ -235,7 +266,7 @@ impl Tx<'_> {
     /// Sessions holding a pattern that matches `handle`.
     pub(super) fn holders(&mut self, handle: &str) -> Result<Vec<String>> {
         let mut holders = Vec::new();
-        for session in self.session_ids()? {
+        for session in self.all_holders()? {
             if self.holds_handle(&session, handle)? {
                 holders.push(session);
             }

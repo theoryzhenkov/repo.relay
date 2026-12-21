@@ -8,7 +8,10 @@ pub mod mesh;
 use std::{path::Path, time::Duration};
 
 use futures_util::StreamExt;
-use relay::{config::Config, node::Node};
+use relay::{
+    config::Config,
+    node::{Hub, HubAddress, Node},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -25,10 +28,15 @@ impl TestNode {
     }
 
     pub async fn start_in(dir: TempDir) -> Self {
+        Self::start_behind(dir, None).await
+    }
+
+    pub async fn start_behind(dir: TempDir, hub: Option<HubAddress>) -> Self {
         let node = Node::bind(
             "127.0.0.1:0".parse().unwrap(),
             dir.path(),
             Config::load(None).unwrap(),
+            hub,
         )
         .await
         .unwrap();
@@ -68,6 +76,62 @@ impl TestNode {
 
     pub fn database(&self) -> std::path::PathBuf {
         Path::new(self.dir.path()).join("relay.db")
+    }
+}
+
+pub struct TestHub {
+    pub url: String,
+    pub token: String,
+    pub dir: TempDir,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl TestHub {
+    pub async fn start() -> Self {
+        Self::start_in(TempDir::new().unwrap(), "127.0.0.1:0").await
+    }
+
+    pub async fn start_in(dir: TempDir, address: &str) -> Self {
+        let config = Config::load(None).unwrap();
+        let hub = Hub::bind(address.parse().unwrap(), dir.path(), config)
+            .await
+            .unwrap();
+        let url = format!("http://{}", hub.address().unwrap());
+        let token = std::fs::read_to_string(relay::node::token_path(dir.path())).unwrap();
+        let task = tokio::spawn(async move { hub.serve().await.unwrap() });
+        Self {
+            url,
+            token,
+            dir,
+            task,
+        }
+    }
+
+    /// Stops answering and returns the state directory.
+    pub async fn stop(self) -> TempDir {
+        self.task.abort();
+        let _ = self.task.await;
+        self.dir
+    }
+
+    pub async fn mint(&self, scope: Value) -> String {
+        let request = reqwest::Client::new()
+            .post(format!("{}/api/node", self.url))
+            .bearer_auth(&self.token)
+            .json(&scope);
+        let minted: Value = request.send().await.unwrap().json().await.unwrap();
+        minted["credential"].as_str().unwrap().to_owned()
+    }
+
+    /// A new node behind this hub that reads and writes everything.
+    pub async fn node(&self) -> TestNode {
+        let credential = self.mint(json!({"read": [".*"], "write": [".*"]})).await;
+        let url = self.url.clone();
+        TestNode::start_behind(
+            TempDir::new().unwrap(),
+            Some(HubAddress { url, credential }),
+        )
+        .await
     }
 }
 

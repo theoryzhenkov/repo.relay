@@ -1,6 +1,7 @@
 //! relay records facts about coding agents and routes changes to those watching.
 
 pub mod config;
+pub mod link;
 pub mod mcp;
 pub mod node;
 pub mod pattern;
