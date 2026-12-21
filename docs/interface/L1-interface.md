@@ -35,10 +35,11 @@ The relay node is an MCP server for protocol revision 2026-07-28 and later, buil
 | --- | --- | --- |
 | events-modes | MUST | The node advertises `io.modelcontextprotocol/events` with poll and push delivery and offers no webhooks. |
 | events-delivery | MUST | `relay.delivery` is the only event type; it takes no arguments and streams the caller's delivery queue, its cursor is the queue position, and each `eventId` is a delivery id. |
+| events-not-joined | MUST | An Events request on a connection that has not joined fails with a "not joined" error that clients can tell apart from other errors and retry. |
 | events-truncated | MUST | A cursor older than retained history yields `truncated: true` with a fresh cursor. |
 | events-small | MUST | Event payloads carry the actor and a summary of at most `limits.summary_bytes` bytes, never message bodies or full values. |
 
-Events subscriptions are opened by the client, and most harnesses do not let the model open them, so selectors live in watches instead of event arguments: the model manages its watches with `watch_set`, and the harness's Events client keeps one `relay.delivery` subscription per session. Orchestrators and dashboards observe the mesh the same way, by joining as sessions, usually with read-only scoped tokens, and creating watches.
+Events subscriptions are opened by the client, and most harnesses do not let the model open them, so selectors live in watches instead of event arguments: the model manages its watches with `watch_set`, and the harness's Events client keeps one `relay.delivery` subscription per session. It sends the same `Relay-Connection` header as the model's tool calls ([identity](../sessions/L1-sessions.md#identity)), which is how relay knows whose queue to stream; until the model calls `join`, it retries. Orchestrators and dashboards observe the mesh the same way, by joining as sessions, usually with read-only scoped tokens, and creating watches.
 
 ## Delivery channels {#channels}
 

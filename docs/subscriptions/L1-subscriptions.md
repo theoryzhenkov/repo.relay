@@ -3,7 +3,7 @@ scope: L1
 summary: "Watches: recipient-owned regex selectors over the change log with stream, state, and condition modes, feeding a per-session delivery queue that hands each delivery out once."
 depends:
   - docs/state/L1-state#change-log@726bb90f3573
-  - docs/handles/L1-handles#patterns@ae1ecc1fa325
+  - docs/handles/L1-handles#patterns@73daec05800c
   - docs/sessions/L1-sessions#joining@109dbc01a649
   - docs/sessions/L1-sessions#tokens@0321a70556a6
 ---

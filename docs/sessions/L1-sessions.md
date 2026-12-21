@@ -29,11 +29,14 @@ An agent that never joins is simply absent, which is a normal state. A joined se
 | id-credential | MUST | relay determines the acting session only from the session credential presented with a request. |
 | id-arg-rejected | MUST | A request field naming a different acting session is rejected; it never changes who acts. |
 | credential-secret | MUST | A session credential is a random secret returned only to the joining session; listings show only the public session id. |
-| credential-bind | MUST | `join` binds the session to the MCP connection it was called on; later calls on that connection act as the session. |
+| credential-bind | MUST | A connection is identified by the secret the client sends in the `Relay-Connection` header; `join` binds the session to it, and every request carrying it acts as that session until the session ends. |
+| connection-secret | MUST | relay never lists or logs a `Relay-Connection` value and stores only its hash. |
 | credential-resume | MUST | Calling `join` with a known session credential after a reconnect or harness restart resumes that session with its holds and watches. |
 | credential-node | MUST | A session credential works only at the node that issued it. |
 
-`join` returns the credential, so it stays in the agent's own transcript. After a restart the agent calls `join` with it and carries on; if it does not, it returns as a new session without its holds and watches. The `relay` CLI reads the credential from `RELAY_SESSION`.
+The client generates the `Relay-Connection` value at random and sends it with every request, tool calls and Events subscriptions alike, so all of them act as one session. Bindings survive a node restart, and a client that resumes with the same value carries on without joining again.
+
+`join` returns the credential, so it stays in the agent's own transcript. When the client comes back with a different `Relay-Connection` value, the agent calls `join` with the credential and carries on; if it does not, it returns as a new session without its holds and watches. The `relay` CLI reads the credential from `RELAY_SESSION`.
 
 ## Tokens and scopes {#tokens}
 

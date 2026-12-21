@@ -6,14 +6,14 @@ status: accepted
 summary: "Move relay from v0.2 to the v0.3 specs: a v0.2.2 security patch, a local-first core on rmcp and MCP Events, hub sync, relay run, removals, and Events clients outside the repo."
 depends:
   - docs/L0-relay@3f364fd417bc
-  - docs/sessions/L1-sessions@1920cde726b7
-  - docs/handles/L1-handles@0685889f4153
-  - docs/state/L1-state@7b716ad1ffd4
-  - docs/messages/L1-messages@9ebef806d861
+  - docs/sessions/L1-sessions@f9c7333c0f43
+  - docs/handles/L1-handles@bc9ccef916ed
+  - docs/state/L1-state@affe342c2a46
+  - docs/messages/L1-messages@684392f13ed5
   - docs/subscriptions/L1-subscriptions@a0e3ee718522
-  - docs/interface/L1-interface@e192cdcc751d
+  - docs/interface/L1-interface@00985bfea18f
   - docs/jobs/L1-jobs@b1a2549f48d5
-  - docs/topology/L1-topology@b03b8ed19e0b
+  - docs/topology/L1-topology@39732bd41577
   - docs/security/L1-security@15e4e79bca67
 satisfies:
   - docs/handles/L1-handles#handle-string
@@ -22,6 +22,7 @@ satisfies:
   - docs/handles/L1-handles#pattern-regex
   - docs/handles/L1-handles#pattern-regular
   - docs/handles/L1-handles#pattern-size
+  - docs/handles/L1-handles#pattern-complexity
   - docs/handles/L1-handles#pattern-overlap
   - docs/handles/L1-handles#hold-context
   - docs/handles/L1-handles#hold-take
@@ -40,6 +41,7 @@ satisfies:
   - docs/interface/L1-interface#tools-pos
   - docs/interface/L1-interface#events-modes
   - docs/interface/L1-interface#events-delivery
+  - docs/interface/L1-interface#events-not-joined
   - docs/interface/L1-interface#events-truncated
   - docs/interface/L1-interface#events-small
   - docs/interface/L1-interface#channel-attach
@@ -55,6 +57,7 @@ satisfies:
   - docs/messages/L1-messages#msg-targets
   - docs/messages/L1-messages#msg-inbox
   - docs/messages/L1-messages#msg-sender
+  - docs/messages/L1-messages#msg-summary
   - docs/messages/L1-messages#msg-kinds
   - docs/messages/L1-messages#msg-thread
   - docs/messages/L1-messages#msg-no-priority
@@ -80,6 +83,7 @@ satisfies:
   - docs/sessions/L1-sessions#id-arg-rejected
   - docs/sessions/L1-sessions#credential-secret
   - docs/sessions/L1-sessions#credential-bind
+  - docs/sessions/L1-sessions#connection-secret
   - docs/sessions/L1-sessions#credential-resume
   - docs/sessions/L1-sessions#credential-node
   - docs/sessions/L1-sessions#token-join

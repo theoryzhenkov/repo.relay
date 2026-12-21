@@ -62,4 +62,4 @@ A plain state write made offline can replace a newer-looking value, or lose to o
 | config-shipped | MUST | relay ships one default configuration file, and the binary embeds that same file as its fallback, so default values have exactly one source. |
 | config-override | MUST | An operator's configuration file overrides keys of the default, and unknown keys are rejected at startup. |
 
-The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `holds.pattern_max_bytes`, `holds.context_max_bytes`, `jobs.output_tail_bytes`, `retention.window`, `node.reconnect_backoff_max`, and `sync.max_clock_skew`. Their values live only in the shipped file, `config/relay.default.toml`.
+The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `holds.pattern_max_bytes`, `holds.pattern_max_dfa_bytes`, `holds.context_max_bytes`, `events.check_interval`, `jobs.output_tail_bytes`, `retention.window`, `node.reconnect_backoff_max`, and `sync.max_clock_skew`. Their values live only in the shipped file, `config/relay.default.toml`.

@@ -2,7 +2,7 @@
 scope: L1
 summary: "relay run: a CLI wrapper that runs commands inside the harness shell, publishes job state as ordinary state, detaches with --bg, and fails open when the node is unreachable."
 depends:
-  - docs/sessions/L1-sessions#identity@2bfad6c98e8f
+  - docs/sessions/L1-sessions#identity@67c37dc73aa6
   - docs/subscriptions/L1-subscriptions#watches@17321bb1d41c
 ---
 

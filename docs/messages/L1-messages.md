@@ -3,7 +3,7 @@ scope: L1
 summary: "Messages posted to handles: durable inboxes, threads and asks, sender fixed by credential, no priority, and a truthful per-target send result."
 depends:
   - docs/handles/L1-handles#handles@2452372043cc
-  - docs/handles/L1-handles#patterns@ae1ecc1fa325
+  - docs/handles/L1-handles#patterns@73daec05800c
   - docs/subscriptions/L1-subscriptions#watches@17321bb1d41c
 ---
 
@@ -18,6 +18,7 @@ A message is posted to handles and stored in each handle's inbox whether or not 
 | msg-targets | MUST | A message targets one or more handles, never patterns, or an existing thread. |
 | msg-inbox | MUST | A message is stored in each target's inbox as a change log entry in collection `inbox` keyed by the handle. |
 | msg-sender | MUST | The sender is the acting session; no request field can set it. |
+| msg-summary | MUST | Every message carries a one-line summary of at most `limits.summary_bytes` bytes, written by the sender; a message without one, or with a longer one, is rejected. |
 | msg-kinds | MUST | A message is a `message`, an `ask` (the sender expects a reply), or a `reply`. |
 | msg-thread | MUST | Every message belongs to a thread; a reply to a thread goes to the inboxes of the thread's other participants. |
 | msg-no-priority | MUST | Messages carry no priority or urgency; how one reaches a recipient depends only on the recipient's watches. |

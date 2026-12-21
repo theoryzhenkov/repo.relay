@@ -2,7 +2,7 @@
 scope: L1
 summary: "State keys with revisions and compare-and-set, and the change log every write goes through, recording actor, explicit cause, and the writer's delivery cursor."
 depends:
-  - docs/sessions/L1-sessions#identity@2bfad6c98e8f
+  - docs/sessions/L1-sessions#identity@67c37dc73aa6
 ---
 
 # State and the change log
@@ -16,7 +16,7 @@ Shared state is a set of keys that sessions read and write within their scope. E
 | state-rev | MUST | Every value is returned with the revision of the entry that wrote it. |
 | state-cas | MUST | A write with `expected_rev` changes nothing and fails when the key's current revision differs; an empty `expected_rev` requires that the key does not exist. |
 | state-read-pos | MUST | Every read returns the change log position it reflects. |
-| state-summary | MUST | Each entry carries a one-line summary of at most `limits.summary_bytes` bytes alongside its value. |
+| state-summary | MUST | Each entry carries a one-line summary of at most `limits.summary_bytes` bytes alongside its value, written by the caller; a write without one, or with a longer one, is rejected. |
 | state-delete | MUST | Deleting a key is a logged write with its own revision. |
 
 Keys are strings that relay does not interpret, and values are text or JSON. Namespacing is convention, usually by repository or project first. Tasks are a convention on top of state: a task is a key such as `tasks/repo.relay/42` holding status and description, and whoever works on it holds `task:repo.relay/42`. relay has no task subsystem.

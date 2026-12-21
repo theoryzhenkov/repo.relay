@@ -27,6 +27,7 @@ Naming is convention: `@<name>` for a chosen name, `task:<id>` for whoever works
 | pattern-regex | MUST | A pattern is a regular expression that must match a whole string; a hold covers exactly the handles its pattern matches. |
 | pattern-regular | MUST | Patterns using backreferences, lookaround, or word boundaries are rejected. |
 | pattern-size | MUST | Patterns longer than `holds.pattern_max_bytes` are rejected. |
+| pattern-complexity | MUST | Patterns that compile to an automaton larger than `holds.pattern_max_dfa_bytes` are rejected. |
 | pattern-overlap | MUST | Two patterns overlap when at least one string matches both, and relay decides this exactly. |
 
 relay decides overlap by walking both patterns' automata together; the cost is roughly the product of their sizes, and the walk yields an example string both match. A literal such as `deploy:tars` covers only itself, so a hold meant to cover what lies below it says so: `deploy:tars(/.*)?`. Watch selectors and token scopes use the same patterns.
