@@ -19,10 +19,6 @@ lint:
 fmt:
     cargo fmt
 
-# Run a local standalone node (embedded hub + SQLite in ./.relay-dev.db)
+# Run a node with its own state in ./.relay-dev
 dev-node:
-    cargo run -- node --standalone --db ./.relay-dev.db --bind 127.0.0.1:7421
-
-# Run central hub on port 7420
-dev-hub:
-    cargo run -- hub --db ./.relay-dev.db --bind 127.0.0.1:7420
+    cargo run -- node --state-dir ./.relay-dev --bind 127.0.0.1:17421
