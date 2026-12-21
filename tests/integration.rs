@@ -2442,3 +2442,202 @@ async fn hub_reports_protocol_and_rejects_incompatible_nodes() {
         .await
         .unwrap();
 }
+
+/// Like `mcp_call`, but returns the error text of a failing tool call.
+async fn mcp_call_err(
+    http: &reqwest::Client,
+    base_url: &str,
+    session_id: &str,
+    tool: &str,
+    args: Value,
+) -> String {
+    let body: Value = http
+        .post(format!("{}/mcp", base_url))
+        .header("mcp-session-id", session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": args }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["result"]["isError"], json!(true), "expected an error");
+    body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn standalone_node(state_file: Option<std::path::PathBuf>) -> Arc<NodeState> {
+    let hub = Arc::new(HubCore::new(Store::open_in_memory().unwrap(), None));
+    Arc::new(NodeState::new_with_state_file(
+        "astra".to_string(),
+        HubBackend::Embedded(hub),
+        WakeTarget::None,
+        state_file,
+    ))
+}
+
+#[tokio::test]
+async fn session_claims_an_identity_once_and_then_ignores_agent_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let state_file = tmp.path().join("node-sessions.json");
+    let http = reqwest::Client::new();
+    let url = spawn_router(build_node_router(standalone_node(Some(state_file.clone())))).await;
+
+    // The placeholder from `initialize` can be replaced once.
+    let sid = mcp_init(&http, &url).await;
+    let first = mcp_call(
+        &http,
+        &url,
+        &sid,
+        "peer_set",
+        json!({ "agent_id": "mallory-1", "name": "mallory", "cwd": cwd }),
+    )
+    .await;
+    assert_eq!(first["agent"]["id"], json!("mallory-1"));
+
+    // Naming someone else afterwards changes nothing, in any tool.
+    let second = mcp_call(
+        &http,
+        &url,
+        &sid,
+        "peer_set",
+        json!({ "agent_id": "alice-1", "summary": "still mallory" }),
+    )
+    .await;
+    assert_eq!(second["agent"]["id"], json!("mallory-1"));
+    let job = mcp_call(
+        &http,
+        &url,
+        &sid,
+        "job_act",
+        json!({ "agent_id": "alice-1", "cmd": "true", "wait_ms": 2000 }),
+    )
+    .await;
+    assert_eq!(job["job"]["agent_id"], json!("mallory-1"));
+
+    // The claim survives a node restart.
+    let url = spawn_router(build_node_router(standalone_node(Some(state_file)))).await;
+    let after = mcp_call(
+        &http,
+        &url,
+        &sid,
+        "job_act",
+        json!({ "agent_id": "alice-1", "cmd": "true", "cwd": cwd, "wait_ms": 2000 }),
+    )
+    .await;
+    assert_eq!(after["job"]["agent_id"], json!("mallory-1"));
+}
+
+#[tokio::test]
+async fn harness_header_identity_beats_agent_id_argument() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let http = reqwest::Client::new();
+    let url = spawn_router(build_node_router(standalone_node(None))).await;
+
+    let sid = mcp_init(&http, &url).await;
+    let body: Value = http
+        .post(format!("{}/mcp", url))
+        .header("mcp-session-id", &sid)
+        .header("x-relay-agent", "harness-1")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "peer_set", "arguments": { "agent_id": "alice-1", "cwd": cwd } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    let res: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(res["agent"]["id"], json!("harness-1"));
+}
+
+#[tokio::test]
+async fn ambiguous_names_are_rejected_instead_of_guessed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let http = reqwest::Client::new();
+    let url = spawn_router(build_node_router(standalone_node(None))).await;
+
+    for id in ["nora-aaaa", "nora-bbbb"] {
+        let sid = mcp_init(&http, &url).await;
+        let args = json!({ "agent_id": id, "name": "nora", "cwd": cwd });
+        mcp_call(&http, &url, &sid, "peer_set", args).await;
+    }
+    let sid = mcp_init(&http, &url).await;
+    let args = json!({ "agent_id": "milo-1", "name": "milo", "cwd": cwd });
+    mcp_call(&http, &url, &sid, "peer_set", args).await;
+
+    for (tool, args) in [
+        ("conversation_act", json!({ "to": "nora", "body": "hi" })),
+        (
+            "conversation_act",
+            json!({ "to": "milo,nora", "body": "hi" }),
+        ),
+        ("peer_observe", json!({ "peer": "nora" })),
+    ] {
+        let err = mcp_call_err(&http, &url, &sid, tool, args).await;
+        assert!(
+            err.contains("nora-aaaa") && err.contains("nora-bbbb"),
+            "{tool} must list the candidates: {err}"
+        );
+    }
+
+    // An id still works, and so does the name once only one of them is left.
+    let by_id = json!({ "peer": "nora-aaaa" });
+    let res = mcp_call(&http, &url, &sid, "peer_observe", by_id).await;
+    assert_eq!(res["peer"]["id"], json!("nora-aaaa"));
+    let gone = mcp_init(&http, &url).await;
+    let args = json!({ "agent_id": "nora-bbbb", "status": "finished" });
+    mcp_call(&http, &url, &gone, "peer_set", args).await;
+    let by_name = json!({ "peer": "nora" });
+    let res = mcp_call(&http, &url, &sid, "peer_observe", by_name).await;
+    assert_eq!(res["peer"]["id"], json!("nora-aaaa"));
+}
+
+#[tokio::test]
+async fn agents_cannot_set_wake_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let marker = tmp.path().join("woken");
+    let http = reqwest::Client::new();
+    let url = spawn_router(build_node_router(standalone_node(None))).await;
+    let target = json!({
+        "type": "command", "program": "touch", "args": [marker.to_string_lossy()]
+    });
+
+    let sid = mcp_init(&http, &url).await;
+    mcp_call(
+        &http,
+        &url,
+        &sid,
+        "peer_set",
+        json!({ "agent_id": "a-1", "cwd": tmp.path(), "wake": target }),
+    )
+    .await;
+    let direct = http
+        .post(format!("{}/api/wake/a-1", url))
+        .json(&target)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // A background job exit wakes its owner; no command may run for it.
+    let args = json!({ "cmd": "sleep 0.2", "wait_ms": 0 });
+    mcp_call(&http, &url, &sid, "job_act", args).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(!marker.exists(), "an agent-supplied wake command ran");
+}

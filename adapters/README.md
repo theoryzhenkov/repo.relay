@@ -64,7 +64,7 @@ When Antigravity runs inside Paseo, `paseo-relay` wakes it automatically when id
 
 For standalone Pi sessions outside Paseo:
 
-- Subscribes to `ws://127.0.0.1:7421/ws/events?agent_id=...` and delivers wakeable events (`delivery === "wake" | "interrupt"`) via `pi.sendUserMessage(..., { deliverAs: "steer" | "followUp" })`.
+- Subscribes to `ws://127.0.0.1:7421/ws/events?agent_id=...` and delivers wakeable events (`delivery === "wake" | "interrupt"`) as custom messages via `pi.sendMessage(..., { triggerTurn: true, deliverAs: "steer" | "followUp" })`.
 - Redirects Pi's native blocking `bash` tool to Relay MCP `job_act` (override with `RELAY_ALLOW_NATIVE_CMD=1`).
 
 Copy or symlink `adapters/pi/relay-extension.ts` into your Pi extensions directory (or use `packages.<system>.pi-extension` from `flake.nix`) and set `RELAY_NODE_URL` if using a non-default port.

@@ -1,7 +1,7 @@
 use crate::model::{
     AgentStatus, CreateTaskRequest, ExecRequest, ListMessagesQuery, ListTasksQuery, MessageKind,
     MessagePriority, PeersListQuery, SendMessageRequest, SetContextRequest, Target, TaskStatus,
-    UpdateTaskRequest, WakeTarget,
+    UpdateTaskRequest,
 };
 use crate::node::{NodePeerSetInput, NodeState};
 use anyhow::{Result, bail};
@@ -67,19 +67,12 @@ pub async fn handle_mcp_post(
     match req.method.as_str() {
         "initialize" => {
             let new_session = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-            let initial_agent = header_agent.unwrap_or_else(|| {
-                state
-                    .sessions
-                    .lock()
-                    .expect("sessions lock")
-                    .get(&new_session)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        format!("agent-{}", &Uuid::new_v4().simple().to_string()[..8])
-                    })
-            });
-            state.bind_session(&new_session, &initial_agent);
-            state.ensure_local_agent(&initial_agent, None, None);
+            resolve_agent_id(
+                &state,
+                Some(&new_session),
+                header_agent.as_deref(),
+                &Value::Null,
+            );
 
             let body = JsonRpcResponse {
                 jsonrpc: "2.0",
@@ -137,7 +130,7 @@ pub async fn handle_mcp_post(
                 &args,
             );
 
-            match dispatch_tool(&state, session_id.as_deref(), &agent_id, tool_name, args).await {
+            match dispatch_tool(&state, &agent_id, tool_name, args).await {
                 Ok(mut payload) => {
                     // Piggyback unacknowledged alerts onto every tool response.
                     let alerts = state.wake.drain_alerts(&agent_id);
@@ -188,7 +181,7 @@ pub async fn handle_mcp_delete(
     headers: HeaderMap,
 ) -> Response {
     if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-        let removed = state.sessions.lock().expect("sessions lock").remove(sid);
+        let removed = state.unbind_session(sid);
         if let Some(agent_id) = removed
             && state.get_agent(&agent_id).await.ok().flatten().is_some()
         {
@@ -204,30 +197,33 @@ pub async fn handle_mcp_delete(
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// Decide which agent a request acts as.
+///
+/// The harness-set `X-Relay-Agent` header wins. Otherwise a session may claim an
+/// identity once with an `agent_id` argument, which replaces the generated
+/// placeholder it got at `initialize`. After that the argument is ignored, so an
+/// agent cannot act as another one by naming it in a tool call.
 fn resolve_agent_id(
     state: &NodeState,
     session_id: Option<&str>,
     header_agent: Option<&str>,
     args: &Value,
 ) -> String {
-    if let Some(explicit) = args.get("agent_id").and_then(|v| v.as_str()) {
+    let bound = session_id.and_then(|sid| state.session_binding(sid));
+    let claim = match (&bound, header_agent) {
+        (_, Some(header)) => Some(header),
+        (Some((agent_id, true)), None) => return agent_id.clone(),
+        _ => args.get("agent_id").and_then(|v| v.as_str()),
+    };
+    if let Some(agent_id) = claim {
         if let Some(sid) = session_id {
-            state.bind_session(sid, explicit);
+            state.claim_session(sid, agent_id);
         }
-        state.ensure_local_agent(explicit, None, None);
-        return explicit.to_string();
+        state.ensure_local_agent(agent_id, None, None);
+        return agent_id.to_string();
     }
-    if let Some(h) = header_agent {
-        if let Some(sid) = session_id {
-            state.bind_session(sid, h);
-        }
-        state.ensure_local_agent(h, None, None);
-        return h.to_string();
-    }
-    if let Some(sid) = session_id
-        && let Some(bound) = state.sessions.lock().expect("sessions lock").get(sid)
-    {
-        return bound.clone();
+    if let Some((agent_id, _)) = bound {
+        return agent_id;
     }
     let fallback = format!("agent-{}", &Uuid::new_v4().simple().to_string()[..8]);
     if let Some(sid) = session_id {
@@ -239,34 +235,20 @@ fn resolve_agent_id(
 
 async fn dispatch_tool(
     state: &NodeState,
-    session_id: Option<&str>,
     agent_id: &str,
     tool_name: &str,
     args: Value,
 ) -> Result<Value> {
     match tool_name {
         "peer_set" => {
-            let id = args
-                .get("agent_id")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| agent_id.to_string());
-            if let Some(sid) = session_id {
-                state.bind_session(sid, &id);
-            }
             let status: Option<AgentStatus> = args
                 .get("status")
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()?;
-            let wake: Option<WakeTarget> = args
-                .get("wake")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()?;
             let res = state
                 .peer_set(NodePeerSetInput {
-                    agent_id: id,
+                    agent_id: agent_id.to_string(),
                     name: opt_str(&args, "name"),
                     aliases: opt_str_vec(&args, "aliases"),
                     role: opt_str(&args, "role"),
@@ -274,7 +256,6 @@ async fn dispatch_tool(
                     status,
                     summary: opt_str(&args, "summary"),
                     claimed_paths: opt_str_vec(&args, "claimed_paths"),
-                    wake,
                 })
                 .await?;
             Ok(serde_json::to_value(res)?)
@@ -625,14 +606,13 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "cwd": { "type": "string", "description": "Absolute path to your working directory (inspects jj/git strictly read-only; omit to keep your current workspace)." },
-                    "agent_id": { "type": "string", "description": "Optional stable agent ID (normally bound automatically by your session)." },
+                    "agent_id": { "type": "string", "description": "Stable agent ID to claim on your first call. Ignored once your session has an identity, or when the harness sets one." },
                     "name": { "type": "string", "description": "Persistent single-word personal name (e.g. `milo`, `nora`, `soren`, `clio`, `juno`) kept across role changes." },
                     "aliases": { "type": "array", "items": { "type": "string" }, "description": "Optional additional addressable aliases." },
                     "role": { "type": "string", "description": "Mutable role tag describing your current hat (e.g. coordinator, worker, hands, reviewer, scout)." },
                     "status": { "type": "string", "enum": ["active", "blocked", "ready", "finished"], "description": "Agent lifecycle status: `active` (working/editing), `blocked` (waiting on job/peer/CI/human), `ready` (standing by for work), `finished` (retired/done — persists across turn end until a new turn starts)." },
                     "summary": { "type": "string", "description": "Short one-line summary of what you are currently working on." },
-                    "claimed_paths": { "type": "array", "items": { "type": "string" }, "description": "Advisory file paths/globs you intend to edit." },
-                    "wake": { "type": "object", "description": "Optional wakeup target ({type:'webhook',url:...} or {type:'command',program:...,args:[...]})." }
+                    "claimed_paths": { "type": "array", "items": { "type": "string" }, "description": "Advisory file paths/globs you intend to edit." }
                 }
             }
         },

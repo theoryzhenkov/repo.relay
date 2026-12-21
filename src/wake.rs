@@ -12,8 +12,8 @@ const WAKE_COALESCE_WINDOW: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub struct WakeManager {
-    targets: Arc<Mutex<HashMap<String, WakeTarget>>>,
-    default_target: WakeTarget,
+    /// Set by the node's `--wake-*` flags only; agents cannot change it.
+    target: WakeTarget,
     /// Per-agent unacknowledged alert queue (piggybacked on MCP tool responses).
     alerts: Arc<Mutex<HashMap<String, VecDeque<AlertItem>>>>,
     last_wake: Arc<Mutex<HashMap<String, Instant>>>,
@@ -21,10 +21,9 @@ pub struct WakeManager {
 }
 
 impl WakeManager {
-    pub fn new(default_target: WakeTarget) -> Self {
+    pub fn new(target: WakeTarget) -> Self {
         Self {
-            targets: Arc::new(Mutex::new(HashMap::new())),
-            default_target,
+            target,
             alerts: Arc::new(Mutex::new(HashMap::new())),
             last_wake: Arc::new(Mutex::new(HashMap::new())),
             http: reqwest::Client::builder()
@@ -34,17 +33,8 @@ impl WakeManager {
         }
     }
 
-    pub fn set_target(&self, agent_id: &str, target: WakeTarget) {
-        self.targets
-            .lock()
-            .expect("wake targets lock")
-            .insert(agent_id.to_string(), target);
-    }
-
-    pub fn has_target_for(&self, agent_id: &str) -> bool {
-        let map = self.targets.lock().expect("wake targets lock");
-        let target = map.get(agent_id).unwrap_or(&self.default_target);
-        *target != WakeTarget::None
+    pub fn has_target(&self) -> bool {
+        self.target != WakeTarget::None
     }
 
     pub fn push_alert(&self, agent_id: &str, alert: AlertItem) {
@@ -116,12 +106,7 @@ impl WakeManager {
     }
 
     fn trigger_wake(&self, agent_id: &str, event: &RelayEvent) {
-        let target = {
-            let map = self.targets.lock().expect("wake targets lock");
-            map.get(agent_id)
-                .cloned()
-                .unwrap_or_else(|| self.default_target.clone())
-        };
+        let target = self.target.clone();
         if target == WakeTarget::None {
             return;
         }

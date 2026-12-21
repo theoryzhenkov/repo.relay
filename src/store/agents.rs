@@ -431,7 +431,7 @@ impl Store {
         }
         let all = load_all_agents_ordered(&conn)?;
         let target = Target::parse(identifier);
-        Ok(match_single_agent(&all, &target))
+        match_single_agent(&all, &target)
     }
 
     pub fn list_agents(
@@ -758,7 +758,7 @@ impl Store {
                 if !matches.is_empty() {
                     return Ok(matches);
                 }
-                if let Some(found) = match_single_agent(&all, target) {
+                if let Some(found) = match_single_agent(&all, target)? {
                     return Ok(vec![found.id]);
                 }
                 Ok(vec![raw_target.to_string()])
@@ -766,7 +766,7 @@ impl Store {
             Target::Direct(needle) => {
                 let conn = self.conn.lock().expect("store lock poisoned");
                 let all = load_all_agents_ordered(&conn)?;
-                if let Some(found) = match_single_agent(&all, target) {
+                if let Some(found) = match_single_agent(&all, target)? {
                     return Ok(vec![found.id]);
                 }
                 Ok(vec![needle.clone()])
@@ -859,59 +859,74 @@ fn load_all_agents_ordered(conn: &rusqlite::Connection) -> Result<Vec<AgentRecor
 }
 
 /// Prefer non-finished agents first, then fall back to finished agents so `wake_status` reports `queued_offline`.
-fn match_single_agent(all: &[AgentRecord], target: &Target) -> Option<AgentRecord> {
+/// Find the one agent a target names, preferring agents that have not finished.
+/// A target that names several is an error, because picking one would deliver to
+/// whichever happened to be seen last.
+fn match_single_agent(all: &[AgentRecord], target: &Target) -> Result<Option<AgentRecord>> {
     let non_finished: Vec<&AgentRecord> = all
         .iter()
         .filter(|a| a.status != AgentStatus::Finished)
         .collect();
-    match_in_slice(&non_finished, target)
-        .or_else(|| {
-            let refs: Vec<&AgentRecord> = all.iter().collect();
-            match_in_slice(&refs, target)
-        })
-        .cloned()
+    if let Some(found) = match_in_slice(&non_finished, target)? {
+        return Ok(Some(found.clone()));
+    }
+    let refs: Vec<&AgentRecord> = all.iter().collect();
+    Ok(match_in_slice(&refs, target)?.cloned())
 }
 
-fn match_in_slice<'a>(agents: &[&'a AgentRecord], target: &Target) -> Option<&'a AgentRecord> {
+fn match_in_slice<'a>(
+    agents: &[&'a AgentRecord],
+    target: &Target,
+) -> Result<Option<&'a AgentRecord>> {
+    let only = |needle: &str, matches: &dyn Fn(&AgentRecord) -> bool| {
+        let found: Vec<&'a AgentRecord> = agents.iter().copied().filter(|a| matches(a)).collect();
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            several => Err(ambiguous_target(needle, several)),
+        }
+    };
     match target {
-        Target::Workspace(ws) => agents
-            .iter()
-            .copied()
-            .find(|a| agent_matches_workspace(a, ws)),
+        Target::Workspace(ws) => only(ws, &|a| agent_matches_workspace(a, ws)),
         Target::Direct(needle) => {
             if let Some(a) = agents.iter().copied().find(|a| a.id == *needle) {
-                return Some(a);
+                return Ok(Some(a));
             }
-            if needle.len() >= 6 {
-                let prefixes: Vec<&AgentRecord> = agents
-                    .iter()
-                    .copied()
-                    .filter(|a| a.id.starts_with(needle.as_str()))
-                    .collect();
-                if prefixes.len() == 1 {
-                    return Some(prefixes[0]);
-                }
+            if let Some(a) = only(needle, &|a| a.name.eq_ignore_ascii_case(needle))? {
+                return Ok(Some(a));
             }
-            if let Some(a) = agents
-                .iter()
-                .copied()
-                .find(|a| a.name.eq_ignore_ascii_case(needle))
+            if needle.len() >= 6
+                && let Some(a) = only(needle, &|a| a.id.starts_with(needle.as_str()))?
             {
-                return Some(a);
+                return Ok(Some(a));
             }
-            let ws_prefixed = format!("workspace:{}", needle);
-            agents.iter().copied().find(|a| {
-                a.aliases.iter().any(|al| {
-                    al.eq_ignore_ascii_case(needle) || al.eq_ignore_ascii_case(&ws_prefixed)
-                }) || a
-                    .workspace_name
-                    .as_deref()
-                    .map(|w| w.eq_ignore_ascii_case(needle))
-                    .unwrap_or(false)
-            })
+            only(needle, &|a| agent_matches_workspace(a, needle))
         }
-        _ => None,
+        _ => Ok(None),
     }
+}
+
+fn ambiguous_target(needle: &str, found: &[&AgentRecord]) -> anyhow::Error {
+    let candidates: Vec<String> = found
+        .iter()
+        .take(5)
+        .map(|a| {
+            format!(
+                "{} ({} on {}, {}, last seen {})",
+                a.id,
+                a.name,
+                a.host,
+                a.workspace_root,
+                a.last_seen.format("%Y-%m-%d %H:%M UTC")
+            )
+        })
+        .collect();
+    anyhow::anyhow!(
+        "'{}' matches {} agents; use an agent id instead: {}",
+        needle,
+        found.len(),
+        candidates.join("; ")
+    )
 }
 
 fn agent_matches_workspace(a: &AgentRecord, ws: &str) -> bool {

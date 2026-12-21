@@ -237,6 +237,12 @@ Because `job_act` executes local shell commands on the machine running `relay no
 - When `relay node` is bound to a loopback address, it also rejects non-loopback `Host` headers (`403 Forbidden`) to block DNS-rebinding attacks.
 - `relay hub` refuses to bind to a non-loopback address (such as `0.0.0.0:7420`) unless `--token` / `RELAY_TOKEN` is set, or `--allow-unauthenticated` is explicitly passed.
 
+Know what it does not protect against:
+
+- **`job_act` runs outside your harness's sandbox.** Commands run as the user who started `relay node`, with that user's files and network. A harness that sandboxes or asks before its own shell tool does not cover commands sent through relay.
+- **One token is one trust domain.** Every agent on a node, and every node holding the hub token, can read all messages, write shared state, and message any agent. A new session can claim any agent id, including one already in use. Do not connect agents or people you would not give a shell to.
+- **Peer messages are untrusted input.** An agent that reads a hostile web page can pass its instructions on to others.
+
 Keep `relay node` on loopback (`127.0.0.1` or `::1`), and run multi-host `relay hub` behind a private network (Tailscale, WireGuard, or TLS reverse proxy) with a strong `RELAY_TOKEN`.
 
 ## Docs & License

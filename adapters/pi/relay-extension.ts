@@ -4,7 +4,8 @@
  * Replaces `pi-intercom`:
  * - Subscribes to `ws://127.0.0.1:7421/ws/events?agent_id=...`
  * - Delivers wakeable events (`delivery === "wake" | "interrupt"`) directly into Pi
- *   via `pi.sendUserMessage(..., { deliverAs: "steer" | "followUp" })`.
+ *   via `pi.sendMessage(..., { triggerTurn: true, deliverAs: "steer" | "followUp" })`.
+ *   These are custom messages, so the agent can tell a peer's words from the user's.
  * - Optionally intercepts Pi's built-in blocking `bash` tool so agents use `relay` MCP `job_act`.
  */
 
@@ -54,12 +55,19 @@ export default function relayExtension(pi: any) {
               ? `\n\n\`\`\`\n${event.payload.tail.slice(-2000)}\n\`\`\``
               : "";
           const msg = `[relay:${event.kind}] ${event.summary}${body}${tail}`;
-          if (typeof pi.sendUserMessage === "function") {
-            pi.sendUserMessage(msg, {
+          pi.sendMessage(
+            {
+              customType: "relay",
+              content: msg,
+              display: true,
+              details: { id: event.id, kind: event.kind, from: event.source_agent },
+            },
+            {
+              triggerTurn: true,
               deliverAs:
                 event.delivery === "interrupt" || event.urgent ? "steer" : "followUp",
-            });
-          }
+            },
+          );
         } catch {
           // ignore
         }

@@ -23,7 +23,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,6 +38,8 @@ use tracing::{info, warn};
 struct PersistedNodeState {
     #[serde(default)]
     sessions: HashMap<String, String>,
+    #[serde(default)]
+    claimed_sessions: HashSet<String>,
     #[serde(default)]
     local_agents: HashMap<String, String>,
     #[serde(default)]
@@ -61,8 +63,6 @@ pub struct NodePeerSetInput {
     pub summary: Option<String>,
     #[serde(default)]
     pub claimed_paths: Option<Vec<String>>,
-    #[serde(default)]
-    pub wake: Option<WakeTarget>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -106,7 +106,10 @@ pub struct NodeState {
     /// Number of currently connected wake adapters on `/ws/events?adapter=...`.
     pub connected_wake_adapters: Arc<AtomicUsize>,
     /// MCP session_id -> agent_id
-    pub sessions: Arc<Mutex<HashMap<String, String>>>,
+    sessions: Arc<Mutex<HashMap<String, String>>>,
+    /// Sessions whose identity is final, because the harness set it or the agent
+    /// claimed it. The others still act as a generated placeholder.
+    claimed_sessions: Arc<Mutex<HashSet<String>>>,
     /// Local agent_id -> repo_id (for event routing & wakeups)
     pub local_agents: Arc<Mutex<HashMap<String, String>>>,
     /// Local agent_id -> last known cwd
@@ -176,6 +179,7 @@ impl NodeState {
             receipt_tx,
             connected_wake_adapters: Arc::new(AtomicUsize::new(0)),
             sessions: Arc::new(Mutex::new(loaded.sessions)),
+            claimed_sessions: Arc::new(Mutex::new(loaded.claimed_sessions)),
             local_agents,
             agent_cwds: Arc::new(Mutex::new(loaded.agent_cwds)),
             asks_cleared_at: Arc::new(Mutex::new(HashMap::new())),
@@ -189,6 +193,42 @@ impl NodeState {
             .expect("sessions lock")
             .insert(session_id.to_string(), agent_id.to_string());
         self.persist_state();
+    }
+
+    /// Bind a session to an identity that later `agent_id` arguments cannot change.
+    pub fn claim_session(&self, session_id: &str, agent_id: &str) {
+        self.claimed_sessions
+            .lock()
+            .expect("claimed_sessions lock")
+            .insert(session_id.to_string());
+        self.bind_session(session_id, agent_id);
+    }
+
+    /// The agent a session acts as, and whether that identity is final.
+    pub fn session_binding(&self, session_id: &str) -> Option<(String, bool)> {
+        let agent_id = self
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .get(session_id)
+            .cloned()?;
+        let claimed = self
+            .claimed_sessions
+            .lock()
+            .expect("claimed_sessions lock")
+            .contains(session_id);
+        Some((agent_id, claimed))
+    }
+
+    pub fn unbind_session(&self, session_id: &str) -> Option<String> {
+        self.claimed_sessions
+            .lock()
+            .expect("claimed_sessions lock")
+            .remove(session_id);
+        self.sessions
+            .lock()
+            .expect("sessions lock")
+            .remove(session_id)
     }
 
     pub fn ensure_local_agent(&self, agent_id: &str, repo_id: Option<&str>, cwd: Option<&str>) {
@@ -224,6 +264,11 @@ impl NodeState {
         };
         let snapshot = PersistedNodeState {
             sessions: self.sessions.lock().expect("sessions lock").clone(),
+            claimed_sessions: self
+                .claimed_sessions
+                .lock()
+                .expect("claimed_sessions lock")
+                .clone(),
             local_agents: self.local_agents.lock().expect("local_agents lock").clone(),
             agent_cwds: self.agent_cwds.lock().expect("agent_cwds lock").clone(),
         };
@@ -260,9 +305,6 @@ impl NodeState {
         };
         let resp = self.hub.peer_set(req).await?;
         self.ensure_local_agent(&agent_id, Some(&resp.agent.repo_id), Some(&resp.agent.cwd));
-        if let Some(wt) = input.wake {
-            self.wake.set_target(&agent_id, wt);
-        }
         Ok(resp)
     }
 
@@ -472,7 +514,7 @@ impl NodeState {
         }
 
         let adapters = self.connected_wake_adapters.load(Ordering::Relaxed);
-        let has_hook_wake = targets.iter().any(|t| self.wake.has_target_for(t));
+        let has_hook_wake = self.wake.has_target();
 
         if adapters == 0 && !has_hook_wake {
             return SendMessageResponse {
@@ -911,10 +953,6 @@ pub fn build_node_router_with_policy(state: Arc<NodeState>, policy: NodeSecurity
         )
         .route("/api/alerts/{agent_id}", get(node_drain_alerts))
         .route("/api/wait-states", get(node_wait_states))
-        .route(
-            "/api/wake/{agent_id}",
-            post(node_set_wake).delete(node_clear_wake),
-        )
         .layer(middleware::from_fn_with_state(
             policy,
             node_security_middleware,
@@ -1522,23 +1560,6 @@ async fn node_kill_job(State(st): State<Arc<NodeState>>, Path(job_id): Path<Stri
         Ok(snap) => Json(snap).into_response(),
         Err(e) => err_resp(e),
     }
-}
-
-async fn node_set_wake(
-    State(st): State<Arc<NodeState>>,
-    Path(agent_id): Path<String>,
-    Json(target): Json<WakeTarget>,
-) -> impl IntoResponse {
-    st.wake.set_target(&agent_id, target);
-    Json(serde_json::json!({ "ok": true }))
-}
-
-async fn node_clear_wake(
-    State(st): State<Arc<NodeState>>,
-    Path(agent_id): Path<String>,
-) -> impl IntoResponse {
-    st.wake.set_target(&agent_id, WakeTarget::None);
-    Json(serde_json::json!({ "ok": true }))
 }
 
 #[cfg(test)]
