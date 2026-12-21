@@ -3,6 +3,8 @@
 // Each test binary uses a different part of this module.
 #![allow(dead_code)]
 
+pub mod mesh;
+
 use std::{path::Path, time::Duration};
 
 use futures_util::StreamExt;

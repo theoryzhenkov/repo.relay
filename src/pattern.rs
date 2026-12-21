@@ -194,6 +194,7 @@ mod tests {
     }
 
     // spec: docs/handles/L1-handles#pattern-size
+    // spec: docs/handles/L1-handles#pattern-complexity
     #[test]
     fn long_or_exploding_patterns_are_rejected() {
         let max = limits().pattern_max_bytes;

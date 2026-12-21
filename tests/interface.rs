@@ -1,0 +1,296 @@
+mod common;
+
+use std::process::Command;
+
+use common::{TestNode, mesh::Mesh};
+use serde_json::{Value, json};
+
+// spec: docs/interface/L1-interface#tools-set
+// spec: docs/interface/L1-interface#tools-neutral
+// spec: docs/security/L1-security#sec-no-config
+#[tokio::test]
+async fn the_node_offers_twelve_tools_that_prescribe_nothing() {
+    let node = TestNode::start().await;
+    let client = node.client("nora");
+    let listed = client.rpc("tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "join",
+            "leave",
+            "session_observe",
+            "hold_set",
+            "hold_observe",
+            "state_set",
+            "state_observe",
+            "message_send",
+            "message_observe",
+            "watch_set",
+            "watch_observe",
+            "wait"
+        ]
+    );
+    let server = client.rpc("server/discover", json!({})).await;
+    let text = format!("{listed}{}", server["result"]["instructions"]).to_lowercase();
+    assert!(text.contains("call `join` first"));
+    // Conventions belong to the agents, not to these texts.
+    for convention in [
+        "@",
+        "path:",
+        "dir:",
+        "task:",
+        "should",
+        "please",
+        "coordinat",
+    ] {
+        assert!(!text.contains(convention), "{convention}");
+    }
+}
+
+// spec: docs/interface/L1-interface#tools-pos
+// spec: docs/state/L1-state#state-read-pos
+#[tokio::test]
+async fn every_read_returns_the_position_it_reflects() {
+    let mesh = Mesh::new();
+    mesh.join("milo").await;
+    for (tool, args) in [
+        ("session_observe", json!({})),
+        ("hold_observe", json!({})),
+        ("state_observe", json!({"prefix": ""})),
+        ("message_observe", json!({"handle": "a"})),
+        ("watch_observe", json!({})),
+        ("wait", json!({"timeout_ms": 0})),
+    ] {
+        mesh.set("milo", "k", json!(tool)).await;
+        let read = mesh.ok("milo", tool, args).await;
+        assert_eq!(read["pos"], mesh.head(), "{tool}");
+    }
+}
+
+// spec: docs/interface/L1-interface#events-modes
+#[tokio::test]
+async fn the_node_advertises_one_event_type_over_poll_and_push() {
+    let node = TestNode::start().await;
+    let client = node.client("nora");
+    let server = client.rpc("server/discover", json!({})).await;
+    let capabilities = server["result"]["capabilities"].to_string();
+    assert!(
+        capabilities.contains("io.modelcontextprotocol/events"),
+        "{server}"
+    );
+    let listed = client.rpc("events/list", json!({})).await;
+    let events = listed["result"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["name"], "relay.delivery");
+    assert_eq!(events[0]["delivery"], json!(["poll", "push"]));
+}
+
+async fn poll(client: &common::Client, cursor: Value) -> Value {
+    let mut params = json!({"name": "relay.delivery"});
+    if !cursor.is_null() {
+        params["cursor"] = cursor;
+    }
+    let response = client.rpc("events/poll", params).await;
+    assert_eq!(response.get("error"), None);
+    response["result"].clone()
+}
+
+// spec: docs/interface/L1-interface#events-truncated
+#[tokio::test]
+async fn an_unusable_cursor_is_answered_with_truncated_and_a_fresh_one() {
+    let node = TestNode::start().await;
+    let nora = node.joined("nora").await;
+    let milo = node.joined("milo").await;
+    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    nora.ok("watch_set", json!({"create": [watch]})).await;
+    for cursor in ["999", "garbage"] {
+        let page = poll(&nora, json!(cursor)).await;
+        assert_eq!(page["truncated"], true, "{page}");
+        let set = json!({"key": "k", "value": 1, "summary": cursor});
+        milo.ok("state_set", set).await;
+        let next = poll(&nora, page["cursor"].clone()).await;
+        // Everything retained is replayed, so the new change comes last.
+        let events = next["events"].as_array().unwrap();
+        assert_eq!(events.last().unwrap()["data"]["summary"], cursor);
+        assert_ne!(next["truncated"], true);
+    }
+}
+
+#[tokio::test]
+async fn a_stream_ends_when_its_session_leaves() {
+    let node = TestNode::start().await;
+    let nora = node.joined("nora").await;
+    let mut frames = nora.stream(None).await;
+    frames.next("notifications/events/active").await;
+    nora.ok("leave", json!({})).await;
+    let ended = frames.next("notifications/events/terminated").await;
+    assert_eq!(ended["error"]["data"]["reason"], "not_joined", "{ended}");
+}
+
+#[tokio::test]
+async fn a_v02_database_is_set_aside_untouched() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("hub.db"), "old").unwrap();
+    std::fs::write(dir.path().join("hub.db-wal"), "old wal").unwrap();
+    let node = TestNode::start_in(dir).await.restart().await;
+    let read = |name: &str| std::fs::read_to_string(node.dir.path().join(name)).unwrap();
+    assert_eq!(read("hub-v0.2.db"), "old");
+    assert_eq!(read("hub-v0.2.db-wal"), "old wal");
+    assert!(!node.dir.path().join("hub.db").exists());
+}
+
+// spec: docs/topology/L1-topology#node-loopback
+#[tokio::test]
+async fn a_loopback_node_refuses_web_pages_and_foreign_hosts() {
+    let node = TestNode::start().await;
+    let status = async |name: &str, value: &str| {
+        let client = node.client("nora");
+        let request = client.post("tools/list", json!({})).header(name, value);
+        request.send().await.unwrap().status().as_u16()
+    };
+    assert_eq!(status("origin", "https://example.com").await, 403);
+    assert_eq!(status("origin", "null").await, 403);
+    assert_eq!(status("host", "example.com").await, 403);
+    assert_eq!(status("host", "127.0.0.1.example.com").await, 403);
+    assert_eq!(status("host", "localhost:1").await, 200);
+    assert_eq!(status("origin", &node.url).await, 200);
+}
+
+// spec: docs/security/L1-security#sec-no-exec
+// spec: docs/subscriptions/L1-subscriptions#queue-no-wake
+#[test]
+fn the_node_has_no_code_that_starts_processes_or_calls_out() {
+    let mut files = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(
+                std::fs::read_dir(path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if !["main.rs", "cli.rs"]
+            .iter()
+            .any(|client| path.ends_with(client))
+        {
+            let source = std::fs::read_to_string(&path).unwrap();
+            for word in ["process::", "reqwest", "TcpStream"] {
+                assert!(!source.contains(word), "{word} in {}", path.display());
+            }
+        }
+    }
+}
+
+fn relay(node: &TestNode, session: Option<&str>, args: &[&str]) -> (bool, Value, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_relay"));
+    command
+        .env_clear()
+        .env("RELAY_URL", &node.url)
+        .env("RELAY_STATE_DIR", node.dir.path())
+        .args(args);
+    if let Some(session) = session {
+        command.env("RELAY_SESSION", session);
+    }
+    let output = command.output().unwrap();
+    (
+        output.status.success(),
+        serde_json::from_slice(&output.stdout).unwrap_or_default(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+// spec: docs/interface/L1-interface#channel-cli
+// spec: docs/topology/L1-topology#node-alone
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_acts_as_its_session_and_prints_deliveries_to_stderr() {
+    let node = TestNode::start().await;
+    let run = |session: Option<&str>, args: &[&str]| {
+        let (ok, output, stderr) = relay(&node, session, args);
+        assert!(ok, "{args:?}: {stderr}");
+        (output, stderr)
+    };
+    let join = |name| {
+        let (joined, _) = run(None, &["join", "--summary", name]);
+        joined["credential"].as_str().unwrap().to_owned()
+    };
+    let (nora, milo) = (join("nora"), join("milo"));
+    let (nora, milo) = (Some(nora.as_str()), Some(milo.as_str()));
+
+    run(nora, &["hold", "take", "@nora", "--context", "my name"]);
+    run(
+        nora,
+        &[
+            "watch", "add", "inbox", "@nora", "--mode", "stream", "--where", "kind=ask",
+        ],
+    );
+    let ask = [
+        "send",
+        "--to",
+        "@nora",
+        "--kind",
+        "ask",
+        "--summary",
+        "review?",
+        "the body",
+    ];
+    let (sent, _) = run(milo, &ask);
+    assert_eq!(sent["targets"][0]["status"], "watched");
+
+    let (holds, stderr) = run(nora, &["hold", "list", "--pattern", "@.*"]);
+    assert_eq!(holds["holds"].as_array().unwrap().len(), 1);
+    assert_eq!(holds.get("_deliveries"), None);
+    let delivery: Value = serde_json::from_str(stderr.trim()).unwrap();
+    assert_eq!(delivery["summary"], "review?");
+    let (inbox, stderr) = run(nora, &["messages", "--handle", "@nora"]);
+    assert_eq!(inbox["messages"][0]["body"], "the body");
+    assert_eq!(stderr, "");
+
+    run(
+        milo,
+        &[
+            "state",
+            "set",
+            "k",
+            "{\"a\":1}",
+            "--summary",
+            "s",
+            "--expected-rev",
+            "",
+        ],
+    );
+    let (read, _) = run(nora, &["state", "get", "k"]);
+    assert_eq!(read["values"][0]["value"], json!({"a": 1}));
+    let (ok, _, stderr) = relay(
+        &node,
+        milo,
+        &[
+            "state",
+            "delete",
+            "k",
+            "--summary",
+            "s",
+            "--expected-rev",
+            "x",
+        ],
+    );
+    assert!(!ok && stderr.contains("nothing was written"), "{stderr}");
+    let (waited, _) = run(nora, &["wait", "--timeout", "1ms"]);
+    assert_eq!(waited["timed_out"], true);
+
+    let (minted, _) = run(None, &["token", "mint", "--read", "state/.*"]);
+    let token = minted["token"].as_str().unwrap();
+    let (log, _) = run(None, &["log", "--since", "0", "--token", token]);
+    let entries = log["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{log}");
+    run(None, &["gc"]);
+    run(nora, &["leave"]);
+    let (ok, _, stderr) = relay(&node, nora, &["sessions"]);
+    assert!(!ok && stderr.contains("not joined"), "{stderr}");
+}
