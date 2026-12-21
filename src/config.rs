@@ -39,6 +39,7 @@ pub struct Limits {
 pub struct Holds {
     pub pattern_max_bytes: usize,
     pub pattern_max_dfa_bytes: usize,
+    pub pattern_max_product_states: usize,
     pub context_max_bytes: usize,
 }
 
@@ -145,6 +146,8 @@ mod tests {
             "limits.handle_bytes",
             "limits.summary_bytes",
             "holds.pattern_max_bytes",
+            "holds.pattern_max_dfa_bytes",
+            "holds.pattern_max_product_states",
             "holds.context_max_bytes",
             "jobs.output_tail_bytes",
             "retention.window",

@@ -282,11 +282,15 @@ impl Tx<'_> {
             // Compiled together too, because that is how requests will use them.
             self.stored(new)?;
             for source in new {
-                if let Some(example) = self.compile(source)?.escapes("", &wider) {
-                    return Err(Error::Refused(format!(
-                        "{what} pattern `{source}` matches `{example}`, which the minting token cannot {what}"
-                    )));
-                }
+                let found = self
+                    .compile(source)?
+                    .escapes("", &wider, &self.config.holds);
+                self.require_inside(
+                    source,
+                    "matches",
+                    &format!("the minting token cannot {what}"),
+                    found,
+                )?;
             }
         }
         let token = secret();

@@ -222,10 +222,10 @@ async fn unread_deliveries_past_retention_become_a_gap_or_the_current_value() {
     mesh.set("milo", "k", json!(2)).await;
     // An open Events stream keeps the session alive without draining the queue.
     let keep_alive = || mesh.store.events(Some("nora"), None, 0, 1).unwrap();
-    mesh.pass(8 * DAY);
+    mesh.pass(16 * DAY);
     keep_alive();
     mesh.deliveries("milo").await;
-    mesh.pass(8 * DAY);
+    mesh.pass(16 * DAY);
     let deliveries = mesh.deliveries("nora").await;
     assert_eq!(deliveries.len(), 2, "{deliveries:?}");
     let (current, gaps): (Vec<_>, Vec<_>) = deliveries
@@ -250,10 +250,10 @@ async fn a_cursor_older_than_the_retained_queue_restarts_after_what_was_lost() {
     };
     mesh.set("milo", "k", json!(1)).await;
     assert_eq!(read("0").deliveries.len(), 1);
-    mesh.pass(8 * DAY);
+    mesh.pass(16 * DAY);
     mesh.set("milo", "k", json!(2)).await;
     assert_eq!(read("1").deliveries.len(), 1);
-    mesh.pass(8 * DAY);
+    mesh.pass(16 * DAY);
 
     let stale = read("0");
     assert!(stale.deliveries.is_empty());

@@ -12,6 +12,23 @@ use regex_automata::{
 
 use crate::config::Holds;
 
+/// What a comparison of two patterns found.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Found {
+    Nothing,
+    /// A string that shows it.
+    Example(String),
+    /// The comparison reached `holds.pattern_max_product_states`.
+    Undecided,
+}
+
+impl Found {
+    /// Whether there is, or may be, something to find.
+    pub fn possible(&self) -> bool {
+        *self != Self::Nothing
+    }
+}
+
 /// One or more patterns; a string matches when any of them matches all of it.
 pub struct Pattern {
     dfa: dense::DFA<Vec<u32>>,
@@ -62,22 +79,24 @@ impl Pattern {
         self.accepts(self.after(text))
     }
 
-    /// A string both patterns match, if there is one.
-    pub fn overlap(&self, other: &Self) -> Option<String> {
+    /// Looks for a string both patterns match.
+    pub fn overlap(&self, other: &Self, limits: &Holds) -> Found {
         walk(
             (self, self.after("")),
             (other, other.after("")),
             |here, there| here && there,
+            limits.pattern_max_product_states,
         )
     }
 
-    /// A string this pattern matches for which `wider` does not match
+    /// Looks for a string this pattern matches for which `wider` does not match
     /// `prefix` followed by that string.
-    pub fn escapes(&self, prefix: &str, wider: &Self) -> Option<String> {
+    pub fn escapes(&self, prefix: &str, wider: &Self, limits: &Holds) -> Found {
         walk(
             (self, self.after("")),
             (wider, wider.after(prefix)),
             |inner, outer| inner && !outer,
+            limits.pattern_max_product_states,
         )
     }
 
@@ -102,7 +121,8 @@ fn walk(
     (left, left_start): (&Pattern, StateID),
     (right, right_start): (&Pattern, StateID),
     wanted: impl Fn(bool, bool) -> bool,
-) -> Option<String> {
+    max_states: usize,
+) -> Found {
     let bytes = distinct_bytes(left, right);
     let mut seen = HashSet::from([(left_start, right_start)]);
     // Each node remembers the node it came from and the byte in between.
@@ -117,17 +137,20 @@ fn walk(
                 at = parent;
             }
             text.reverse();
-            return Some(String::from_utf8_lossy(&text).into_owned());
+            return Found::Example(String::from_utf8_lossy(&text).into_owned());
         }
         for &byte in &bytes {
             let next = (left.dfa.next_state(l, byte), right.dfa.next_state(r, byte));
             if !left.dfa.is_dead_state(next.0) && seen.insert(next) {
+                if nodes.len() >= max_states {
+                    return Found::Undecided;
+                }
                 nodes.push((next.0, next.1, at, byte));
             }
         }
         at += 1;
     }
-    None
+    Found::Nothing
 }
 
 /// One byte for each way the two automata tell bytes apart, readable ones first.
@@ -225,10 +248,12 @@ mod tests {
         ] {
             let (a_dfa, b_dfa) = (pattern(a), pattern(b));
             for (x, y) in [(&a_dfa, &b_dfa), (&b_dfa, &a_dfa)] {
-                let example = x.overlap(y);
-                assert_eq!(example.is_some(), overlaps, "{a} {b}");
-                if let Some(example) = example {
-                    assert!(x.matches(&example) && y.matches(&example), "{example:?}");
+                match x.overlap(y, &limits()) {
+                    Found::Example(example) => {
+                        assert!(overlaps, "{a} {b}");
+                        assert!(x.matches(&example) && y.matches(&example), "{example:?}");
+                    }
+                    found => assert!(!overlaps && !found.possible(), "{a} {b}"),
                 }
             }
         }
@@ -237,16 +262,39 @@ mod tests {
     #[test]
     fn escapes_finds_what_a_wider_pattern_misses() {
         let scope = Pattern::compile(&["hold/path:r/.*", "hold/@nora"], &limits()).unwrap();
-        assert_eq!(pattern("path:r/src/.*").escapes("hold/", &scope), None);
-        assert_eq!(pattern("@nora|path:r/a").escapes("hold/", &scope), None);
-        let example = pattern("path:.*").escapes("hold/", &scope).unwrap();
+        let escapes = |source: &str| pattern(source).escapes("hold/", &scope, &limits());
+        assert_eq!(escapes("path:r/src/.*"), Found::Nothing);
+        assert_eq!(escapes("@nora|path:r/a"), Found::Nothing);
+        let Found::Example(example) = escapes("path:.*") else {
+            panic!("path:.* is wider than the scope");
+        };
         assert!(!scope.matches(&format!("hold/{example}")));
         // An anchor inside the pattern must not make the check vacuous.
-        assert!(pattern("^@milo").escapes("hold/", &scope).is_some());
-        assert!(
-            pattern("a")
-                .escapes("", &Pattern::compile::<&str>(&[], &limits()).unwrap())
-                .is_some()
+        assert_eq!(escapes("^@milo"), Found::Example("@milo".into()));
+        let nothing = Pattern::compile::<&str>(&[], &limits()).unwrap();
+        assert!(pattern("a").escapes("", &nothing, &limits()).possible());
+    }
+
+    // spec: docs/handles/L1-handles#pattern-work
+    #[test]
+    fn a_comparison_stops_at_the_state_limit() {
+        // Coprime cycles: the only shared strings are longer than n * (n - 1).
+        let (a, b) = (pattern("(a{3000})*a"), pattern("(a{2999})*"));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            assert_eq!(x.overlap(y, &limits()), Found::Undecided);
+        }
+        // The wider pattern is `a*` in disguise, so nothing escapes it.
+        let (inner, wider) = (pattern("(a{3000})*"), pattern("(a{2999})*a{0,2998}"));
+        assert_eq!(inner.escapes("", &wider, &limits()), Found::Undecided);
+        let mut few = limits();
+        few.pattern_max_product_states = 3;
+        assert_eq!(
+            pattern("aa").overlap(&pattern("a+"), &few),
+            Found::Example("aa".into())
+        );
+        assert_eq!(
+            pattern("aaa").overlap(&pattern("a+"), &few),
+            Found::Undecided
         );
     }
 }

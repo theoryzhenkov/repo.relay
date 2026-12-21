@@ -8,10 +8,10 @@ use serde_json::json;
 async fn a_handle_is_any_string_up_to_the_limit() {
     let mesh = Mesh::new();
     mesh.join("milo").await;
-    for handle in ["@nora", "path:/a b/ü\n?", "(", &"h".repeat(512)] {
+    for handle in ["@nora", "path:/a b/ü\n?", "(", &"h".repeat(200)] {
         mesh.send("milo", handle, "hi").await;
     }
-    let long = json!({"to": ["h".repeat(513)], "kind": "message", "summary": "hi", "body": ""});
+    let long = json!({"to": ["h".repeat(201)], "kind": "message", "summary": "hi", "body": ""});
     let error = mesh.refused("milo", "message_send", long).await;
     assert!(error.contains("limits.handle_bytes"), "{error}");
 }
@@ -58,8 +58,8 @@ async fn a_hold_needs_a_context_within_the_limit() {
     mesh.join("milo").await;
     for (context, accepted) in [
         (String::new(), false),
-        ("c".repeat(2000), true),
-        ("c".repeat(2001), false),
+        ("c".repeat(500), true),
+        ("c".repeat(501), false),
     ] {
         let take = json!({"take": [{"pattern": "a", "context": context}]});
         let result = mesh.call("milo", "hold_set", take).await;
@@ -102,12 +102,42 @@ async fn a_take_succeeds_and_returns_who_overlaps() {
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0]["pattern"], "path:src/.*");
     assert_eq!(holds[0]["context"], "parser, until noon");
+    assert_eq!(holds[0]["decided"], true);
     assert!(holds[0]["taken_at"].is_string());
     let example = holds[0]["example"].as_str().unwrap();
     assert!(example.starts_with("path:src/") && example.ends_with("/main.rs"));
 
     let free = mesh.hold("milo", "path:tests/a").await;
     assert_eq!(free["collisions"], json!([]));
+}
+
+// spec: docs/handles/L1-handles#pattern-work
+#[tokio::test]
+async fn an_overlap_too_costly_to_settle_is_reported_as_undecided() {
+    let mesh = Mesh::new();
+    mesh.join("nora").await;
+    mesh.hold("nora", "(a{3000})*a").await;
+    mesh.join("milo").await;
+    let taken = mesh.hold("milo", "(a{2999})*").await;
+    let hold = &taken["collisions"][0]["holds"][0];
+    assert_eq!(hold["pattern"], "(a{3000})*a");
+    assert_eq!(hold["decided"], false);
+    assert_eq!(hold.get("example"), None);
+}
+
+// spec: docs/handles/L1-handles#hold-collisions
+#[tokio::test]
+async fn an_example_longer_than_a_handle_is_left_out() {
+    let mesh = Mesh::new();
+    mesh.join("nora").await;
+    mesh.hold("nora", "a{200}|b{201}").await;
+    mesh.join("milo").await;
+    for (pattern, has_example) in [("a+", true), ("b+", false)] {
+        let taken = mesh.hold("milo", pattern).await;
+        let hold = &taken["collisions"][0]["holds"][0];
+        assert_eq!(hold["decided"], true);
+        assert_eq!(hold.get("example").is_some(), has_example, "{pattern}");
+    }
 }
 
 // spec: docs/handles/L1-handles#hold-retake
@@ -199,7 +229,7 @@ async fn a_hold_outlives_the_retention_window_while_its_session_lives() {
     mesh.join("nora").await;
     mesh.hold("nora", "a").await;
     for _ in 0..4 {
-        mesh.pass(5 * DAY);
+        mesh.pass(20 * DAY);
         mesh.deliveries("nora").await;
     }
     let holds = mesh

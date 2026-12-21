@@ -107,7 +107,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool::<HoldSet>(
             "hold_set",
-            "Take, release, or break holds. A hold states that a session is working on every handle its pattern matches. Taking always succeeds, notifies nobody, and returns the other sessions whose holds overlap.",
+            "Take, release, or break holds. A hold states that a session is working on every handle its pattern matches. Overlaps never block a take. A take notifies nobody and returns the other sessions whose holds overlap; an overlap with `decided` false was too costly to settle and may not be one.",
         ),
         tool::<HoldObserve>(
             "hold_observe",

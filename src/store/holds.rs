@@ -5,12 +5,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Entry, Error, Result, Session, Tx, within};
-use crate::pattern::Pattern;
+use crate::pattern::{Found, Pattern};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HoldSet {
-    /// Holds to take. Taking always succeeds; the reply lists other sessions' overlapping holds.
+    /// Holds to take. Overlaps never block a take; the reply lists other sessions' overlapping holds.
     #[serde(default)]
     pub take: Vec<Take>,
     /// Patterns to release: ends every hold of this session that overlaps one of them.
@@ -58,12 +58,7 @@ impl Tx<'_> {
             let pattern = self.compile(source)?;
             for hold in self.holds_of(&me.id)? {
                 // A session's own handle is held for as long as it exists.
-                if hold.key != own_handle(&me.id)
-                    && self
-                        .stored(std::slice::from_ref(&hold.key))?
-                        .overlap(&pattern)
-                        .is_some()
-                {
+                if hold.key != own_handle(&me.id) && self.overlap(&pattern, &hold.key)?.possible() {
                     self.end_hold(&me.id, &me.id, &hold.key, "release")?;
                     released.push(hold.key);
                 }
@@ -145,12 +140,39 @@ impl Tx<'_> {
 
     fn require_hold_scope(&mut self, me: &Session, source: &str, pattern: &Pattern) -> Result<()> {
         let scope = self.stored(&me.scope.write)?;
-        match pattern.escapes("hold/", &scope) {
-            None => Ok(()),
-            Some(example) => Err(Error::Refused(format!(
-                "pattern `{source}` covers `{example}`, which this session's token cannot hold"
-            ))),
-        }
+        let token = "this session's token cannot hold";
+        self.require_inside(
+            source,
+            "covers",
+            token,
+            pattern.escapes("hold/", &scope, &self.config.holds),
+        )
+    }
+
+    /// Refuses unless `found` shows that nothing escapes the token.
+    pub(super) fn require_inside(
+        &self,
+        source: &str,
+        covers: &str,
+        token_cannot: &str,
+        found: Found,
+    ) -> Result<()> {
+        Err(Error::Refused(match found {
+            Found::Nothing => return Ok(()),
+            Found::Undecided => format!(
+                "pattern `{source}` is too complex to compare with the token's; use a simpler one"
+            ),
+            Found::Example(example) if example.len() <= self.config.limits.handle_bytes => {
+                format!("pattern `{source}` {covers} `{example}`, which {token_cannot}")
+            }
+            Found::Example(_) => format!("pattern `{source}` {covers} keys that {token_cannot}"),
+        }))
+    }
+
+    /// Compares a pattern with a stored one.
+    pub(super) fn overlap(&mut self, pattern: &Pattern, stored: &str) -> Result<Found> {
+        let stored = self.stored(&[stored.to_owned()])?;
+        Ok(pattern.overlap(&stored, &self.config.holds))
     }
 
     /// Other sessions with holds that overlap `pattern`.
@@ -163,13 +185,18 @@ impl Tx<'_> {
             let mut handles = Vec::new();
             let mut overlaps = Vec::new();
             for hold in self.holds_of(&session)? {
-                if let Some(example) =
-                    pattern.overlap(&*self.stored(std::slice::from_ref(&hold.key))?)
-                {
-                    overlaps.push(json!({
+                let found = self.overlap(pattern, &hold.key)?;
+                if found.possible() {
+                    let mut overlap = json!({
                         "pattern": hold.key, "context": hold.data["context"],
-                        "taken_at": hold.time(), "example": example,
-                    }));
+                        "taken_at": hold.time(), "decided": found != Found::Undecided,
+                    });
+                    if let Found::Example(example) = found
+                        && example.len() <= self.config.limits.handle_bytes
+                    {
+                        overlap["example"] = json!(example);
+                    }
+                    overlaps.push(overlap);
                 }
                 handles.push(hold.key);
             }
@@ -195,9 +222,7 @@ impl Tx<'_> {
         for hold in self.current("hold")? {
             let wanted = session.is_none_or(|session| hold.data["session"] == session)
                 && match &pattern {
-                    Some(pattern) => pattern
-                        .overlap(&*self.stored(std::slice::from_ref(&hold.key))?)
-                        .is_some(),
+                    Some(pattern) => self.overlap(pattern, &hold.key)?.possible(),
                     None => true,
                 };
             if wanted && self.may_read(&me.scope, "hold", &hold.key)? {

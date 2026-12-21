@@ -45,6 +45,7 @@ async fn the_node_offers_twelve_tools_that_prescribe_nothing() {
         "dir:",
         "task:",
         "should",
+        "always",
         "please",
         "coordinat",
     ] {

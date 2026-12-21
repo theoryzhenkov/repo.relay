@@ -196,9 +196,7 @@ impl Tx<'_> {
         }
         let pattern = self.stored(std::slice::from_ref(&selector.pattern))?;
         let covered = if entry.collection == "hold" {
-            pattern
-                .overlap(&*self.stored(std::slice::from_ref(&entry.key))?)
-                .is_some()
+            self.overlap(&pattern, &entry.key)?.possible()
         } else {
             pattern.matches(&entry.key)
         };

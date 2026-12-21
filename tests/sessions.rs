@@ -106,7 +106,7 @@ async fn silence_only_marks_a_session_inactive() {
         session["sessions"][0].clone()
     };
     let before = nora_now().await;
-    mesh.pass(30 * MINUTE);
+    mesh.pass(15 * MINUTE);
     assert_eq!(nora_now().await["active"], true);
     mesh.pass(1);
     let silent = nora_now().await;
@@ -322,6 +322,11 @@ async fn a_token_mints_only_narrower_tokens() {
         assert!(mint(token, read).is_err(), "{read}");
     }
     assert!(mint("unknown", "state/a").is_err());
+
+    // Really inside, but too costly to show: a scope must never widen by doubt.
+    let costly = mint(&mesh.token, "(a{2999})*a{0,2998}").unwrap();
+    let error = mint(&costly, "(a{3000})*").unwrap_err().to_string();
+    assert!(error.contains("too complex to compare"), "{error}");
 }
 
 // spec: docs/sessions/L1-sessions#token-hold
@@ -333,6 +338,12 @@ async fn a_hold_must_lie_inside_the_tokens_write_patterns() {
     let wider = json!({"take": [{"pattern": "path:.*", "context": "c"}]});
     let error = mesh.refused("bot", "hold_set", wider).await;
     assert!(error.contains("cannot hold"), "{error}");
+
+    let scope = ["hold/(a{2999})*a{0,2998}"];
+    mesh.join_scoped("costly", &[], &scope).await;
+    let undecided = json!({"take": [{"pattern": "(a{3000})*", "context": "c"}]});
+    let error = mesh.refused("costly", "hold_set", undecided).await;
+    assert!(error.contains("too complex to compare"), "{error}");
 }
 
 // spec: docs/topology/L1-topology#retention-prune
@@ -346,9 +357,9 @@ async fn retention_prunes_the_log_and_silent_sessions_but_not_state() {
     mesh.set("milo", "k", json!("kept")).await;
     mesh.send("milo", "@nora", "old").await;
     let before = mesh.head();
-    mesh.pass(10 * DAY);
+    mesh.pass(20 * DAY);
     mesh.deliveries("milo").await;
-    mesh.pass(5 * DAY);
+    mesh.pass(11 * DAY);
 
     let value = mesh.ok("milo", "state_observe", json!({"key": "k"})).await;
     assert_eq!(value["values"][0]["value"], "kept");
