@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS current (
   data TEXT NOT NULL,
   PRIMARY KEY (collection, key, holder)
 );
+CREATE INDEX IF NOT EXISTS current_holder ON current (collection, holder, pos);
+CREATE INDEX IF NOT EXISTS current_deleted ON current (rev)
+  WHERE collection = 'state' AND json_extract(data, '$.action') = 'delete';
 
 -- The tables below belong to this node alone and are not in the change log.
 
@@ -82,6 +85,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
 );
 CREATE INDEX IF NOT EXISTS deliveries_session ON deliveries (session, seq);
 CREATE INDEX IF NOT EXISTS deliveries_at ON deliveries (at);
+CREATE INDEX IF NOT EXISTS deliveries_pending ON deliveries (session, seq) WHERE handed IS NULL;
+CREATE INDEX IF NOT EXISTS deliveries_replaceable ON deliveries (watch, key) WHERE handed IS NULL;
 
 CREATE TABLE IF NOT EXISTS reads (
   message TEXT NOT NULL,
@@ -89,3 +94,4 @@ CREATE TABLE IF NOT EXISTS reads (
   at INTEGER NOT NULL,
   PRIMARY KEY (message, session)
 );
+CREATE INDEX IF NOT EXISTS reads_at ON reads (at);

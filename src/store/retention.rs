@@ -18,6 +18,8 @@ struct Overdue {
 
 impl Tx<'_> {
     /// Runs at the start of every transaction, so nothing expired is ever read.
+    /// Usually nothing has expired, so every query here must find that out from
+    /// an index. The unary `+` keeps SQLite from walking a table by row id instead.
     pub(super) fn prune(&mut self) -> Result<()> {
         let window = self.config.retention.window.as_millis() as u64;
         let floor = self.now.saturating_sub(window);
@@ -49,13 +51,14 @@ impl Tx<'_> {
         let floor_rev = rev::floor(floor);
         self.db.execute(
             "UPDATE meta SET pruned_pos =
-               max(pruned_pos, coalesce((SELECT max(pos) FROM log WHERE rev < ?), 0))",
+               max(pruned_pos, coalesce((SELECT max(+pos) FROM log WHERE rev < ?), 0))",
             [&floor_rev],
         )?;
         self.db
             .execute("DELETE FROM log WHERE rev < ?", [&floor_rev])?;
         self.db.execute(
-            "DELETE FROM current WHERE collection = 'state' AND rev < ?
+            "DELETE FROM current INDEXED BY current_deleted
+             WHERE collection = 'state' AND rev < ?
              AND json_extract(data, '$.action') = 'delete'",
             [&floor_rev],
         )?;
@@ -67,7 +70,7 @@ impl Tx<'_> {
     fn overdue(&self, floor: u64) -> Result<Vec<Overdue>> {
         let mut statement = self.db.prepare_cached(
             "SELECT seq, watch, session, selector, collection, key, gap FROM deliveries
-             WHERE at < ? AND handed IS NULL ORDER BY seq",
+             WHERE at < ? AND handed IS NULL ORDER BY +seq",
         )?;
         let rows = statement.query_map(params![floor], |row| {
             let selector: String = row.get(3)?;
