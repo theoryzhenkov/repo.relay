@@ -55,7 +55,7 @@ impl Tx<'_> {
         args: Join,
     ) -> Result<(Value, String)> {
         let connection = connection.ok_or_else(|| {
-            Error::Refused("the client sent no Relay-Connection header to bind a session to".into())
+            Error::Refused("this client sent no `Relay-Connection` header; `join` needs one on every request, set to a random secret".into())
         })?;
         for text in [&args.summary, &args.status].into_iter().flatten() {
             self.summary(text)?;

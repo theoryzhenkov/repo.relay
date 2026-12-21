@@ -31,6 +31,15 @@ use crate::store::{
 /// session bound to it, so it is a secret.
 pub const CONNECTION: &str = "relay-connection";
 
+/// The MCP revisions relay serves, listed here so that an rmcp update cannot
+/// change them. Events are promised only on the newest.
+const REVISIONS: &[ProtocolVersion] = &[
+    ProtocolVersion::V_2025_03_26,
+    ProtocolVersion::V_2025_06_18,
+    ProtocolVersion::V_2025_11_25,
+    ProtocolVersion::V_2026_07_28,
+];
+
 const INSTRUCTIONS: &str = "\
 relay records what the sessions joined to it hold, write, and say, and delivers \
 changes to the sessions watching for them. Call `join` first; other tools fail \
@@ -231,6 +240,20 @@ fn headers(context: &RequestContext<RoleServer>) -> Option<&HeaderMap> {
         .map(|parts| &parts.headers)
 }
 
+/// Refuses an unlisted revision named in the HTTP header. rmcp checks the one in
+/// a request's `_meta` itself, but accepts any it knows in the header.
+fn require_listed_revision(context: &RequestContext<RoleServer>) -> Result<(), ErrorData> {
+    let named = headers(context)
+        .and_then(|headers| headers.get("mcp-protocol-version")?.to_str().ok())
+        .and_then(|named| serde_json::from_value::<ProtocolVersion>(json!(named)).ok());
+    match named {
+        Some(named) if !REVISIONS.contains(&named) => {
+            Err(ErrorData::unsupported_protocol_version(named, REVISIONS))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn connection(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(CONNECTION)?.to_str().ok()?;
     (!value.is_empty()).then_some(value)
@@ -252,7 +275,7 @@ impl ServerHandler for Handler {
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Borrowed(&[ProtocolVersion::V_2026_07_28])
+        Cow::Borrowed(REVISIONS)
     }
 
     fn events(&self) -> Option<&EventsServer> {
@@ -266,8 +289,9 @@ impl ServerHandler for Handler {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        require_listed_revision(&context)?;
         Ok(ListToolsResult::with_all_items(tools()))
     }
 
@@ -276,6 +300,7 @@ impl ServerHandler for Handler {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        require_listed_revision(&context)?;
         let headers = headers(&context);
         let args = Value::Object(request.arguments.unwrap_or_default());
         call(

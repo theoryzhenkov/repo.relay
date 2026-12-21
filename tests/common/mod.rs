@@ -56,6 +56,7 @@ impl TestNode {
             url: format!("{}/mcp", self.url),
             token: self.token.clone(),
             connection: Some(connection.to_owned()),
+            revision: "2026-07-28",
         }
     }
 
@@ -75,19 +76,24 @@ pub struct Client {
     pub url: String,
     pub token: String,
     pub connection: Option<String>,
+    /// MCP revision the client speaks.
+    pub revision: &'static str,
 }
 
 impl Client {
     pub fn post(&self, method: &str, mut params: Value) -> reqwest::RequestBuilder {
-        params["_meta"] = json!({
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-            "io.modelcontextprotocol/clientCapabilities": {},
-        });
+        // Earlier revisions say who the client is in `initialize` instead.
+        if self.revision == "2026-07-28" {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": self.revision,
+                "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {},
+            });
+        }
         let mut request = reqwest::Client::new()
             .post(&self.url)
             .header("accept", "application/json, text/event-stream")
-            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-protocol-version", self.revision)
             .header("mcp-method", method)
             .bearer_auth(&self.token)
             .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}));
