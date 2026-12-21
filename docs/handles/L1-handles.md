@@ -40,7 +40,7 @@ relay decides overlap by walking both patterns' automata together; the walk yiel
 | hold-context | MUST | Every hold carries a context of 1 to `holds.context_max_bytes` bytes, written by the taker, except a session's hold on its own `session:<id>` handle, whose context relay writes. |
 | hold-take | MUST | Taking a hold always succeeds. |
 | hold-collisions | MUST | A take returns `collisions`: each other session holding a pattern that overlaps a new one, with its id, handles, summary, and `last_seen`, and each overlapping hold's pattern, context, take time, whether the overlap was `decided`, and an example handle both cover. The example is left out when the overlap is undecided or the example is longer than `limits.handle_bytes`. |
-| hold-complete | MUST | The reply to a take says whether its collisions are complete, which they are only when the node was [connected and caught up](../topology/L1-topology.md#sync). |
+| hold-complete | MUST | The reply to a take says whether its collisions are complete, which they are only when the node was [connected and caught up](../topology/L1-topology.md#sync). Complete collisions still leave out holds outside the node's scope. |
 | hold-retake | MUST | Taking a pattern the session already holds replaces its context and returns the current collisions. |
 | hold-no-notify | MUST | relay tells no other session about a take. |
 | hold-release | MUST | A release names a pattern and ends every hold of the caller whose pattern overlaps it. |

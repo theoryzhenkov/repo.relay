@@ -5,7 +5,7 @@ depends:
   - docs/L0-relay#boundary@c9445b3b6e5b
   - docs/sessions/L1-sessions#identity@67c37dc73aa6
   - docs/sessions/L1-sessions#tokens@6bae474721ed
-  - docs/topology/L1-topology#nodes@545b4a65680a
+  - docs/topology/L1-topology#nodes@a427f7fe3e33
   - docs/jobs/L1-jobs#run@0267fca5a082
 ---
 
@@ -35,4 +35,4 @@ relay must not give a session any capability, authority, or reach it did not alr
 | Cross-machine reach | Agents on other hosts can reach each other | One mesh is one trust domain; token and node scopes isolate |
 | Untrusted agent on a trusted machine | It could read the mesh token or call the main node | It runs sandboxed against its own node, whose credential has a narrow scope |
 
-relay does not solve prompt injection: any free text a model reads can steer it. relay keeps deliveries to identifiers and short summaries, records who wrote what, and lets agents narrow what they hear. Keeping agents that read untrusted text away from dangerous tools is the job of harnesses and orchestrators. Agents inside one trust domain are not isolated from each other, so an agent that needs isolation runs sandboxed against a node with a narrow scope. relay cannot enforce that sandbox; without it, an agent running as the same OS user can take the main node's token.
+relay does not solve prompt injection: any free text a model reads can steer it. relay keeps deliveries to identifiers and short summaries, records who wrote what, and lets agents narrow what they hear. Keeping agents that read untrusted text away from dangerous tools is the job of harnesses and orchestrators. A watch entry records its session's read patterns, so that other nodes can tell whether a message is watched; whoever can read the entry sees them. Agents inside one trust domain are not isolated from each other, so an agent that needs isolation runs sandboxed against a node with a narrow scope. relay cannot enforce that sandbox; without it, an agent running as the same OS user can take the main node's token.

@@ -7,14 +7,14 @@ summary: "Move relay from v0.2 to the v0.3 specs: a v0.2.2 security patch, a loc
 depends:
   - docs/L0-relay@3f364fd417bc
   - docs/sessions/L1-sessions@775e28d29d41
-  - docs/handles/L1-handles@ba282eb245d8
+  - docs/handles/L1-handles@4449f4156c3c
   - docs/state/L1-state@affe342c2a46
-  - docs/messages/L1-messages@684392f13ed5
+  - docs/messages/L1-messages@7c338d1be97a
   - docs/subscriptions/L1-subscriptions@cf0e173daaa4
-  - docs/interface/L1-interface@600078d50ca6
+  - docs/interface/L1-interface@751ea14da9dd
   - docs/jobs/L1-jobs@b1a2549f48d5
-  - docs/topology/L1-topology@39732bd41577
-  - docs/security/L1-security@15e4e79bca67
+  - docs/topology/L1-topology@22e7c06e30e5
+  - docs/security/L1-security@8095a039fa35
 satisfies:
   - docs/handles/L1-handles#handle-string
   - docs/handles/L1-handles#handle-implicit
@@ -132,14 +132,18 @@ satisfies:
   - docs/topology/L1-topology#hub-forward
   - docs/topology/L1-topology#hub-order
   - docs/topology/L1-topology#hub-bind
+  - docs/topology/L1-topology#hub-repeat
   - docs/topology/L1-topology#sync-converge
   - docs/topology/L1-topology#sync-last-write
   - docs/topology/L1-topology#sync-union
   - docs/topology/L1-topology#sync-once
   - docs/topology/L1-topology#sync-offline
   - docs/topology/L1-topology#sync-complete
+  - docs/topology/L1-topology#sync-batch
+  - docs/topology/L1-topology#sync-last-seen
   - docs/topology/L1-topology#sync-skew
   - docs/topology/L1-topology#sync-expired
+  - docs/topology/L1-topology#sync-forgotten
   - docs/topology/L1-topology#retention-prune
   - docs/topology/L1-topology#config-keys
   - docs/topology/L1-topology#config-shipped

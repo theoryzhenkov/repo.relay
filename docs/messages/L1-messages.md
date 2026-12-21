@@ -33,7 +33,7 @@ A handle's holders are the sessions holding a pattern that matches it. An ask's 
 | result-targets | MUST | The send result gives each target's holders and one status: `watched` (a holder watches the inbox), `stored` (held, nobody watching), or `unheld` (nobody holds it). |
 | result-no-read-claim | MUST | relay reports a message as read only after a recipient has read it. |
 
-The result describes what the sender's node knows, and is marked incomplete while that node is [offline](../topology/L1-topology.md#sync). `watched` means a delivery is or will be queued at the recipient's node, not that a model has read it; the recipient's client decides when that happens.
+The result describes what the sender's node knows, and is marked incomplete while that node is [offline](../topology/L1-topology.md#sync). `watched` means a delivery is or will be queued at the recipient's node, not that a model has read it; the recipient's client decides when that happens. `read_by` is local to a node: it lists only the readers on the node asked, so it can omit a reader elsewhere but never names one that did not read.
 
 ## Reading {#reading}
 

@@ -23,7 +23,7 @@ One `relay` binary runs as a node or a hub. Each machine runs a node that hosts 
 | node-loopback | MUST | A node bound to loopback rejects cross-origin browser requests and non-loopback `Host` headers. |
 | node-reconnect | MUST | A node reconnects to the hub with backoff capped at `node.reconnect_backoff_max` and exchanges the entries each side is missing. |
 
-The node is the trust boundary. Sessions on one node can usually read each other's files, so agents that must not reach the rest of the mesh get a node of their own with a narrow scope.
+The node is the trust boundary. Sessions on one node can usually read each other's files, so agents that must not reach the rest of the mesh get a node of their own with a narrow scope. The credential's text names its scope, which lets a node keep to it before it first reaches the hub. The hub checks every request against its own record of the credential and never against that text.
 
 ## Hub {#hub}
 
@@ -31,7 +31,8 @@ The node is the trust boundary. Sessions on one node can usually read each other
 | --- | --- | --- |
 | hub-forward | MUST | The hub stores the entries nodes send and forwards each to every other node whose scope reads it. |
 | hub-order | MUST | While a node is connected, its compare-and-set writes and hold takes are applied at the hub, one at a time, before the node replies. |
-| hub-bind | MUST | The hub refuses a non-loopback bind without authentication unless explicitly overridden. |
+| hub-bind | MUST | The hub answers no request without a valid node credential or token, whatever address it is bound to. |
+| hub-repeat | MUST | A compare-and-set write the hub already applied is answered as accepted when the exchange carrying it is repeated. If its answer was lost, the node reports the outcome as unknown, and an applied write reaches it like any other entry. |
 
 ## Sync {#sync}
 
@@ -42,9 +43,16 @@ The node is the trust boundary. Sessions on one node can usually read each other
 | sync-union | MUST | Messages from different nodes are all kept, and so are holds of different sessions; merging never drops either. |
 | sync-once | MUST | Applying an entry a store already has changes nothing. |
 | sync-offline | MUST | While its hub is unreachable a node accepts writes and sends them on reconnect, except compare-and-set writes, which fail with an explicit error. |
-| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up. |
+| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up, or while the hub refuses an entry of the node for clock skew. `complete: true` covers only what the node's scope lets it read. |
+| sync-batch | MUST | One exchange carries at most `sync.batch_bytes` of entries, except that a larger entry travels alone. |
+| sync-last-seen | MUST | Exchanges carry each session's `last_seen`, so other nodes show it up to half of `sync.max_silence` late. |
 | sync-skew | MUST | The hub refuses entries whose revision time is more than `sync.max_clock_skew` ahead of its own clock, and the node reports the refusal. |
-| sync-expired | MUST | Unsent entries older than `retention.window` are dropped on reconnect, and the node reports how many. |
+| sync-expired | MUST | Unsent entries older than `retention.window` are dropped, except current values, and on reconnect the node reports how many. |
+| sync-forgotten | MUST | When a node was away for so long that the hub has forgotten what ended meanwhile, the hub sends the revisions of its current values, and the node drops every value in its scope that the hub had sent or acknowledged and no longer has. What the node's own live sessions hold and watch stays, and a new or rolled-back hub store makes no node drop anything. |
+
+A node treats its hub as unreachable after `sync.max_silence` without an answer, and an idle hub answers after half of that. Entries refused for clock skew stay at the node, which sends them again until the hub's clock has caught up.
+
+A key deleted elsewhere can come back only through a write that a node made while disconnected and had not sent.
 
 A plain state write made offline can replace a newer-looking value, or lose to one, without either writer being told; the change log keeps both. State that must not be overwritten blindly is written with `expected_rev`, which works only while connected. Two sessions that take overlapping holds offline each see `complete: false`, and taking the pattern again after reconnecting returns the full list of collisions.
 
@@ -54,6 +62,8 @@ A plain state write made offline can replace a newer-looking value, or lose to o
 | --- | --- | --- |
 | retention-prune | MUST | Every store prunes change log entries and messages older than `retention.window`, and sessions silent for longer than it; their holds and watches end with them. Current state values stay. |
 
+Stores remember for the same window that a value ended, so that an older entry arriving late does not bring it back. The node a session joined through records its end. Other stores drop a session when they have not heard of it for the window; if its node was only cut off, it sends the session again.
+
 ## Configuration {#config}
 
 | ID | Sev. | Assertion |
@@ -62,4 +72,4 @@ A plain state write made offline can replace a newer-looking value, or lose to o
 | config-shipped | MUST | relay ships one default configuration file, and the binary embeds that same file as its fallback, so default values have exactly one source. |
 | config-override | MUST | An operator's configuration file overrides keys of the default, and unknown keys are rejected at startup. |
 
-The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `holds.pattern_max_bytes`, `holds.pattern_max_dfa_bytes`, `holds.pattern_max_product_states`, `holds.context_max_bytes`, `events.check_interval`, `jobs.output_tail_bytes`, `retention.window`, `node.reconnect_backoff_max`, and `sync.max_clock_skew`. Their values live only in the shipped file, `config/relay.default.toml`.
+The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `holds.pattern_max_bytes`, `holds.pattern_max_dfa_bytes`, `holds.pattern_max_product_states`, `holds.context_max_bytes`, `events.check_interval`, `jobs.output_tail_bytes`, `retention.window`, `node.reconnect_backoff_max`, `sync.max_clock_skew`, `sync.max_silence`, and `sync.batch_bytes`. Their values live only in the shipped file, `config/relay.default.toml`.
