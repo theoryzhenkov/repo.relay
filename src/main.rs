@@ -1,3 +1,5 @@
+mod cli;
+
 use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::Result;
@@ -7,6 +9,11 @@ use relay::{config::Config, node::Node};
 #[derive(Parser)]
 #[command(version, about = "Coordination service for coding agents")]
 struct Cli {
+    /// Directory for the node's database and mesh token [default: ~/.local/state/relay]
+    #[arg(long, env = "RELAY_STATE_DIR", global = true)]
+    state_dir: Option<PathBuf>,
+    #[command(flatten)]
+    target: cli::Target,
     #[command(subcommand)]
     command: Command,
 }
@@ -18,13 +25,12 @@ enum Command {
         /// Address to listen on.
         #[arg(long, env = "RELAY_BIND", default_value = "127.0.0.1:7421")]
         bind: SocketAddr,
-        /// Directory for the database and the operator's token.
-        #[arg(long, env = "RELAY_STATE_DIR")]
-        state_dir: Option<PathBuf>,
         /// File overriding keys of the default configuration.
         #[arg(long, env = "RELAY_CONFIG")]
         config: Option<PathBuf>,
     },
+    #[command(flatten)]
+    Client(cli::Command),
 }
 
 #[tokio::main]
@@ -33,27 +39,21 @@ async fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    match Cli::parse().command {
-        Command::Node {
-            bind,
-            state_dir,
-            config,
-        } => {
-            let config = Config::load(config.as_deref())?;
-            let node = Node::bind(bind, &state_dir_or_default(state_dir)?, config).await?;
-            eprintln!("relay node listening on http://{}/mcp", node.address()?);
-            node.serve().await
-        }
-    }
-}
-
-fn state_dir_or_default(state_dir: Option<PathBuf>) -> Result<PathBuf> {
-    match state_dir {
-        Some(dir) => Ok(dir),
+    let cli = Cli::parse();
+    let state_dir = match cli.state_dir {
+        Some(dir) => dir,
         None => {
             let home = std::env::var_os("HOME")
                 .ok_or_else(|| anyhow::anyhow!("HOME is not set; pass --state-dir"))?;
-            Ok(PathBuf::from(home).join(".local/state/relay"))
+            PathBuf::from(home).join(".local/state/relay")
         }
+    };
+    match cli.command {
+        Command::Node { bind, config } => {
+            let node = Node::bind(bind, &state_dir, Config::load(config.as_deref())?).await?;
+            eprintln!("relay node listening on http://{}/mcp", node.address()?);
+            node.serve().await
+        }
+        Command::Client(command) => command.run(cli.target, state_dir).await,
     }
 }

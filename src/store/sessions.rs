@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Error, Result, Tx, hash, iso, secret};
+use super::{Error, Result, Tx, hash, holds::own_handle, iso, secret};
 
 /// Patterns over `<collection>/<key>` that a token may read and write.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -115,6 +115,11 @@ impl Tx<'_> {
             None,
             data,
         )?;
+        if !resumed {
+            let data =
+                json!({"action": "take", "session": id, "context": "this session's own handle"});
+            self.write(&id, "hold", &own_handle(&id), "take", None, data)?;
+        }
         Ok((
             json!({"session": id, "credential": credential, "resumed": resumed}),
             id,
@@ -129,15 +134,15 @@ impl Tx<'_> {
     /// Ends a session: its holds are released, and its watches, queue, and
     /// secrets go with it.
     pub(super) fn end_session(&mut self, id: &str, action: &str) -> Result<Vec<String>> {
+        for watch in self.watches_of(id)? {
+            let data = json!({"action": "cancel"});
+            self.write(id, "watch", &watch.id, "cancel", None, data)?;
+        }
         let holds = self.holds_of(id)?;
         for hold in &holds {
             self.end_hold(id, id, &hold.key, "release")?;
         }
         self.write(id, "session", id, action, None, json!({"action": action}))?;
-        self.db.execute(
-            "DELETE FROM current WHERE collection = 'watch' AND holder = ?",
-            [id],
-        )?;
         self.db.execute("DELETE FROM sessions WHERE id = ?", [id])?;
         self.patterns.clear();
         Ok(holds.into_iter().map(|hold| hold.key).collect())

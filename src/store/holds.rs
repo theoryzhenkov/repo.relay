@@ -57,10 +57,12 @@ impl Tx<'_> {
         for source in &args.release {
             let pattern = self.compile(source)?;
             for hold in self.holds_of(&me.id)? {
-                if self
-                    .stored(std::slice::from_ref(&hold.key))?
-                    .overlap(&pattern)
-                    .is_some()
+                // A session's own handle is held for as long as it exists.
+                if hold.key != own_handle(&me.id)
+                    && self
+                        .stored(std::slice::from_ref(&hold.key))?
+                        .overlap(&pattern)
+                        .is_some()
                 {
                     self.end_hold(&me.id, &me.id, &hold.key, "release")?;
                     released.push(hold.key);
@@ -86,11 +88,8 @@ impl Tx<'_> {
         within("context", &take.context, "holds.context_max_bytes", limit)?;
         let pattern = self.compile(&take.pattern)?;
         self.require_hold_scope(me, &take.pattern, &pattern)?;
-        // The session's own handle is already held for good.
-        if take.pattern != own_handle(&me.id) {
-            let data = json!({"action": "take", "session": me.id, "context": take.context});
-            self.write(&me.id, "hold", &take.pattern, "take", None, data)?;
-        }
+        let data = json!({"action": "take", "session": me.id, "context": take.context});
+        self.write(&me.id, "hold", &take.pattern, "take", None, data)?;
         Ok(json!({
             "pattern": take.pattern,
             "collisions": self.collisions(me, &pattern)?,
@@ -161,14 +160,8 @@ impl Tx<'_> {
             if session == me.id {
                 continue;
             }
-            let own = own_handle(&session);
-            let mut handles = vec![own.clone()];
+            let mut handles = Vec::new();
             let mut overlaps = Vec::new();
-            if pattern.matches(&own) {
-                overlaps.push(json!({
-                    "pattern": own, "context": null, "taken_at": null, "example": own,
-                }));
-            }
             for hold in self.holds_of(&session)? {
                 if let Some(example) =
                     pattern.overlap(&*self.stored(std::slice::from_ref(&hold.key))?)
@@ -226,9 +219,6 @@ impl Tx<'_> {
     }
 
     pub(super) fn holds_handle(&mut self, session: &str, handle: &str) -> Result<bool> {
-        if handle == own_handle(session) {
-            return Ok(true);
-        }
         for hold in self.holds_of(session)? {
             if self.stored(&[hold.key])?.matches(handle) {
                 return Ok(true);

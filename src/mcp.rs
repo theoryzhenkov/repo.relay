@@ -23,7 +23,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::store::{Delivery, Error, HoldSet, Join, Response, Send, StateSet, Store, WatchSet};
+use crate::store::{
+    self, Delivery, Error, HoldSet, Join, Response, Send, StateSet, Store, WatchSet,
+};
 
 /// Header whose value identifies the client's connection. It acts as the
 /// session bound to it, so it is a secret.
@@ -274,84 +276,84 @@ impl ServerHandler for Handler {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let args = Value::Object(request.arguments.unwrap_or_default());
         let headers = headers(&context);
-        let connection = headers.and_then(connection);
-        let store = &*self.store;
-        let response = match &*request.name {
-            "join" => store.join(connection, headers.and_then(bearer), parse(args)?),
-            "wait" => {
-                let Wait { timeout_ms } = parse(args)?;
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        call(
+            &self.store,
+            headers.and_then(connection),
+            headers.and_then(bearer),
+            &request.name,
+            args,
+        )
+        .await
+        .map(Into::into)
+        .ok_or_else(|| ErrorData::invalid_params(format!("unknown tool `{}`", request.name), None))
+    }
+}
+
+/// Runs one tool for the session on `connection`. There is no result when no
+/// tool has that name.
+pub async fn call(
+    store: &Store,
+    connection: Option<&str>,
+    token: Option<&str>,
+    tool: &str,
+    args: Value,
+) -> Option<CallToolResult> {
+    let response = match tool {
+        "join" => match parse(args) {
+            Ok(args) => store.join(connection, token, args),
+            Err(error) => Response::refused(error),
+        },
+        "wait" => match parse(args) {
+            Ok(Wait { timeout_ms }) => {
                 store
                     .wait(connection, Duration::from_millis(timeout_ms))
                     .await
             }
-            "leave" => {
-                let Nothing {} = parse(args)?;
-                store.request(connection, |tx, me| tx.leave(me))
-            }
-            "session_observe" => {
-                let args: SessionObserve = parse(args)?;
-                store.request(connection, |tx, me| {
-                    tx.session_observe(me, args.session.as_deref())
-                })
-            }
-            "hold_set" => {
-                let args: HoldSet = parse(args)?;
-                store.request(connection, |tx, me| tx.hold_set(me, args))
-            }
-            "hold_observe" => {
-                let args: HoldObserve = parse(args)?;
-                store.request(connection, |tx, me| {
-                    tx.hold_observe(me, args.pattern.as_deref(), args.session.as_deref())
-                })
-            }
-            "state_set" => {
-                let args: StateSet = parse(args)?;
-                store.request(connection, |tx, me| tx.state_set(me, args))
-            }
-            "state_observe" => {
-                let args: StateObserve = parse(args)?;
-                store.request(connection, |tx, me| {
-                    tx.state_observe(me, args.key.as_deref(), args.prefix.as_deref())
-                })
-            }
-            "message_send" => {
-                let args: Send = parse(args)?;
-                store.request(connection, |tx, me| tx.message_send(me, args))
-            }
-            "message_observe" => {
-                let args: MessageObserve = parse(args)?;
-                store.request(connection, |tx, me| {
-                    tx.message_observe(
-                        me,
-                        args.handle.as_deref(),
-                        args.thread.as_deref(),
-                        args.since,
-                    )
-                })
-            }
-            "watch_set" => {
-                let args: WatchSet = parse(args)?;
-                store.request(connection, |tx, me| tx.watch_set(me, args))
-            }
-            "watch_observe" => {
-                let Nothing {} = parse(args)?;
-                store.request(connection, |tx, me| tx.watch_observe(me))
-            }
-            name => {
-                return Err(ErrorData::invalid_params(
-                    format!("unknown tool `{name}`"),
-                    None,
-                ));
-            }
-        };
-        Ok(result(response).into())
-    }
+            Err(error) => store.request(connection, |_, _| Err(error)),
+        },
+        "leave" => store.request(connection, |tx, me| {
+            let Nothing {} = parse(args)?;
+            tx.leave(me)
+        }),
+        "session_observe" => store.request(connection, |tx, me| {
+            let args: SessionObserve = parse(args)?;
+            tx.session_observe(me, args.session.as_deref())
+        }),
+        "hold_set" => store.request(connection, |tx, me| tx.hold_set(me, parse(args)?)),
+        "hold_observe" => store.request(connection, |tx, me| {
+            let args: HoldObserve = parse(args)?;
+            tx.hold_observe(me, args.pattern.as_deref(), args.session.as_deref())
+        }),
+        "state_set" => store.request(connection, |tx, me| tx.state_set(me, parse(args)?)),
+        "state_observe" => store.request(connection, |tx, me| {
+            let args: StateObserve = parse(args)?;
+            tx.state_observe(me, args.key.as_deref(), args.prefix.as_deref())
+        }),
+        "message_send" => store.request(connection, |tx, me| tx.message_send(me, parse(args)?)),
+        "message_observe" => store.request(connection, |tx, me| {
+            let args: MessageObserve = parse(args)?;
+            tx.message_observe(
+                me,
+                args.handle.as_deref(),
+                args.thread.as_deref(),
+                args.since,
+            )
+        }),
+        "watch_set" => store.request(connection, |tx, me| tx.watch_set(me, parse(args)?)),
+        "watch_observe" => store.request(connection, |tx, me| {
+            let Nothing {} = parse(args)?;
+            tx.watch_observe(me)
+        }),
+        _ => return None,
+    };
+    Some(result(response))
 }
 
-fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ErrorData> {
-    serde_json::from_value(args).map_err(|error| ErrorData::invalid_params(error.to_string(), None))
+fn parse<T: DeserializeOwned>(args: Value) -> store::Result<T> {
+    serde_json::from_value(args)
+        .map_err(|error| Error::Refused(format!("invalid arguments: {error}")))
 }
 
 fn result(response: Response) -> CallToolResult {

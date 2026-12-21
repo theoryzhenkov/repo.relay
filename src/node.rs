@@ -55,6 +55,7 @@ impl Node {
         let mut router = Router::new()
             .route("/api/token", post(mint))
             .route("/api/log", get(log))
+            .route("/api/gc", post(gc))
             .with_state(store.clone())
             .nest_service("/mcp", mcp::service(store)?);
         if listener.local_addr()?.ip().is_loopback() {
@@ -151,6 +152,10 @@ async fn mint(
             .mint(mcp::bearer(&headers), scope)
             .map(|token| json!({"token": token})),
     )
+}
+
+async fn gc(State(store): State<Arc<Store>>, headers: HeaderMap) -> Response {
+    answer(store.gc(mcp::bearer(&headers)))
 }
 
 #[derive(Deserialize)]

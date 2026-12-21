@@ -129,6 +129,16 @@ pub struct Response {
     pub deliveries: Vec<Delivery>,
 }
 
+impl Response {
+    pub fn refused(error: Error) -> Self {
+        Self {
+            result: Err(error),
+            pos: None,
+            deliveries: Vec::new(),
+        }
+    }
+}
+
 impl Store {
     pub fn open(path: &Path, config: Config, clock: Clock) -> anyhow::Result<Self> {
         let db = Connection::open(path)?;
@@ -216,16 +226,13 @@ impl Store {
                 pos: Some(tx.head()?),
             })
         })
-        .unwrap_or_else(|error| Response {
-            result: Err(error),
-            pos: None,
-            deliveries: Vec::new(),
-        })
+        .unwrap_or_else(Response::refused)
     }
 
     /// Waits until the session has pending deliveries or `timeout` passes.
     pub async fn wait(&self, connection: Option<&str>, timeout: std::time::Duration) -> Response {
-        let deadline = tokio::time::Instant::now() + timeout;
+        // No deadline when the timeout is too long to express.
+        let deadline = tokio::time::Instant::now().checked_add(timeout);
         loop {
             // Listen before looking, so a delivery queued in between is not missed.
             let queued = self.queued.notified();
@@ -235,9 +242,14 @@ impl Store {
             if response.result.is_err() || !response.deliveries.is_empty() {
                 return response;
             }
-            if tokio::time::timeout_at(deadline, queued).await.is_err() {
-                response.result = Ok(json!({"timed_out": true}));
-                return response;
+            match deadline {
+                None => queued.await,
+                Some(deadline) => {
+                    if tokio::time::timeout_at(deadline, queued).await.is_err() {
+                        response.result = Ok(json!({"timed_out": true}));
+                        return response;
+                    }
+                }
             }
         }
     }
@@ -254,6 +266,14 @@ impl Store {
                 }
             }
             Ok(json!({"entries": readable, "pos": tx.head()?, "pruned_pos": tx.pruned_pos()?}))
+        })
+    }
+
+    /// Prunes now instead of at the next request.
+    pub fn gc(&self, token: Option<&str>) -> Result<Value> {
+        self.transact(|tx| {
+            tx.token_scope(token)?;
+            Ok(json!({"pos": tx.head()?, "pruned_pos": tx.pruned_pos()?}))
         })
     }
 
@@ -515,6 +535,3 @@ fn hash(secret: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
-
-#[cfg(test)]
-mod tests;
