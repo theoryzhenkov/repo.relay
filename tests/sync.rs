@@ -1,0 +1,875 @@
+//! Nodes and their hub: what they exchange, and what each side refuses.
+
+mod common;
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use common::{
+    TestHub,
+    mesh::{DAY, MINUTE, Member, Mesh},
+};
+use relay::{
+    rev,
+    store::{Cas, Entry, Reply, Request, Verdict},
+};
+use serde_json::{Value, json};
+
+fn cas(key: &str, value: Value, expected_rev: &str) -> Value {
+    json!({"key": key, "value": value, "summary": "cas", "expected_rev": expected_rev})
+}
+
+/// The hub's entries as they travel.
+fn entries_of(store: &Mesh) -> Vec<Entry> {
+    let entries = store.log(0).into_iter();
+    entries
+        .map(|entry| serde_json::from_value(entry).unwrap())
+        .collect()
+}
+
+fn state_entry(actor: &str, key: &str, value: Value, rev: String) -> Entry {
+    Entry {
+        pos: 0,
+        rev,
+        collection: "state".into(),
+        key: key.into(),
+        actor: actor.into(),
+        summary: "write".into(),
+        cause: None,
+        seen: 0,
+        data: json!({"value": value}),
+    }
+}
+
+// spec: docs/topology/L1-topology#hub-forward
+// spec: docs/topology/L1-topology#node-reconnect
+// spec: docs/topology/L1-topology#sync-offline
+// spec: docs/topology/L1-topology#sync-complete
+#[tokio::test(start_paused = true)]
+async fn a_cut_off_node_works_alone_and_catches_up_later() {
+    let hub = Mesh::new();
+    let (a, b) = (Member::joined(&hub).await, Member::joined(&hub).await);
+    let rev = a.set("me", "k", json!(1)).await;
+    b.settle().await;
+    assert_eq!(b.value("me", "k").await, 1);
+
+    a.cut(true);
+    a.settle_cut().await;
+    let read = a.ok("me", "state_observe", json!({"key": "k"})).await;
+    assert_eq!(
+        (&read["values"][0]["value"], &read["complete"]),
+        (&json!(1), &json!(false))
+    );
+    assert_eq!(a.hold("me", "file:a").await["complete"], false);
+    assert_eq!(a.send("me", "file:a", "offline").await["complete"], false);
+    let refused = a.refused("me", "state_set", cas("k", json!(2), &rev)).await;
+    assert!(refused.contains("needs the hub"), "{refused}");
+    assert_eq!(a.value("me", "k").await, 1);
+    a.set("me", "k", json!(3)).await;
+    assert_eq!(b.value("me", "k").await, 1);
+
+    a.cut(false);
+    a.settle().await;
+    b.settle().await;
+    assert_eq!(b.value("me", "k").await, 3);
+    assert_eq!(a.current(), b.current());
+    assert_eq!(a.current(), hub.current());
+    let inbox = b
+        .ok("me", "message_observe", json!({"handle": "file:a"}))
+        .await;
+    assert_eq!(inbox["messages"][0]["summary"], "offline");
+    assert_eq!(inbox["complete"], true);
+}
+
+// spec: docs/topology/L1-topology#node-reconnect
+#[tokio::test(start_paused = true)]
+async fn retries_slow_down_to_the_configured_pause() {
+    let hub = Mesh::new();
+    let a = Member::joined(&hub).await;
+    a.cut(true);
+    a.wire.tries.lock().unwrap().clear();
+    let longest = a.store.config().node.reconnect_backoff_max;
+    tokio::time::sleep(longest * 10).await;
+    let tries = a.wire.tries.lock().unwrap().clone();
+    let pauses: Vec<Duration> = tries.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(pauses[1] < longest / 8, "{pauses:?}");
+    assert!(
+        pauses
+            .iter()
+            .all(|pause| *pause <= longest + Duration::from_millis(5))
+    );
+    assert!(*pauses.last().unwrap() >= longest);
+}
+
+// spec: docs/topology/L1-topology#hub-order
+// spec: docs/handles/L1-handles#hold-complete
+#[tokio::test(start_paused = true)]
+async fn of_two_overlapping_takes_at_once_one_sees_the_other() {
+    let hub = Mesh::new();
+    let (a, b) = (Member::joined(&hub).await, Member::joined(&hub).await);
+    for round in 0..20 {
+        let pattern = format!("file:{round}/.*");
+        let (from_a, from_b) = tokio::join!(a.hold("me", &pattern), b.hold("me", &pattern));
+        assert_eq!(
+            (&from_a["complete"], &from_b["complete"]),
+            (&json!(true), &json!(true))
+        );
+        let seen = |taken: &Value| taken["collisions"].as_array().unwrap().len();
+        assert!(seen(&from_a) + seen(&from_b) >= 1, "{from_a} {from_b}");
+    }
+}
+
+// spec: docs/topology/L1-topology#hub-order
+// spec: docs/state/L1-state#state-cas
+#[tokio::test(start_paused = true)]
+async fn one_of_two_compare_and_sets_wins() {
+    let hub = Mesh::new();
+    let (a, b) = (Member::joined(&hub).await, Member::joined(&hub).await);
+    let mut rev = String::new();
+    for round in 0..20 {
+        let (from_a, from_b) = tokio::join!(
+            a.call("me", "state_set", cas("k", json!(round), &rev)),
+            b.call("me", "state_set", cas("k", json!(round), &rev)),
+        );
+        let (won, lost) = match from_a["error"].is_null() {
+            true => (from_a, from_b),
+            false => (from_b, from_a),
+        };
+        assert!(won["error"].is_null(), "{won}");
+        assert!(
+            lost["error"]
+                .as_str()
+                .unwrap()
+                .contains("nothing was written")
+        );
+        rev = won["rev"].as_str().unwrap().to_owned();
+    }
+}
+
+// spec: docs/topology/L1-topology#hub-order
+#[tokio::test(start_paused = true)]
+async fn a_compare_and_set_from_a_slow_clock_still_wins() {
+    let hub = Mesh::new();
+    let (a, b) = (Member::joined(&hub).await, Member::joined(&hub).await);
+    b.pass(MINUTE);
+    b.set("me", "k", json!(1)).await;
+    b.settle().await;
+    let deleted = json!({"key": "k", "delete": true, "summary": "delete"});
+    b.ok("me", "state_set", deleted).await;
+    // Before a hears of the delete, which has a higher revision than its stamp.
+    let written = a.ok("me", "state_set", cas("k", json!(2), "")).await;
+    b.settle().await;
+    assert_eq!(b.value("me", "k").await, 2);
+    assert_eq!(written["complete"], true);
+}
+
+// spec: docs/topology/L1-topology#hub-order
+// spec: docs/topology/L1-topology#sync-offline
+// spec: docs/topology/L1-topology#hub-repeat
+#[tokio::test(start_paused = true)]
+async fn a_compare_and_set_whose_answer_is_lost_arrives_later() {
+    let hub = Mesh::new();
+    let a = Member::joined(&hub).await;
+    a.wire.deaf.store(true, Ordering::Relaxed);
+    let refused = a.refused("me", "state_set", cas("k", json!(1), "")).await;
+    assert!(refused.contains("is unknown"), "{refused}");
+    assert_eq!(a.value("me", "k").await, Value::Null);
+    a.wire.deaf.store(false, Ordering::Relaxed);
+    a.settle().await;
+    assert_eq!(a.value("me", "k").await, 1);
+}
+
+// spec: docs/topology/L1-topology#sync-once
+// spec: docs/topology/L1-topology#hub-repeat
+#[tokio::test]
+async fn a_repeated_exchange_answers_a_compare_and_set_the_same() {
+    let hub = Mesh::new();
+    let a = Member::wide(&hub);
+    let me = a.join("me").await;
+    a.sync();
+    let entry = state_entry(
+        &me,
+        "k",
+        json!(1),
+        rev::next("", 1_800_000_000_500, "00000001"),
+    );
+    let request = Request {
+        cas: Some(Cas {
+            entry,
+            expected_rev: String::new(),
+        }),
+        ..a.store.outgoing().unwrap()
+    };
+    let credential = Some(a.wire.credential.as_str());
+    for _ in 0..2 {
+        let reply = hub.store.serve(credential, &request).unwrap();
+        assert_eq!(reply.cas, Some(Verdict::Applied));
+    }
+    assert_eq!(
+        hub.log(0)
+            .iter()
+            .filter(|entry| entry["key"] == "k")
+            .count(),
+        1
+    );
+}
+
+// spec: docs/topology/L1-topology#sync-skew
+// spec: docs/topology/L1-topology#sync-complete
+#[tokio::test(start_paused = true)]
+async fn entries_from_a_fast_clock_wait_until_the_hub_gets_there() {
+    let hub = Mesh::new();
+    let a = Member::joined(&hub).await;
+    a.pass(6 * MINUTE);
+    a.set("me", "k", json!(1)).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(!a.is_complete().await);
+    assert!(
+        !hub.current()
+            .iter()
+            .any(|value| value.starts_with("state/k"))
+    );
+    let refused = a.refused("me", "state_set", cas("j", json!(1), "")).await;
+    assert!(refused.contains("max_clock_skew"), "{refused}");
+
+    hub.pass(2 * MINUTE);
+    a.settle().await;
+    assert!(
+        hub.current()
+            .iter()
+            .any(|value| value.starts_with("state/k"))
+    );
+}
+
+// spec: docs/topology/L1-topology#sync-expired
+// spec: docs/topology/L1-topology#retention-prune
+#[tokio::test]
+async fn entries_that_expired_unsent_are_counted_except_current_values() {
+    let hub = Mesh::new();
+    let a = Member::wide(&hub);
+    a.join("me").await;
+    a.sync();
+    a.set("me", "k", json!("old")).await;
+    a.set("me", "k", json!("new")).await;
+    a.send("me", "file:a", "never sent").await;
+    for _ in 0..8 {
+        a.pass(5 * DAY);
+        hub.pass(5 * DAY);
+        a.ok("me", "session_observe", json!({})).await;
+    }
+    let reports = a.sync();
+    assert_eq!(
+        reports,
+        ["dropped 2 unsent entries older than retention.window"]
+    );
+    assert!(a.sync().is_empty());
+    assert!(hub.current().iter().any(|value| value.contains("\"new\"")));
+    assert_eq!(hub.current(), a.current());
+}
+
+/// A node that has the value `k` of another, then misses its deletion for so
+/// long that the hub forgets it. The node also wrote `mine` meanwhile.
+async fn long_away(hub: &Mesh) -> (Member, Member) {
+    let (a, b) = (Member::wide(hub), Member::wide(hub));
+    a.join("me").await;
+    b.join("me").await;
+    a.set("me", "k", json!(1)).await;
+    a.set("me", "stays", json!(1)).await;
+    a.sync();
+    b.sync();
+    b.set("me", "mine", json!(1)).await;
+    let deleted = json!({"key": "k", "delete": true, "summary": "delete"});
+    a.ok("me", "state_set", deleted).await;
+    for _ in 0..9 {
+        for mesh in [hub, &a, &b] {
+            mesh.pass(5 * DAY);
+        }
+        a.ok("me", "session_observe", json!({})).await;
+        b.ok("me", "session_observe", json!({})).await;
+        a.sync();
+    }
+    (a, b)
+}
+
+// spec: docs/topology/L1-topology#sync-forgotten
+#[tokio::test]
+async fn a_node_away_for_longer_than_the_window_learns_what_ended() {
+    let hub = Mesh::new();
+    let (a, b) = long_away(&hub).await;
+    assert_eq!(b.value("me", "k").await, 1);
+    assert!(b.exchange().1.current.is_some());
+    b.sync();
+    a.sync();
+    assert_eq!(b.value("me", "k").await, Value::Null);
+    assert_eq!(a.value("me", "k").await, Value::Null);
+    for node in [&a, &b] {
+        assert_eq!(node.value("me", "mine").await, 1);
+        assert_eq!(node.value("me", "stays").await, 1);
+    }
+    assert_eq!(a.current(), hub.current());
+    assert_eq!(b.current(), hub.current());
+}
+
+// spec: docs/topology/L1-topology#sync-forgotten
+#[tokio::test]
+async fn a_new_or_rolled_back_hub_takes_nothing_from_a_node() {
+    let hub = Mesh::new();
+    let a = Member::wide(&hub);
+    let mut b = Member::wide(&hub);
+    a.join("me").await;
+    b.join("me").await;
+    a.sync();
+    // Enough that catching up takes several exchanges, then something the hub
+    // will have forgotten by the time it is rolled back to.
+    for key in ["large/1", "large/2"] {
+        let write = json!({"key": key, "value": "x".repeat(700_000), "summary": "large"});
+        a.ok("me", "state_set", write).await;
+    }
+    a.set("me", "gone", json!(1)).await;
+    let deleted = json!({"key": "gone", "delete": true, "summary": "delete"});
+    a.ok("me", "state_set", deleted).await;
+    for _ in 0..9 {
+        for mesh in [&hub, &*a, &*b] {
+            mesh.pass(5 * DAY);
+        }
+        a.ok("me", "session_observe", json!({})).await;
+        b.ok("me", "session_observe", json!({})).await;
+        a.sync();
+        b.sync();
+    }
+    let backup = hub.dir.path().join("backup.db");
+    let path = hub.dir.path().join("relay.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("VACUUM INTO ?", [backup.to_str().unwrap()])
+        .unwrap();
+    drop(db);
+    a.set("me", "k", json!(1)).await;
+    a.sync();
+    b.sync();
+
+    let restored = Mesh::from_backup(&backup, &hub);
+    b.wire.hub = restored.store.clone();
+    b.sync();
+    assert_eq!(b.value("me", "k").await, 1, "after a rollback");
+
+    let new = Mesh::new();
+    new.set_clock(&hub);
+    let member = Member::wide(&new);
+    b.wire = member.wire.clone();
+    b.sync();
+    assert_eq!(b.value("me", "k").await, 1, "behind a new hub");
+    assert!(
+        new.current()
+            .iter()
+            .any(|value| value.starts_with("session/"))
+    );
+}
+
+// spec: docs/topology/L1-topology#node-scope
+// spec: docs/topology/L1-topology#node-sessions
+// spec: docs/security/L1-security#sec-scope
+#[tokio::test]
+async fn the_hub_holds_a_node_to_its_recorded_scope() {
+    let hub = Mesh::new();
+    let wide = Member::wide(&hub);
+    let holder = wide.join("me").await;
+    wide.set("me", "secret", json!(1)).await;
+    wide.set("me", "open/a", json!(1)).await;
+    wide.hold("me", "file:a").await;
+    wide.sync();
+
+    let narrow = Member::new(&hub, &["(state|inbox)/open/.*"], &["(state|inbox)/open/.*"]);
+    let me = narrow.join("me").await;
+    // The session's token allows everything, the node does not.
+    assert!(narrow.sync().is_empty());
+    let refused = narrow
+        .refused(
+            "me",
+            "state_set",
+            json!({"key": "secret", "value": 2, "summary": "s"}),
+        )
+        .await;
+    assert!(refused.contains("node's credential"), "{refused}");
+    let take = json!({"take": [{"pattern": "file:a", "context": "c"}]});
+    narrow.refused("me", "hold_set", take).await;
+    narrow
+        .refused("me", "state_observe", json!({"key": "secret"}))
+        .await;
+    assert_eq!(narrow.value("me", "open/a").await, 1);
+    let foreign: Vec<_> = narrow
+        .log_raw()
+        .into_iter()
+        .filter(|entry| entry.actor != me)
+        .collect();
+    assert_eq!(
+        foreign.iter().map(|entry| &*entry.key).collect::<Vec<_>>(),
+        ["open/a"]
+    );
+
+    // A node that ignores its scope, or claims another's session, gets nowhere.
+    let stamp = |n: u64| rev::next("", 1_800_000_000_900 + n, "0000000f");
+    let hold = |actor: &str, action: &str, session: &str, key: &str, n| Entry {
+        collection: "hold".into(),
+        data: json!({"action": action, "session": session, "context": "c"}),
+        ..state_entry(actor, key, json!(0), stamp(n))
+    };
+    let forged = vec![
+        state_entry(&me, "secret", json!(2), stamp(1)),
+        state_entry(&holder, "open/a", json!(2), stamp(2)),
+        hold(&me, "break", &holder, "file:a", 3),
+        hold(&me, "release", &holder, "file:a", 4),
+        hold(&me, "take", &me, "file:a", 5),
+        hold(&me, "take", &holder, "open/x", 6),
+        Entry {
+            rev: "zz".into(),
+            ..state_entry(&me, "open/b", json!(2), String::new())
+        },
+        Entry {
+            collection: "session".into(),
+            ..state_entry(&me, &holder, json!(2), stamp(7))
+        },
+    ];
+    let before = hub.current();
+    let request = Request {
+        entries: forged,
+        ..narrow.store.outgoing().unwrap()
+    };
+    let reply = hub
+        .store
+        .serve(Some(&narrow.wire.credential), &request)
+        .unwrap();
+    assert_eq!(
+        (reply.taken, reply.refused.len()),
+        (8, 8),
+        "{:?}",
+        reply.refused
+    );
+    assert_eq!(hub.current(), before);
+}
+
+// spec: docs/topology/L1-topology#node-store
+// spec: docs/topology/L1-topology#hub-forward
+#[tokio::test]
+async fn secrets_and_queues_stay_at_their_node() {
+    let hub = Mesh::new();
+    let (a, b) = (Member::wide(&hub), Member::wide(&hub));
+    let joined = a.ok("connection-a", "join", json!({})).await;
+    let watch = json!({"collection": "state", "pattern": ".*", "mode": "stream"});
+    a.watch("connection-a", watch).await;
+    b.join("me").await;
+    b.set("me", "k", json!(1)).await;
+    b.sync();
+    a.sync();
+    b.sync();
+    assert_eq!(a.summaries("connection-a").await, ["set 1"]);
+    assert_eq!(hub.current(), b.current());
+    for mesh in [&hub, &*b] {
+        let db = rusqlite::Connection::open(mesh.dir.path().join("relay.db")).unwrap();
+        let count = |table: &str| -> i64 {
+            let query = format!("SELECT count(*) FROM {table} WHERE session = ?");
+            db.query_row(&query, [joined["session"].as_str()], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!((count("connections"), count("deliveries")), (0, 0));
+        let credential = joined["credential"].as_str().unwrap();
+        assert!(!format!("{:?}", mesh.log(0)).contains(credential));
+    }
+}
+
+// spec: docs/topology/L1-topology#sync-converge
+// spec: docs/messages/L1-messages#msg-result
+#[tokio::test]
+async fn a_message_to_a_watcher_on_another_node_is_watched() {
+    let hub = Mesh::new();
+    let (a, b) = (Member::wide(&hub), Member::wide(&hub));
+    a.join("wide").await;
+    a.join_scoped("narrow", &["inbox/nothing"], &["hold/.*"])
+        .await;
+    for (me, handle) in [("wide", "@w"), ("narrow", "@n")] {
+        a.hold(me, handle).await;
+        a.watch(
+            me,
+            json!({"collection": "inbox", "pattern": ".*", "mode": "stream"}),
+        )
+        .await;
+    }
+    a.sync();
+    b.join("me").await;
+    b.sync();
+    let status = |sent: Value| sent["targets"][0]["status"].clone();
+    assert_eq!(status(b.send("me", "@w", "hello").await), "watched");
+    assert_eq!(status(b.send("me", "@n", "hello").await), "stored");
+}
+
+// spec: docs/topology/L1-topology#sync-last-seen
+// spec: docs/topology/L1-topology#retention-prune
+#[tokio::test]
+async fn a_session_stays_known_everywhere_while_its_node_hears_it() {
+    let hub = Mesh::new();
+    let (a, b) = (
+        Member::wide(&hub),
+        Member::new(&hub, &["hold/.*"], &["hold/.*"]),
+    );
+    let session = a.join("me").await;
+    a.hold("me", "file:a").await;
+    b.join("me").await;
+    let holds = async || {
+        let listed = b.ok("me", "hold_observe", json!({"session": session}));
+        listed.await["holds"].as_array().unwrap().len()
+    };
+    let day = async |active: bool| {
+        for mesh in [&hub, &*a, &*b] {
+            mesh.pass(5 * DAY);
+        }
+        if active {
+            a.ok("me", "session_observe", json!({})).await;
+            a.sync();
+        }
+        b.ok("me", "session_observe", json!({})).await;
+        b.sync();
+    };
+    for _ in 0..20 {
+        day(true).await;
+    }
+    assert_eq!(holds().await, 2);
+    // Its node is gone: nobody writes that the session ended.
+    for _ in 0..9 {
+        day(false).await;
+    }
+    assert_eq!(holds().await, 0);
+    assert!(!hub.current().iter().any(|value| value.contains(&session)));
+}
+
+// spec: docs/topology/L1-topology#node-reconnect
+// spec: docs/topology/L1-topology#sync-union
+#[tokio::test]
+async fn a_session_the_hub_forgot_comes_back_with_its_node() {
+    let hub = Mesh::new();
+    let (a, b) = (Member::wide(&hub), Member::wide(&hub));
+    let session = a.join("me").await;
+    a.hold("me", "file:a").await;
+    b.join("me").await;
+    let at_b = || {
+        b.current()
+            .iter()
+            .filter(|value| value.contains(&session))
+            .count()
+    };
+    a.sync();
+    b.sync();
+    assert_eq!(at_b(), 3);
+    for _ in 0..9 {
+        for mesh in [&hub, &*a, &*b] {
+            mesh.pass(5 * DAY);
+            mesh.log(0);
+        }
+        a.ok("me", "session_observe", json!({})).await;
+        b.ok("me", "session_observe", json!({})).await;
+        b.sync();
+    }
+    assert_eq!(at_b(), 0);
+    a.sync();
+    b.sync();
+    assert_eq!(at_b(), 3);
+    assert_eq!(a.current(), b.current());
+}
+
+// spec: docs/topology/L1-topology#hub-bind
+// spec: docs/topology/L1-topology#node-credential
+#[tokio::test]
+async fn the_hub_answers_nobody_without_a_credential_it_issued() {
+    let hub = TestHub::start().await;
+    let narrow = hub.mint(json!({"read": ["state/a"], "write": []})).await;
+    let wide = hub.mint(json!({"read": [".*"], "write": [".*"]})).await;
+    let edited = format!(
+        "{}.{}",
+        narrow.split_once('.').unwrap().0,
+        wide.split_once('.').unwrap().1
+    );
+    let status = async |method: &str, path: &str, bearer: &str, body: Value| {
+        let method = method.parse().unwrap();
+        let request = reqwest::Client::new()
+            .request(method, format!("{}{path}", hub.url))
+            .bearer_auth(bearer)
+            .json(&body);
+        request.send().await.unwrap().status().as_u16()
+    };
+    let exchange = json!(Request::default());
+    let scope = json!({"read": [], "write": []});
+    assert_eq!(
+        status("POST", "/api/sync", &narrow, exchange.clone()).await,
+        200
+    );
+    for bearer in ["", "guess", &edited, &hub.token] {
+        assert_eq!(
+            status("POST", "/api/sync", bearer, exchange.clone()).await,
+            403
+        );
+    }
+    for bearer in ["", "guess", &narrow, &wide] {
+        assert_eq!(
+            status("POST", "/api/node", bearer, scope.clone()).await,
+            403
+        );
+        assert_eq!(
+            status("POST", "/api/token", bearer, scope.clone()).await,
+            403
+        );
+        assert_eq!(
+            status("GET", "/api/log?since=0", bearer, json!(null)).await,
+            403
+        );
+        assert_eq!(status("POST", "/api/gc", bearer, json!(null)).await, 403);
+    }
+    assert_eq!(status("POST", "/mcp", &hub.token, json!(null)).await, 404);
+}
+
+// spec: docs/topology/L1-topology#sync-batch
+// spec: docs/topology/L1-topology#node-reconnect
+#[tokio::test]
+async fn an_entry_larger_than_a_batch_crosses_real_connections() {
+    let hub = TestHub::start().await;
+    let (a, b) = (hub.node().await, hub.node().await);
+    let (on_a, on_b) = (a.joined("a").await, b.joined("b").await);
+    let read = async |key: &str| {
+        for _ in 0..200 {
+            let read = on_b.ok("state_observe", json!({"key": key})).await;
+            if read["complete"] == true && read["values"][0]["value"].is_string() {
+                return read["values"][0]["value"].as_str().unwrap().len();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{key} never arrived");
+    };
+    // Above both `sync.batch_bytes` and the HTTP server's usual body limit.
+    let large = "x".repeat(3 << 20);
+    for key in ["one", "two"] {
+        let write = json!({"key": key, "value": large, "summary": "large"});
+        on_a.ok("state_set", write).await;
+    }
+    assert_eq!((read("one").await, read("two").await), (3 << 20, 3 << 20));
+
+    let address = hub.url.strip_prefix("http://").unwrap().to_owned();
+    let dir = hub.stop().await;
+    on_a.ok(
+        "state_set",
+        json!({"key": "later", "value": "v", "summary": "s"}),
+    )
+    .await;
+    let _hub = TestHub::start_in(dir, &address).await;
+    assert_eq!(read("later").await, 1);
+}
+
+/// Xorshift: enough to generate histories, and repeatable from its seed.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % limit
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for last in (1..items.len()).rev() {
+            items.swap(last, self.below(last + 1));
+        }
+    }
+}
+
+/// What must be true at the end of a history.
+#[derive(Default)]
+struct Expected {
+    messages: Vec<String>,
+    /// Holds taken and not ended by their own session, as (session, pattern).
+    holds: Vec<(String, String)>,
+    /// The revision each accepted compare-and-set replaced.
+    replaced: Vec<String>,
+}
+
+async fn step(
+    random: &mut Random,
+    node: &Member,
+    session: &str,
+    n: usize,
+    expected: &mut Expected,
+) {
+    let key = format!("k{}", random.below(4));
+    let pattern = format!("file:{}", random.below(5));
+    match random.below(10) {
+        0 | 1 => {
+            node.set("me", &key, json!(n)).await;
+        }
+        2 => {
+            let delete = json!({"key": key, "delete": true, "summary": "delete"});
+            node.ok("me", "state_set", delete).await;
+        }
+        3 | 4 => {
+            let read = node.ok("me", "state_observe", json!({"key": "cas"})).await;
+            let rev = read["values"][0]["rev"].as_str().unwrap_or("").to_owned();
+            let result = node
+                .call("me", "state_set", cas("cas", json!(n), &rev))
+                .await;
+            if result["error"].is_null() {
+                expected.replaced.push(rev);
+            }
+        }
+        5 => {
+            node.hold("me", &pattern).await;
+            let hold = (session.to_owned(), pattern);
+            if !expected.holds.contains(&hold) {
+                expected.holds.push(hold);
+            }
+        }
+        6 => {
+            node.ok("me", "hold_set", json!({"release": [pattern]}))
+                .await;
+            let hold = (session.to_owned(), pattern);
+            expected.holds.retain(|held| *held != hold);
+        }
+        7 => {
+            // Whether a break or a later take wins depends on the clocks, so only
+            // convergence is checked for these holds.
+            node.hold("me", "broken").await;
+            let held = node
+                .ok("me", "hold_observe", json!({"pattern": "broken"}))
+                .await;
+            let holders = held["holds"].as_array().unwrap().iter();
+            for holder in holders.filter(|hold| hold["session"] != *session) {
+                let target = json!({"session": holder["session"], "pattern": "broken"});
+                node.ok("me", "hold_set", json!({"break": [target]})).await;
+            }
+        }
+        _ => {
+            let summary = format!("message {n}");
+            node.send("me", &pattern, &summary).await;
+            expected.messages.push(summary);
+        }
+    }
+}
+
+async fn history(seed: u64) {
+    let mut random = Random(seed | 1);
+    let hub = Mesh::new();
+    let mut nodes = Vec::new();
+    let mut sessions = Vec::new();
+    for _ in 0..3 {
+        let node = Member::joined(&hub).await;
+        let listed = node.ok("me", "session_observe", json!({})).await;
+        assert_eq!(listed["complete"], true, "seed {seed}");
+        sessions.push(node.join("me").await);
+        nodes.push(node);
+    }
+    let mut expected = Expected::default();
+    for n in 0..60 {
+        let at = random.below(nodes.len());
+        let node = &nodes[at];
+        if random.chance(25) {
+            node.cut(random.chance(50));
+        }
+        node.wire.deaf.store(random.chance(10), Ordering::Relaxed);
+        node.wire.twice.store(random.chance(30), Ordering::Relaxed);
+        // Clocks drift apart, within the skew the hub allows.
+        node.pass(random.below(3_000) as u64);
+        step(&mut random, node, &sessions[at], n, &mut expected).await;
+        if random.chance(40) {
+            tokio::time::sleep(Duration::from_millis(random.below(4_000) as u64)).await;
+        }
+    }
+    for node in &nodes {
+        node.cut(false);
+        node.wire.deaf.store(false, Ordering::Relaxed);
+    }
+    for _ in 0..2 {
+        for node in &nodes {
+            node.settle().await;
+        }
+    }
+
+    let current = hub.current();
+    for node in &nodes {
+        assert_eq!(node.current(), current, "seed {seed}");
+        let log = node.log(0);
+        for message in &expected.messages {
+            let copies = log
+                .iter()
+                .filter(|entry| entry["summary"] == **message)
+                .count();
+            assert_eq!(copies, 1, "seed {seed}: {message}");
+        }
+        let held = node.ok("me", "hold_observe", json!({})).await;
+        let held = held["holds"].as_array().unwrap().iter();
+        let held: Vec<_> = held.filter(|hold| hold["pattern"] != "broken").collect();
+        for (session, pattern) in &expected.holds {
+            let found = held
+                .iter()
+                .any(|hold| hold["session"] == **session && hold["pattern"] == **pattern);
+            assert!(found, "seed {seed}: hold {pattern} of {session} is lost");
+        }
+        assert_eq!(
+            held.len(),
+            expected.holds.len() + nodes.len(),
+            "seed {seed}"
+        );
+    }
+    let mut replaced = expected.replaced;
+    replaced.sort();
+    let accepted = replaced.len();
+    replaced.dedup();
+    assert_eq!(
+        replaced.len(),
+        accepted,
+        "seed {seed}: two writes replaced one revision"
+    );
+
+    // The same entries in any order, some of them twice, give the same values.
+    let mut entries = entries_of(&hub);
+    let again = random.below(entries.len());
+    entries.extend_from_within(again..);
+    random.shuffle(&mut entries);
+    let shuffled = Member::wide(&hub);
+    for entry in entries {
+        let reply = Reply {
+            entries: vec![entry],
+            more: true,
+            ..Reply::default()
+        };
+        shuffled.store.absorb(&Request::default(), reply).unwrap();
+    }
+    assert_eq!(shuffled.current(), current, "seed {seed}: shuffled");
+    assert_eq!(
+        shuffled.log(0).len(),
+        hub.log(0).len(),
+        "seed {seed}: shuffled"
+    );
+}
+
+// spec: docs/topology/L1-topology#sync-converge
+// spec: docs/topology/L1-topology#sync-last-write
+// spec: docs/topology/L1-topology#sync-union
+// spec: docs/topology/L1-topology#sync-once
+// spec: docs/topology/L1-topology#hub-order
+#[tokio::test(start_paused = true)]
+async fn generated_histories_converge() {
+    // Set RELAY_SEED to repeat a failure, or RELAY_HISTORIES to try more.
+    let seeds: Vec<u64> = match std::env::var("RELAY_SEED") {
+        Ok(seed) => vec![seed.parse().unwrap()],
+        Err(_) => {
+            let histories = std::env::var("RELAY_HISTORIES");
+            let histories = histories.map_or(6, |count| count.parse().unwrap());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64;
+            (0..histories).map(|n| now.wrapping_add(n << 40)).collect()
+        }
+    };
+    for seed in seeds {
+        history(seed).await;
+    }
+}
