@@ -3,9 +3,9 @@ scope: L1
 summary: "Watches: recipient-owned regex selectors over the change log with stream, state, and condition modes, feeding a per-session delivery queue that hands each delivery out once."
 depends:
   - docs/state/L1-state#change-log@726bb90f3573
-  - docs/handles/L1-handles#patterns@73daec05800c
-  - docs/sessions/L1-sessions#joining@109dbc01a649
-  - docs/sessions/L1-sessions#tokens@0321a70556a6
+  - docs/handles/L1-handles#patterns@e25fc9ae7127
+  - docs/sessions/L1-sessions#joining@bb4c2467b7db
+  - docs/sessions/L1-sessions#tokens@6bae474721ed
 ---
 
 # Subscriptions
@@ -17,7 +17,7 @@ A watch is a session's request to hear about changes that match a selector. Matc
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | watch-owner | MUST | A watch belongs to the session that created it and ends when cancelled, when that session ends, or after its first delivery if it is `once`. |
-| watch-selector | MUST | A selector names a collection, a pattern over keys, and optional equality conditions on top-level fields of the entry. |
+| watch-selector | MUST | A selector names a collection, a pattern over keys, and optional equality conditions on top-level fields of the entry's content. |
 | watch-match | MUST | A watch matches an entry whose key its pattern matches; for `hold` entries, whose keys are patterns, it matches when the two patterns overlap. |
 | watch-modes | MUST | A watch is `stream` (every match), `state` (the latest match per key), or `condition` (fires when one key's current value meets the conditions). |
 | watch-condition-now | MUST | A `condition` watch whose conditions already hold when it is created fires immediately. |

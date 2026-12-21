@@ -3,8 +3,8 @@ scope: L1
 summary: "Messages posted to handles: durable inboxes, threads and asks, sender fixed by credential, no priority, and a truthful per-target send result."
 depends:
   - docs/handles/L1-handles#handles@2452372043cc
-  - docs/handles/L1-handles#patterns@73daec05800c
-  - docs/subscriptions/L1-subscriptions#watches@17321bb1d41c
+  - docs/handles/L1-handles#patterns@e25fc9ae7127
+  - docs/subscriptions/L1-subscriptions#watches@9ba013dea244
 ---
 
 # Messages

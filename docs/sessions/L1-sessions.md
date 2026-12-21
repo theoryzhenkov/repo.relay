@@ -20,6 +20,8 @@ A session is one running agent that has joined relay. Joining is the agent's own
 | leave-ends | MUST | `leave` ends the session, releases its holds, and cancels its watches. |
 | last-seen | MUST | Every request updates the session's `last_seen`; sessions silent for longer than `sessions.inactive_after` are listed as inactive and nothing else changes. |
 
+An open Events stream counts as requests for `last_seen`: it means the client is alive and reachable, which is what someone deciding whether to break a hold needs to know.
+
 An agent that never joins is simply absent, which is a normal state. A joined session without watches is present and addressable: messages to it are stored, and senders are told nobody is listening. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)). A session ends when it leaves or when retention prunes it after long silence.
 
 ## Identity {#identity}
@@ -45,10 +47,10 @@ The client generates the `Relay-Connection` value at random and sends it with ev
 | token-join | MUST | `join` requires a token, given in the call or configured on the connection, and the session's authority for its whole life is that token's scope within the [node's scope](../topology/L1-topology.md#nodes). |
 | token-mesh | MUST | A mesh token grants read and write on everything in the mesh. |
 | token-scoped | MUST | A scoped token lists read and write patterns over `<collection>/<key>`, in the hold pattern language; requests for keys they do not match fail. |
-| token-mint | MUST | A token can mint only tokens whose patterns match nothing its own patterns do not. |
-| token-hold | MUST | Taking or breaking a hold requires write patterns that match every handle the hold's pattern matches. |
+| token-mint | MUST | A token can mint only tokens whose patterns match nothing its own patterns do not; an [undecided](../handles/L1-handles.md#patterns) comparison refuses the mint. |
+| token-hold | MUST | Taking or breaking a hold requires write patterns that match every handle the hold's pattern matches; an undecided comparison refuses it. |
 
-Scope checks against concrete keys are plain matches. Checks that one pattern lies inside another, needed only for minting and for holds under a scoped token, compare automata and stay cheap because patterns are short.
+Scope checks against concrete keys are plain matches. Checks that one pattern lies inside another, needed only for minting and for holds under a scoped token, compare automata, with the same limit on work as overlap checks.
 
 One mesh is one trust domain. Sessions with the mesh token can read each other's messages and state, and relay offers no privacy between them, because those agents can already read the same user's files. Isolation comes from scoped tokens. A sandboxed reviewer could join with
 

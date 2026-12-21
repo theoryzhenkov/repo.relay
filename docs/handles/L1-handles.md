@@ -2,8 +2,8 @@
 scope: L1
 summary: "Handles and holds: any string is an address; a hold is a regex pattern with a required context; every take succeeds and returns its collisions, and the taker coordinates."
 depends:
-  - docs/sessions/L1-sessions#joining@109dbc01a649
-  - docs/sessions/L1-sessions#tokens@0321a70556a6
+  - docs/sessions/L1-sessions#joining@bb4c2467b7db
+  - docs/sessions/L1-sessions#tokens@6bae474721ed
 ---
 
 # Handles
@@ -28,17 +28,18 @@ Naming is convention: `@<name>` for a chosen name, `task:<id>` for whoever works
 | pattern-regular | MUST | Patterns using backreferences, lookaround, or word boundaries are rejected. |
 | pattern-size | MUST | Patterns longer than `holds.pattern_max_bytes` are rejected. |
 | pattern-complexity | MUST | Patterns that compile to an automaton larger than `holds.pattern_max_dfa_bytes` are rejected. |
-| pattern-overlap | MUST | Two patterns overlap when at least one string matches both, and relay decides this exactly. |
+| pattern-overlap | MUST | Two patterns overlap when at least one string matches both, and relay decides this exactly unless the comparison reaches its limit. |
+| pattern-work | MUST | A comparison of two patterns stops at `holds.pattern_max_product_states` states and is then undecided: it counts as an overlap, and never as one pattern lying inside another. |
 
-relay decides overlap by walking both patterns' automata together; the cost is roughly the product of their sizes, and the walk yields an example string both match. A literal such as `deploy:tars` covers only itself, so a hold meant to cover what lies below it says so: `deploy:tars(/.*)?`. Watch selectors and token scopes use the same patterns.
+relay decides overlap by walking both patterns' automata together; the walk yields an example string both match. The cost can reach the product of their sizes, which short patterns with large repeat counts make huge, so the walk has a limit. Ordinary patterns stay far below it, and an undecided comparison errs towards reporting a collision and refusing a scope. A literal such as `deploy:tars` covers only itself, so a hold meant to cover what lies below it says so: `deploy:tars(/.*)?`. Watch selectors and token scopes use the same patterns.
 
 ## Holds {#holds}
 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
-| hold-context | MUST | Every hold carries a context of 1 to `holds.context_max_bytes` bytes, written by the taker. |
+| hold-context | MUST | Every hold carries a context of 1 to `holds.context_max_bytes` bytes, written by the taker, except a session's hold on its own `session:<id>` handle, whose context relay writes. |
 | hold-take | MUST | Taking a hold always succeeds. |
-| hold-collisions | MUST | A take returns `collisions`: each other session holding a pattern that overlaps a new one, with its id, handles, summary, and `last_seen`, and each overlapping hold's pattern, context, take time, and an example handle both cover. |
+| hold-collisions | MUST | A take returns `collisions`: each other session holding a pattern that overlaps a new one, with its id, handles, summary, and `last_seen`, and each overlapping hold's pattern, context, take time, whether the overlap was `decided`, and an example handle both cover. The example is left out when the overlap is undecided or the example is longer than `limits.handle_bytes`. |
 | hold-complete | MUST | The reply to a take says whether its collisions are complete, which they are only when the node was [connected and caught up](../topology/L1-topology.md#sync). |
 | hold-retake | MUST | Taking a pattern the session already holds replaces its context and returns the current collisions. |
 | hold-no-notify | MUST | relay tells no other session about a take. |

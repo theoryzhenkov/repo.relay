@@ -2,14 +2,23 @@
 scope: L1
 summary: "relay's interfaces: twelve MCP tools, the single relay.delivery Events type over poll and push, delivery channels, and the CLI."
 depends:
-  - docs/subscriptions/L1-subscriptions#watches@17321bb1d41c
+  - docs/subscriptions/L1-subscriptions#watches@9ba013dea244
   - docs/subscriptions/L1-subscriptions#delivery@094eede0a8c3
   - docs/jobs/L1-jobs#run@0267fca5a082
 ---
 
 # Interface
 
-The relay node is an MCP server for protocol revision 2026-07-28 and later, built on the official Rust SDK (`rmcp`) with the Events extension (SEP-3415). Tools read and write; Events deliver what sessions watch. The `relay` CLI offers the same operations to scripts, people, and harness shells.
+The relay node is an MCP server built on the official Rust SDK (`rmcp`) with the Events extension (SEP-3415). Tools read and write; Events deliver what sessions watch. The `relay` CLI offers the same operations to scripts, people, and harness shells.
+
+## MCP revisions {#revisions}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| mcp-revisions | MUST | The node serves the tools on MCP revisions 2025-03-26, 2025-06-18, 2025-11-25, and 2026-07-28, and refuses tool requests on any other. |
+| events-revision | MUST | Events are served only on 2026-07-28; on an earlier revision an Events request fails as an unavailable method. |
+
+relay lists the revisions itself, so an SDK update cannot change them. A client on an earlier revision gets its deliveries through `_deliveries` and `wait` ([channels](#channels)). On every revision, joining needs the `Relay-Connection` header.
 
 ## MCP tools {#tools}
 

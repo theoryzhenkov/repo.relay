@@ -2,7 +2,7 @@
 scope: L1
 summary: "Every node keeps a full local store and works offline; the hub syncs nodes, orders compare-and-set and hold takes, and a node credential's scope bounds everything behind that node. One shipped config file holds every limit."
 depends:
-  - docs/sessions/L1-sessions#tokens@0321a70556a6
+  - docs/sessions/L1-sessions#tokens@6bae474721ed
   - docs/state/L1-state#change-log@726bb90f3573
   - docs/subscriptions/L1-subscriptions#delivery@094eede0a8c3
 ---
