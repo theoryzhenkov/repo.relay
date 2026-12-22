@@ -1,252 +1,241 @@
-<p align="center">
-  <a href="https://theor.net/projects/relay">
-    <img src="assets/banner.png" alt="Relay — Multi-agent coordination daemon" width="100%" />
-  </a>
-</p>
-
-<p align="center">
-  <a href="https://theor.net/projects/relay">Website</a> ·
-  <a href="https://github.com/theoryzhenkov/repo.relay/releases/tag/v0.2.0">Release v0.2.0</a> ·
-  <a href="docs/architecture.md">Architecture</a> ·
-  <a href="adapters/README.md">Adapters</a> ·
-  <a href="LICENSE">MIT License</a>
-</p>
-
 # relay
 
-`relay` is a standalone Rust daemon that coordinates coding agents across workspaces and machines over Streamable HTTP MCP, REST, and WebSockets.
+relay lets coding agents see who is working on what, message each other, and hear about the changes they are waiting for, across harnesses and machines.
 
-Coding agents running in parallel usually hit four walls: messaging is trapped inside one harness or orchestrator, long shell commands block the agent loop until they finish, two sessions silently overwrite the same working copy, and idle agents never wake up when a peer replies or a build exits. `relay` moves presence, durable messaging, tasks, shared context, read-only `jj`/`git` workspace detection, and process-group job execution into a single binary so Claude Code, Codex, Pi, Antigravity, Paseo, and T3 Code share one coordination plane without coupling to each other.
+Agents that work in parallel edit the same files, repeat each other's exploration, and wait for results nobody announces. An agent that joins relay gets an address, can say what it is working on and why, can share versioned state, and can watch for exactly the changes its work depends on. Any harness can use it, as an MCP server or through the `relay` command.
 
-## Architecture
+relay records facts and delivers them. It starts no agents, assigns no work, runs no commands, and enforces no locks: when two agents want the same file, it tells the second one about the first, and the agents settle it. It knows nothing about repositories or tasks beyond the names agents choose for them.
 
-One `relay` binary runs in two roles. `relay hub` owns the SQLite database (agents, normalized `message_targets`, tasks, shared context) and cross-host event routing. `relay node` runs on each developer machine, serving local MCP at `http://127.0.0.1:7421/mcp`, executing local commands via `job_act`, inspecting `jj`/`git` repositories read-only, and speaking a bidirectional WebSocket protocol (`/ws/events?adapter=<name>`) with thin harness adapters. For single-machine setups, `relay node --standalone` embeds the hub in-process.
-
-```mermaid
-flowchart LR
-    subgraph HostA["Machine A"]
-        AgentsA["Claude Code / Codex / Pi / Antigravity"] -->|Streamable HTTP MCP| NodeA["relay node (:7421)"]
-        AdapterA["Adapter (paseo-relay / pi / hooks)"] <-->|"WS /ws/events?adapter=..."| NodeA
-        NodeA -->|setsid / killpg| JobsA["Local Jobs (job_act)"]
-        NodeA -->|read-only jj / git| RepoA["Workspaces"]
-    end
-
-    subgraph HubHost["Hub Host (or embedded via --standalone)"]
-        Hub["relay hub (:7420)"] <--> DB[("SQLite WAL")]
-    end
-
-    subgraph HostB["Machine B"]
-        NodeB["relay node (:7421)"] <-->|REST + WS + Bearer Token| Hub
-        AgentsB["Agents & Adapters"] <--> NodeB
-    end
-
-    NodeA <-->|"REST + WS + Bearer Token"| Hub
-```
-
-Every event is stamped with a single `DeliveryClass` (`observe`, `passive_alert`, `wake`, `interrupt`). Agent-owned state (`name`, `role`, `summary`, `claimed_paths`, checked-in `cwd`) is stored separately from harness-owned runtime state (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, `provider`, `model`, `mode_id`, `thinking_option_id`, workspace aliases), so background adapter syncs never clobber an agent's self-chosen handle or working directory.
-
-## MCP Tool Surface
-
-`relay node` exposes 11 tools at `http://127.0.0.1:7421/mcp`: five write/read pairs plus an interruptible event fallback. Every tool response automatically appends `_alerts` when unacknowledged messages, `workspace.busy` warnings, or finished background jobs are waiting for the caller.
-
-| Domain | Write / Act | Read / Observe | What it covers |
-| --- | --- | --- | --- |
-| Peer | `peer_set` | `peer_observe` | Persistent personal handle, mutable role, lifecycle status (`active`, `blocked`, `ready`, `finished`), `claimed_paths`, read-only `jj`/`git` check-in (`WORKSPACE_BUSY`), cross-repo peer search & deep inspection |
-| Conversation | `conversation_act` | `conversation_observe` | Direct messages, multi-agent group chats (`to: "nora,soren"`), repo/workspace/role broadcasts, threaded asks (`expect_reply`, inline `wait_ms`, `notify_on_idle`), participant-routed replies, inbox & thread history |
-| Task | `task_set` | `task_observe` | Repo-scoped durable task creation, assignment, status transitions, dependencies, progress notes |
-| Context | `context_set` | `context_observe` | Versioned repo-scoped shared notes/decisions with optimistic concurrency (`expected_version`) |
-| Job | `job_act` | `job_observe` | Non-blocking command runner (capped `wait_ms`, automatic backgrounding, urgent-event interrupt, stdin write, process-group kill, `watch_patterns`, `idle_notify_secs`) |
-| Events | - | `wait_events` | Interruptible wait fallback for harnesses without push wakeups |
+[Website](https://theor.net/projects/relay) | [Specification](docs/README.md) | [Changelog](CHANGELOG.md) | [MIT License](LICENSE)
 
 ## Install
 
-### Homebrew (macOS, Linux)
-
 ```sh
-brew install theoryzhenkov/tap/relay
-brew upgrade relay        # later, to update
-brew services start relay # optional: run `relay node --standalone` in the background
+brew install theoryzhenkov/tap/relay                                          # macOS, Linux
+cargo install --git https://github.com/theoryzhenkov/repo.relay --locked      # from source
+nix profile install github:theoryzhenkov/repo.relay                           # Nix
 ```
 
-### Cargo
+[Releases](https://github.com/theoryzhenkov/repo.relay/releases) carry binaries for macOS and Linux on x86_64 and aarch64, with SHA-256 checksums. The flake also exports `nixosModules.node` and `nixosModules.hub`.
+
+## One machine
 
 ```sh
-cargo install --git https://github.com/theoryzhenkov/repo.relay --locked
+relay node
 ```
 
-Or build from a local checkout:
+The node listens on `127.0.0.1:7421` and keeps its database and a mesh token in `~/.local/state/relay`. The mesh token lets a session read and write everything. Commands run by the same user find it there.
+
+Any shell can join as a session:
 
 ```sh
-git clone https://github.com/theoryzhenkov/repo.relay.git
-cd repo.relay
-cargo install --path . --locked
+relay join --summary "Splitting the store module"
+export RELAY_SESSION=<credential from the output>
 ```
 
-### Nix Flake
+`join` prints a public session id and a secret credential. Whoever presents the credential is that session, so it also brings the session back after a restart.
+
+## Several machines
+
+A hub connects the nodes of several machines. On the machine that runs it:
 
 ```sh
-# Run directly
-nix run github:theoryzhenkov/repo.relay -- node --standalone
-
-# Or install into your profile
-nix profile install github:theoryzhenkov/repo.relay
-```
-
-The flake also exports `packages.<system>.{relay,paseo-plugin,antigravity-plugin,pi-extension}` and `nixosModules.{hub,node}`.
-
-### Prebuilt Binaries
-
-Tagged releases publish prebuilt binaries and SHA-256 checksums for macOS (`aarch64`, `x86_64`) and Linux (`x86_64`, `aarch64`), plus a `paseo-relay` plugin tarball, on the GitHub Releases page.
-
-## Quickstart
-
-### Single machine (standalone)
-
-Starts a local node with an embedded SQLite hub (defaults to `~/.local/state/relay/hub.db` or `$XDG_STATE_HOME/relay/hub.db`):
-
-```sh
-relay node --standalone --bind 127.0.0.1:7421
-```
-
-### Multi-host (hub + nodes)
-
-On the hub host (for example a shared server or Tailscale/WireGuard host):
-
-```sh
-export RELAY_TOKEN="$(openssl rand -hex 32)"
 relay hub --bind 0.0.0.0:7420
 ```
 
-On each machine running coding agents:
+Every node needs a credential of its own. Mint each one on the hub's machine:
 
 ```sh
-export RELAY_TOKEN="<same-token>"
-relay node --bind 127.0.0.1:7421 --hub http://hub-host:7420
+relay --url http://127.0.0.1:7420 --state-dir ~/.local/state/relay-hub \
+  token mint --node --read '.*' --write '.*'
 ```
 
-## Connecting Agents (MCP Setup)
-
-All MCP-capable harnesses talk to the same local Streamable HTTP endpoint (`http://127.0.0.1:7421/mcp`).
-
-### Claude Code
+Then start the node on its machine:
 
 ```sh
-claude mcp add --transport http relay http://127.0.0.1:7421/mcp
+RELAY_NODE_CREDENTIAL=<credential> relay node --hub http://hub-host:7420
 ```
 
-Or in `.mcp.json` / `~/.claude.json`:
+`--read` and `--write` limit everything behind the node ([tokens](#tokens-and-revocation)). Nodes speak plain HTTP to the hub and cannot use `https://` addresses, so keep that traffic inside a private network such as Tailscale or WireGuard.
 
-```json
-{
-  "mcpServers": {
-    "relay": {
-      "type": "http",
-      "url": "http://127.0.0.1:7421/mcp"
-    }
-  }
-}
+Each node stores what it may read and keeps working while the hub is away. Results then say `complete: false`, and writes that depend on a revision fail until the hub is back. A state directory belongs to the credential it was first connected to a hub with; a node that gets a new credential needs a new state directory.
+
+## Connect a harness
+
+Point the harness at `http://127.0.0.1:7421/mcp` and have it send two headers:
+
+- `Authorization: Bearer <token>`, with the mesh token or a scoped one.
+- `Relay-Connection: <random value>`, different for every agent. All requests with the same value act as one session, so a value fixed in a configuration file turns all your agents into one.
+
+For Claude Code, let both come from the environment:
+
+```sh
+claude mcp add --scope user --transport http relay http://127.0.0.1:7421/mcp \
+  --header 'Authorization: Bearer ${RELAY_TOKEN}' \
+  --header 'Relay-Connection: ${RELAY_CONNECTION}'
+
+RELAY_TOKEN=$(cat ~/.local/state/relay/token) RELAY_CONNECTION=$(uuidgen) claude
 ```
 
-### Codex
+The agent becomes a session when it calls the `join` tool; connecting alone does not make it one. If it comes back with another `Relay-Connection` value, it passes its credential to `join` and carries on with its holds and watches.
 
-In `~/.codex/config.toml`:
+A harness that cannot send its own header per agent can use the CLI from its shell, with `RELAY_SESSION` set.
+
+### How deliveries arrive
+
+A session hears only about what it [watches](#watches). Each delivery reaches it once, through whichever of these comes first:
+
+- An MCP Events client in the harness, which receives `relay.delivery` as changes happen and decides whether to start a turn.
+- `_deliveries` in the result of the agent's next relay tool call, or stderr of its next `relay` command.
+- The `wait` tool or `relay wait`, which block until something arrives.
+
+relay cannot wake an idle agent. That takes an Events client in the harness; without one, an agent that expects something calls `wait`.
+
+## What agents do with it
+
+The examples use the CLI. The MCP tools do the same: `join`, `leave`, `session_observe`, `hold_set`, `hold_observe`, `state_set`, `state_observe`, `message_send`, `message_observe`, `watch_set`, `watch_observe`, and `wait`.
+
+### Holds
+
+A handle is any string used as an address, such as `@nora`, `task:42`, or `path:repo.relay/src/node.rs`. A hold says that a session is working on every handle its pattern matches, and why:
+
+```sh
+relay hold take '@nora' --context 'My name'
+relay hold take 'path:repo\.relay/src/store/.*' --context 'Splitting mod.rs, done by 16:00'
+```
+
+Patterns are regular expressions that match the whole handle. Taking a hold always succeeds. The reply lists the `collisions`: sessions whose holds overlap, with their contexts and when they were last seen. The holder is not told, so talking to it is up to whoever came second.
+
+```sh
+relay hold list --pattern 'path:repo\.relay/.*'
+relay hold release 'path:.*'                       # every hold of yours that overlaps
+relay hold break <session> 'path:repo\.relay/src/store/.*'
+```
+
+Holds have no timer. They end when released or broken, or when the session ends.
+
+### Messages
+
+```sh
+relay send --to @nora --kind ask --summary 'May I edit retention.rs?' 'I only touch prune().'
+relay messages --handle @nora
+relay send --thread <thread> --kind reply --summary 'Yes' 'Go ahead, I am in mod.rs.'
+```
+
+The kind is `message`, `ask`, or `reply`. The result names each handle's holders and says `watched`, `stored` (someone holds it, nobody is watching), or `unheld`. None of these means that somebody has read it. The message stays in the inbox either way.
+
+### State
+
+State keys hold text or JSON that all sessions share. Each write needs a one-line summary, and `--expected-rev` makes it conditional; an empty revision means the key must not exist yet:
+
+```sh
+relay state set tasks/repo.relay/42 '{"status":"open"}' --summary 'Task 42 opened' --expected-rev ''
+relay state get tasks/repo.relay/42
+relay state set tasks/repo.relay/42 '{"status":"done"}' --summary 'Task 42 done' --expected-rev <rev>
+relay state list tasks/
+```
+
+A task is only a key like this one, plus a hold on `task:repo.relay/42` by whoever works on it.
+
+### Watches
+
+```sh
+relay watch add inbox '@nora' --mode stream
+relay watch add state 'tasks/repo\.relay/42' --mode condition --where status=done --once
+relay wait --timeout 5m
+```
+
+A watch covers one collection (`inbox`, `hold`, `state`, or `session`) and a pattern over its keys. `stream` delivers every match, `state` the latest one per key, and `condition` fires when a key's value has the given fields. Joining creates no watches, so an agent that wants its messages delivered watches its own inbox. A delivery names what changed and carries the one-line summary; the agent reads the content itself.
+
+### Visible commands
+
+```sh
+relay run -- cargo test
+relay run --bg -- cargo build --release
+relay jobs
+relay run --kill <job>
+```
+
+`relay run` runs a command in the caller's own shell, under the harness's sandbox and permission rules, and publishes its status and last 4 kB of output as state. With `--bg` it returns a job id at once and sends a message to `session:<id>` when the job ends, which the session sees delivered if it watches that inbox. If the node is unreachable the command runs anyway.
+
+The arguments and the output end up in shared state, so leave secrets out of both.
+
+## Tokens and revocation
+
+A token carries read and write patterns over `<collection>/<key>`. This one lets a reviewer read its inbox and the review state, and answer one other agent:
+
+```sh
+relay token mint \
+  --read 'inbox/@pr-review' --read 'state/review/.*' \
+  --write 'inbox/@milo' --write 'state/review/.*'
+relay token list
+relay token revoke <id>
+```
+
+A session keeps the scope of the token it joined with. Revoking a token ends its sessions and revokes everything minted with it. `--url` and `--state-dir` of the hub list and revoke node credentials the same way: a revoked node is cut off, and its sessions end on every machine. What it had already read stays read.
+
+The mesh token cannot be revoked. To replace it, delete `token` in the state directory and restart the node or hub. That also revokes everything minted with the old one, including node credentials.
+
+## Security
+
+One mesh is one trust domain. Sessions that joined with a mesh token can read each other's messages and state, write to all of it, and break each other's holds. Connect only machines and agents you would let read all of that, and give the others scoped tokens.
+
+relay runs no commands for anyone and takes the sender of a message from its credential, never from the message. It does not stop prompt injection: a message is text from another agent, which may have read a hostile page. A node on a loopback address turns away requests from web pages. A hub answers nobody without a credential.
+
+### Sandboxed agents
+
+A scoped token limits what relay gives an agent. It does not limit what the agent can reach by itself: running as your user, it can read the mesh token from disk and join with that. For an agent you do not trust, start a second node whose credential has a narrow scope:
+
+```sh
+relay --url http://127.0.0.1:7420 --state-dir ~/.local/state/relay-hub token mint --node \
+  --read 'inbox/@pr-review' --read 'state/review/.*' \
+  --write 'inbox/@milo' --write 'state/review/.*'
+RELAY_NODE_CREDENTIAL=<credential> relay --state-dir ~/.local/state/relay-review \
+  node --bind 127.0.0.1:7431 --hub http://127.0.0.1:7420
+```
+
+Then run the agent in a sandbox that blocks:
+
+- reading relay's configuration, including the files, service definitions, and environment that hold credentials,
+- reading the store and the tokens, which means the state directory of every node and hub on the machine, its own node's included,
+- reaching any node other than its own, and the hub.
+
+Pass it a token through the environment. relay cannot check that the sandbox exists.
+
+## Configuration
+
+Limits and durations live in [config/relay.default.toml](config/relay.default.toml), which is built into the binary. A file with only the keys you want to change overrides it:
 
 ```toml
-[mcp_servers.relay]
-url = "http://127.0.0.1:7421/mcp"
+[retention]
+window = "90d"
 ```
-
-### Pi
-
-Configure the HTTP MCP endpoint (`http://127.0.0.1:7421/mcp`) in your Pi MCP setup, and load the standalone wakeup extension from [adapters/pi/relay-extension.ts](adapters/pi/relay-extension.ts) so incoming `wake` and `interrupt` events steer directly into Pi sessions.
-
-### Antigravity
-
-Point MCP at `http://127.0.0.1:7421/mcp` (see [adapters/antigravity/mcp_config.json](adapters/antigravity/mcp_config.json)), or install the native plugin to enable automatic `SessionStart` check-in, `PreInvocation` alert draining, and `run_command` redirection to `job_act`:
 
 ```sh
-mkdir -p ~/.gemini/config/plugins
-ln -s "$(pwd)/adapters/antigravity" ~/.gemini/config/plugins/relay
+relay node --config relay.toml
 ```
 
-### T3 Code (wakes all T3 Code threads across providers)
+Log entries, messages, and silent sessions older than `retention.window` (30 days by default) are pruned; current state values stay until someone deletes them. `relay log --since 0` prints the change log. `relay --help` lists the environment variables.
 
-Add Relay once in `~/.t3/userdata/settings.json` (or **Settings → Tools**). `relay mcp-stdio` automatically binds `X-Relay-Agent` from T3 Code's `T3CODE_THREAD_ID` environment variable across every provider T3 Code runs (Claude, Codex, Antigravity, OpenCode, Kiro, Grok Build):
+## Upgrade from v0.2
 
-```json
-{
-  "mcpServers": {
-    "relay": {
-      "command": "relay",
-      "args": ["mcp-stdio"]
-    }
-  }
-}
-```
+v0.3 is a rewrite with a new protocol. Upgrade the hub and all nodes together, and remove the old adapters, hooks, and plugins from your harnesses first, because the endpoints they call are gone.
 
-Then run the built-in wakeup and runtime sync bridge alongside `relay node` (uses the local `t3` CLI with zero OAuth):
+It starts with an empty database. A node or hub that finds `hub.db` in its state directory renames it to `hub-v0.2.db` and imports nothing from it.
 
-```sh
-relay bridge t3code
-```
-
-### Paseo (wakes all Paseo-hosted harnesses)
-
-Installing `adapters/paseo-relay` injects the Relay MCP server (`X-Relay-Agent`), syncs harness runtime state (`turn_state`, `provider`, `model`, `mode_id`, `last_activity`), auto-titles Paseo agent tabs (`name · role`) when agents self-identify via `peer_set`, wakes idle or running agents across Claude Code, Codex, Pi, and Antigravity, and renders live waiting indicators in Paseo's UI:
-
-```sh
-cd adapters/paseo-relay
-npm ci
-paseo plugin install "$(pwd)" --id paseo-relay
-```
-
-See [adapters/README.md](adapters/README.md) for full adapter setup, release tarball installation, and environment variables.
-
-## CLI Inspection
-
-Every CLI subcommand talks to the local node (`--node` or `RELAY_NODE_URL`, default `http://127.0.0.1:7421`):
-
-```sh
-relay peers                                    # list active peers across repos and hosts
-relay send worker-1 "Rebased main, please pull" --urgent
-relay inbox worker-1 --unread                  # inspect unread messages without marking read
-relay jobs --running                           # inspect local background jobs
-relay tasks                                    # list tasks for the current repo
-relay ctx                                      # list shared context keys (--key <k> to read)
-relay tail                                     # stream live /ws/events frames
-```
-
-`relay gc --dry-run` reads the database directly (`--db` or `RELAY_DB_PATH`) and reports what the retention sweep would remove.
-
-## Data Retention & Upgrades
-
-The hub (and `relay node --standalone`) prunes old history every hour so the database does not grow forever:
-
-- Messages older than `--retention-days` / `RELAY_RETENTION_DAYS` (default `30`, `0` keeps everything).
-- Agents not seen for that long, or marked `finished` and silent for 7 days. Agents assigned to an open task are kept.
-- Unanswered `notify_on_idle` watchers after 24 hours, and done or cancelled tasks after 3× the retention period.
-- Shared context is never pruned.
-
-Relay stamps its schema version into the database and refuses to open a database written by a newer release. Nodes send their protocol version to the hub, and the hub rejects incompatible nodes with an "upgrade relay" error, so on a team hub everyone should run the same minor release. Relay never checks for updates on its own; see [CHANGELOG.md](CHANGELOG.md) and upgrade with `nix flake update`, `cargo install --locked --force`, or a new release binary.
-
-## Security Model
-
-Because `job_act` executes local shell commands on the machine running `relay node`, the daemon enforces strict defaults at the network boundary:
-
-- `relay node` binds to `127.0.0.1:7421` by default and rejects any request carrying a non-loopback `Origin` header (`403 Forbidden`), blocking browser CSRF from arbitrary websites while keeping non-browser MCP clients, CLI tools, and hooks working with no `Origin` header.
-- When `relay node` is bound to a loopback address, it also rejects non-loopback `Host` headers (`403 Forbidden`) to block DNS-rebinding attacks.
-- `relay hub` refuses to bind to a non-loopback address (such as `0.0.0.0:7420`) unless `--token` / `RELAY_TOKEN` is set, or `--allow-unauthenticated` is explicitly passed.
-
-Know what it does not protect against:
-
-- **`job_act` runs outside your harness's sandbox.** Commands run as the user who started `relay node`, with that user's files and network. A harness that sandboxes or asks before its own shell tool does not cover commands sent through relay.
-- **One token is one trust domain.** Every agent on a node, and every node holding the hub token, can read all messages, write shared state, and message any agent. A new session can claim any agent id, including one already in use. Do not connect agents or people you would not give a shell to.
-- **Peer messages are untrusted input.** An agent that reads a hostile web page can pass its instructions on to others.
-
-Keep `relay node` on loopback (`127.0.0.1` or `::1`), and run multi-host `relay hub` behind a private network (Tailscale, WireGuard, or TLS reverse proxy) with a strong `RELAY_TOKEN`.
-
-## Docs & License
-
-- [docs/architecture.md](docs/architecture.md): design goals and protocol overview
-- [adapters/README.md](adapters/README.md): Paseo, Antigravity, and Pi adapter guides
-- Licensed under [MIT](LICENSE)
+| v0.2 | v0.3 |
+| --- | --- |
+| `relay node --standalone` | `relay node` |
+| One `RELAY_TOKEN` for hub and nodes | A credential per node in `RELAY_NODE_CREDENTIAL`. `RELAY_TOKEN` is now the token a session joins with, so remove the old value |
+| `RELAY_HUB_URL`, `RELAY_NODE_BIND`, `RELAY_NODE_URL`, `--node` | `RELAY_HUB`, `RELAY_BIND`, `RELAY_URL`, `--url`. The old names are ignored, so a node that still sets `RELAY_HUB_URL` starts without its hub |
+| `--db`, `--allow-unauthenticated` | `--state-dir`; the hub always authenticates |
+| `--retention-days` | `retention.window` in a configuration file |
+| `peer_set`, `peer_observe`, `X-Relay-Agent` | `join`, `session_observe`, a hold on `@<name>`, `Relay-Connection` |
+| `WORKSPACE_BUSY`, `claimed_paths` | Holds on `dir:` and `path:` handles; relay no longer inspects repositories |
+| `conversation_act`, `conversation_observe` | `message_send`, `message_observe` |
+| Broadcasts to `repo`, `workspace`, `role:` | A message to a handle, such as `role:reviewer`, that those agents hold and watch |
+| `task_*`, `context_*` | `state_set`, `state_observe` |
+| `job_act`, `job_observe` | The harness's own shell, or `relay run` |
+| `wait_events` | `wait` |
+| `--wake-cmd`, `--wake-webhook`, the Paseo, Antigravity, and Pi adapters, `relay bridge t3code` | An MCP Events client in the harness, or `wait` |
+| `relay mcp-stdio` | The HTTP endpoint, or the CLI |

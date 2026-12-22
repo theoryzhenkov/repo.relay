@@ -341,3 +341,38 @@ async fn the_cli_acts_as_its_session_and_prints_deliveries_to_stderr() {
     let (ok, _, stderr) = relay(&node, nora, &["sessions"]);
     assert!(!ok && stderr.contains("not joined"), "{stderr}");
 }
+
+/// A README section, without line breaks.
+fn readme(section: &str) -> String {
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
+    let readme = readme.unwrap();
+    let heading = format!("\n{section}\n");
+    let (_, text) = readme.split_once(&heading).expect(section);
+    let level = section.split_once(' ').unwrap().0;
+    let end = text.find(&format!("\n{level} ")).unwrap_or(text.len());
+    text[..end].split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// spec: docs/security/L1-security#sec-domain-doc
+#[test]
+fn the_readme_says_that_a_mesh_is_one_trust_domain() {
+    let security = readme("## Security");
+    assert!(security.contains("One mesh is one trust domain."));
+    assert!(
+        security.contains("Sessions that joined with a mesh token can read each other's messages")
+    );
+}
+
+// spec: docs/security/L1-security#sec-sandbox-doc
+#[test]
+fn the_readme_lists_what_a_sandbox_must_block() {
+    let sandboxed = readme("### Sandboxed agents");
+    let (_, blocked) = sandboxed.split_once("a sandbox that blocks:").unwrap();
+    for item in [
+        "- reading relay's configuration",
+        "- reading the store and the tokens",
+        "- reaching any node other than its own",
+    ] {
+        assert!(blocked.contains(item), "{item}");
+    }
+}
