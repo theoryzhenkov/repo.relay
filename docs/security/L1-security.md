@@ -23,6 +23,7 @@ relay must not give a session any capability, authority, or reach it did not alr
 | sec-peer-data | MUST | relay delivers session content as data with its actor and never presents it as coming from the user. |
 | sec-scope | MUST | Requests outside the session token's scope fail. |
 | sec-revoke | MUST | An operator can end the access of a token or node at once, along with everything minted from it. |
+| sec-files | MUST | Other OS users cannot read the store or the tokens. relay creates a state directory with mode 0700 and the files in it with mode 0600 from the start, and at each start it restricts existing files, and an existing directory at the default path. A directory the operator named keeps its mode if it already exists. |
 | sec-domain-doc | MUST | User documentation states that one mesh is one trust domain and that mesh-token sessions can read each other's messages. |
 | sec-sandbox-doc | MUST | User documentation lists what the sandbox of an untrusted agent must block: reading relay's configuration, store, and tokens, and reaching any node other than its own. |
 

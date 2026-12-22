@@ -14,7 +14,7 @@ depends:
   - docs/interface/L1-interface@78cecf07ce09
   - docs/jobs/L1-jobs@aa0c8ff1a9f7
   - docs/topology/L1-topology@81718aae2ecb
-  - docs/security/L1-security@012215981e83
+  - docs/security/L1-security@18a5ffca692b
 satisfies:
   - docs/handles/L1-handles#handle-string
   - docs/handles/L1-handles#handle-implicit
@@ -84,6 +84,7 @@ satisfies:
   - docs/security/L1-security#sec-peer-data
   - docs/security/L1-security#sec-scope
   - docs/security/L1-security#sec-revoke
+  - docs/security/L1-security#sec-files
   - docs/security/L1-security#sec-domain-doc
   - docs/security/L1-security#sec-sandbox-doc
   - docs/sessions/L1-sessions#join-explicit
