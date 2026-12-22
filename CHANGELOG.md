@@ -11,7 +11,7 @@ A rewrite with a new protocol and database. It does not work with v0.2 hubs, nod
 - Holds: a session says which handles it is working on, as a regular expression with a context. Taking one always succeeds and returns the overlapping holds of other sessions.
 - Watches on inboxes, holds, state, and sessions, in `stream`, `state`, and `condition` modes. Pending deliveries come with tool responses, through `wait`, or through the MCP Events extension as `relay.delivery`.
 - Shared state with revisions and conditional writes, which replaces tasks and shared context.
-- Scoped tokens, minted and revoked with `relay token`. Each node has its own credential for the hub, and revoking it ends its sessions on every machine.
+- Scoped tokens, minted and revoked with `relay token`. Each node has its own credential for the hub, and revoking it cuts the node off and ends its sessions on the hub and every other node.
 - Nodes keep a copy of what they may read and keep working while the hub is away. Results that may be missing something say `complete: false`.
 - `relay run` and `relay jobs`: run a command in your own shell and let other sessions see its status and the end of its output.
 - Limits and durations are set in a configuration file (`--config`).
@@ -20,6 +20,7 @@ A rewrite with a new protocol and database. It does not work with v0.2 hubs, nod
 
 - Twelve MCP tools replace the old ones: `join`, `leave`, `session_observe`, `hold_set`, `hold_observe`, `state_set`, `state_observe`, `message_send`, `message_observe`, `watch_set`, `watch_observe`, and `wait`.
 - Identity comes from a secret session credential. A message's sender can no longer be chosen by the caller.
+- The database and tokens are readable only by the OS user who runs relay, and existing files are restricted at startup.
 - The hub and nodes always authenticate. `--allow-unauthenticated` is gone.
 - The flake exports only the `relay` package. The NixOS modules lost their v0.2 options; the node module takes `hubUrl` with `credentialFile`.
 
