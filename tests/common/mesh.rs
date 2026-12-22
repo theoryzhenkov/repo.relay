@@ -10,13 +10,20 @@ use relay::{
     config::Config,
     link::{Asks, Hub, Link, Upstream},
     mcp,
-    store::{Entry, Reply, Request, Scope, Store, credential_scope},
+    store::{Caller, Entry, Reply, Request, Scope, Store, credential_scope},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 pub const MINUTE: u64 = 60_000;
 pub const DAY: u64 = 24 * 60 * MINUTE;
+
+pub fn caller(connection: &str) -> Caller<'_> {
+    Caller {
+        connection: Some(connection),
+        keep_deliveries: false,
+    }
+}
 
 pub struct Mesh {
     pub store: Arc<Store>,
@@ -110,11 +117,17 @@ impl Mesh {
 
     /// Calls a tool on a connection and returns its result, refused or not.
     pub async fn call(&self, connection: &str, tool: &str, args: Value) -> Value {
-        mcp::call(&self.store, Some(connection), Some(&self.token), tool, args)
-            .await
-            .expect("the tool exists")
-            .structured_content
-            .unwrap()
+        mcp::call(
+            &self.store,
+            caller(connection),
+            Some(&self.token),
+            tool,
+            args,
+        )
+        .await
+        .expect("the tool exists")
+        .structured_content
+        .unwrap()
     }
 
     pub async fn ok(&self, connection: &str, tool: &str, args: Value) -> Value {

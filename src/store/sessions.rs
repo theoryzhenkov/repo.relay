@@ -107,14 +107,16 @@ impl Tx<'_> {
                 joined_at => joined_at.clone(),
             },
         });
-        self.write(
-            &id,
-            "session",
-            &id,
-            summary.as_str().unwrap_or("join"),
-            None,
-            data,
-        )?;
+        if data != before {
+            self.write(
+                &id,
+                "session",
+                &id,
+                summary.as_str().unwrap_or("join"),
+                None,
+                data,
+            )?;
+        }
         if !resumed {
             let data =
                 json!({"action": "take", "session": id, "context": "this session's own handle"});

@@ -132,6 +132,15 @@ impl Entry {
     }
 }
 
+/// Who makes a request, and what becomes of its session's deliveries.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    /// The secret identifying the connection.
+    pub connection: Option<&'a str>,
+    /// Leave pending deliveries for another channel to hand out.
+    pub keep_deliveries: bool,
+}
+
 /// What a request gets back: its own result, plus what every response carries.
 pub struct Response {
     pub result: Result<Value>,
@@ -224,15 +233,15 @@ impl Store {
         Ok(value)
     }
 
-    /// Runs one request of the session bound to `connection`. A refused request
+    /// Runs one request of the session bound to the connection. A refused request
     /// changes nothing, but still counts as activity and carries deliveries.
     pub fn request(
         &self,
-        connection: Option<&str>,
+        caller: Caller<'_>,
         work: impl FnOnce(&mut Tx<'_>, &Session) -> Result<Value>,
     ) -> Response {
-        self.respond(|tx| {
-            let session = tx.session_on(connection)?;
+        self.respond(caller, |tx| {
+            let session = tx.session_on(caller.connection)?;
             tx.touch(&session.id)?;
             let result = tx.attempt(|tx| work(tx, &session))?;
             Ok((result, session.id))
@@ -243,25 +252,26 @@ impl Store {
     /// transaction: hands out no deliveries, so none are lost in between.
     pub(crate) fn begin<T>(
         &self,
-        connection: Option<&str>,
+        caller: Caller<'_>,
         work: impl FnOnce(&mut Tx<'_>, &Session) -> Result<T>,
     ) -> Result<T> {
         self.transact(|tx| {
-            let session = tx.session_on(connection)?;
+            let session = tx.session_on(caller.connection)?;
             tx.touch(&session.id)?;
             tx.attempt(|tx| work(tx, &session))
         })?
     }
 
-    pub fn join(&self, connection: Option<&str>, token: Option<&str>, args: Join) -> Response {
-        self.respond(|tx| {
-            let (value, id) = tx.join(connection, token, args)?;
+    pub fn join(&self, caller: Caller<'_>, token: Option<&str>, args: Join) -> Response {
+        self.respond(caller, |tx| {
+            let (value, id) = tx.join(caller.connection, token, args)?;
             Ok((Ok(value), id))
         })
     }
 
     fn respond(
         &self,
+        caller: Caller<'_>,
         work: impl FnOnce(&mut Tx<'_>) -> Result<(Result<Value>, String)>,
     ) -> Response {
         let complete = self.is_complete();
@@ -270,15 +280,24 @@ impl Store {
             Ok(Response {
                 complete,
                 result,
-                deliveries: tx.take_pending(&session)?,
+                deliveries: if caller.keep_deliveries {
+                    Vec::new()
+                } else {
+                    tx.take_pending(&session)?
+                },
                 pos: Some(tx.head()?),
             })
         })
         .unwrap_or_else(Response::refused)
     }
 
-    /// Waits until the session has pending deliveries or `timeout` passes.
-    pub async fn wait(&self, connection: Option<&str>, timeout: std::time::Duration) -> Response {
+    /// Waits until the session has pending deliveries or `timeout` passes, and
+    /// hands them out whatever the caller asks for everywhere else.
+    pub async fn wait(&self, caller: Caller<'_>, timeout: std::time::Duration) -> Response {
+        let caller = Caller {
+            keep_deliveries: false,
+            ..caller
+        };
         // No deadline when the timeout is too long to express.
         let deadline = tokio::time::Instant::now().checked_add(timeout);
         loop {
@@ -286,7 +305,7 @@ impl Store {
             let queued = self.queued.notified();
             tokio::pin!(queued);
             queued.as_mut().enable();
-            let mut response = self.request(connection, |_, _| Ok(json!({"timed_out": false})));
+            let mut response = self.request(caller, |_, _| Ok(json!({"timed_out": false})));
             if response.result.is_err() || !response.deliveries.is_empty() {
                 return response;
             }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use common::{
     TestNode,
-    mesh::{DAY, MINUTE, Mesh},
+    mesh::{DAY, MINUTE, Mesh, caller},
 };
 use relay::{config::Config, store::Store};
 use serde_json::{Value, json};
@@ -47,6 +47,12 @@ async fn join_records_what_it_is_told_and_updates_an_existing_session() {
     assert_eq!(sessions[0]["status"], "idle");
     let host = hostname::get().unwrap().to_string_lossy().into_owned();
     assert_eq!(sessions[0]["host"], json!(host));
+
+    let head = mesh.head();
+    let unchanged = json!({"credential": first["credential"], "status": "idle"});
+    let resumed = mesh.ok("nora", "join", unchanged).await;
+    assert_eq!(resumed["session"], first["session"]);
+    assert_eq!(mesh.head(), head);
 }
 
 // spec: docs/sessions/L1-sessions#join-no-watch
@@ -247,7 +253,7 @@ async fn a_credential_means_nothing_to_another_node() {
 async fn joining_needs_a_token_whose_scope_then_stays() {
     let mesh = Mesh::new();
     for token in [None, Some("wrong")] {
-        let joined = relay::mcp::call(&mesh.store, Some("nora"), token, "join", json!({})).await;
+        let joined = relay::mcp::call(&mesh.store, caller("nora"), token, "join", json!({})).await;
         assert_eq!(joined.unwrap().is_error, Some(true));
     }
     mesh.join_scoped("nora", &["state/a"], &["state/a"]).await;
@@ -408,7 +414,13 @@ async fn everything_survives_reopening_the_store() {
     );
     let store = store.unwrap();
     assert_eq!(store.log(Some(&token), 0).unwrap()["entries"], json!(log));
-    let wait = relay::mcp::call(&store, Some("nora"), None, "wait", json!({"timeout_ms": 0}));
+    let wait = relay::mcp::call(
+        &store,
+        caller("nora"),
+        None,
+        "wait",
+        json!({"timeout_ms": 0}),
+    );
     let wait = wait.await.unwrap().structured_content.unwrap();
     assert_eq!(wait["_deliveries"][0]["key"], "k");
 }
@@ -493,7 +505,7 @@ async fn a_revoked_token_and_all_it_minted_end_at_once() {
 
     let store = mesh.store.clone();
     let day = std::time::Duration::from_secs(86_400);
-    let waiting = tokio::spawn(async move { store.wait(Some("b"), day).await });
+    let waiting = tokio::spawn(async move { store.wait(caller("b"), day).await });
     tokio::task::yield_now().await;
     let revoked = mesh.store.revoke(Some(&mesh.token), &parent.id).unwrap();
     assert_eq!(revoked["revoked"], json!([parent.id, child.id]));

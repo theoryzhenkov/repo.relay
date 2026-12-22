@@ -24,12 +24,17 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::store::{
-    self, Delivery, Error, HoldSet, Join, Response, Send, StateSet, Store, WatchSet,
+    self, Caller, Delivery, Error, HoldSet, Join, Response, Send, StateSet, Store, WatchSet,
 };
 
 /// Header whose value identifies the client's connection. It acts as the
 /// session bound to it, so it is a secret.
 pub const CONNECTION: &str = "relay-connection";
+
+/// Header with which a client that cannot show deliveries to its agent leaves
+/// them for another channel.
+pub const DELIVERIES: &str = "relay-deliveries";
+pub const KEEP: &str = "keep";
 
 /// The MCP revisions relay serves, listed here so that an rmcp update cannot
 /// change them. Events are promised only on the newest.
@@ -302,10 +307,16 @@ impl ServerHandler for Handler {
     ) -> Result<CallToolResponse, ErrorData> {
         require_listed_revision(&context)?;
         let headers = headers(&context);
+        let caller = Caller {
+            connection: headers.and_then(connection),
+            keep_deliveries: headers
+                .and_then(|headers| headers.get(DELIVERIES))
+                .is_some_and(|value| value == KEEP),
+        };
         let args = Value::Object(request.arguments.unwrap_or_default());
         call(
             &self.store,
-            headers.and_then(connection),
+            caller,
             headers.and_then(bearer),
             &request.name,
             args,
@@ -316,48 +327,44 @@ impl ServerHandler for Handler {
     }
 }
 
-/// Runs one tool for the session on `connection`. There is no result when no
+/// Runs one tool for its caller. There is no result when no
 /// tool has that name.
 pub async fn call(
     store: &Store,
-    connection: Option<&str>,
+    caller: Caller<'_>,
     token: Option<&str>,
     tool: &str,
     args: Value,
 ) -> Option<CallToolResult> {
     let response = match tool {
         "join" => match parse(args) {
-            Ok(args) => store.join(connection, token, args),
+            Ok(args) => store.join(caller, token, args),
             Err(error) => Response::refused(error),
         },
         "wait" => match parse(args) {
-            Ok(Wait { timeout_ms }) => {
-                store
-                    .wait(connection, Duration::from_millis(timeout_ms))
-                    .await
-            }
-            Err(error) => store.request(connection, |_, _| Err(error)),
+            Ok(Wait { timeout_ms }) => store.wait(caller, Duration::from_millis(timeout_ms)).await,
+            Err(error) => store.request(caller, |_, _| Err(error)),
         },
-        "leave" => store.request(connection, |tx, me| {
+        "leave" => store.request(caller, |tx, me| {
             let Nothing {} = parse(args)?;
             tx.leave(me)
         }),
-        "session_observe" => store.request(connection, |tx, me| {
+        "session_observe" => store.request(caller, |tx, me| {
             let args: SessionObserve = parse(args)?;
             tx.session_observe(me, args.session.as_deref())
         }),
-        "hold_set" => store.hold_set(connection, parse(args)).await,
-        "hold_observe" => store.request(connection, |tx, me| {
+        "hold_set" => store.hold_set(caller, parse(args)).await,
+        "hold_observe" => store.request(caller, |tx, me| {
             let args: HoldObserve = parse(args)?;
             tx.hold_observe(me, args.pattern.as_deref(), args.session.as_deref())
         }),
-        "state_set" => store.state_set(connection, parse(args)).await,
-        "state_observe" => store.request(connection, |tx, me| {
+        "state_set" => store.state_set(caller, parse(args)).await,
+        "state_observe" => store.request(caller, |tx, me| {
             let args: StateObserve = parse(args)?;
             tx.state_observe(me, args.key.as_deref(), args.prefix.as_deref())
         }),
-        "message_send" => store.request(connection, |tx, me| tx.message_send(me, parse(args)?)),
-        "message_observe" => store.request(connection, |tx, me| {
+        "message_send" => store.request(caller, |tx, me| tx.message_send(me, parse(args)?)),
+        "message_observe" => store.request(caller, |tx, me| {
             let args: MessageObserve = parse(args)?;
             tx.message_observe(
                 me,
@@ -366,8 +373,8 @@ pub async fn call(
                 args.since,
             )
         }),
-        "watch_set" => store.request(connection, |tx, me| tx.watch_set(me, parse(args)?)),
-        "watch_observe" => store.request(connection, |tx, me| {
+        "watch_set" => store.request(caller, |tx, me| tx.watch_set(me, parse(args)?)),
+        "watch_observe" => store.request(caller, |tx, me| {
             let Nothing {} = parse(args)?;
             tx.watch_observe(me)
         }),

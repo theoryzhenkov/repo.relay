@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::store::{
-    Cas, Entry, Error, HoldSet, Reply, Request, Response, Result, Scope, Session, StateSet, Store,
-    Tx, Verdict,
+    Caller, Cas, Entry, Error, HoldSet, Reply, Request, Response, Result, Scope, Session, StateSet,
+    Store, Tx, Verdict,
 };
 
 /// The store's side of the link.
@@ -76,37 +76,37 @@ impl Store {
 
     /// Changes holds. Takes reach the hub before the reply, so of two sessions
     /// taking at once the later one always sees the earlier one's hold.
-    pub async fn hold_set(&self, connection: Option<&str>, args: Result<HoldSet>) -> Response {
+    pub async fn hold_set(&self, caller: Caller<'_>, args: Result<HoldSet>) -> Response {
         let args = match args {
             Ok(args) => args,
-            Err(error) => return self.request(connection, |_, _| Err(error)),
+            Err(error) => return self.request(caller, |_, _| Err(error)),
         };
         let reply = |tx: &mut Tx<'_>, me: &Session, mut result: Value, complete: bool| {
             result["taken"] = tx.taken(me, &args.take, complete)?;
             Ok(result)
         };
         let Some(upstream) = self.upstream().filter(|_| !args.take.is_empty()) else {
-            return self.request(connection, |tx, me| {
+            return self.request(caller, |tx, me| {
                 let result = tx.hold_set(me, &args)?;
                 reply(tx, me, result, true)
             });
         };
-        let written = self.begin(connection, |tx, me| tx.hold_set(me, &args));
+        let written = self.begin(caller, |tx, me| tx.hold_set(me, &args));
         let complete = written.is_ok() && upstream.settle().await;
-        self.request(connection, |tx, me| reply(tx, me, written?, complete))
+        self.request(caller, |tx, me| reply(tx, me, written?, complete))
     }
 
     /// Writes state. With `expected_rev` the hub decides, if there is one.
-    pub async fn state_set(&self, connection: Option<&str>, args: Result<StateSet>) -> Response {
+    pub async fn state_set(&self, caller: Caller<'_>, args: Result<StateSet>) -> Response {
         let args = match args {
             Ok(args) => args,
-            Err(error) => return self.request(connection, |_, _| Err(error)),
+            Err(error) => return self.request(caller, |_, _| Err(error)),
         };
         let (Some(upstream), Some(expected_rev)) = (self.upstream(), args.expected_rev.clone())
         else {
-            return self.request(connection, |tx, me| tx.state_set(me, args));
+            return self.request(caller, |tx, me| tx.state_set(me, args));
         };
-        let decided = match self.begin(connection, |tx, me| {
+        let decided = match self.begin(caller, |tx, me| {
             let entry = tx.state_draft(me, args)?;
             Ok(Cas {
                 may_read: tx.may_read(&me.scope, "state", &entry.key)?,
@@ -117,7 +117,7 @@ impl Store {
             Ok(cas) => upstream.compare_and_set(cas).await,
             Err(error) => Err(error),
         };
-        self.request(connection, |_, _| {
+        self.request(caller, |_, _| {
             decided.map(|entry| json!({"key": entry.key, "rev": entry.rev}))
         })
     }
