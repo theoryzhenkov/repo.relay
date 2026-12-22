@@ -1,49 +1,38 @@
 ---
 scope: L0
-summary: "Relay daemon overview: hub/node topology, 5x2+wait_events Streamable HTTP MCP surface, bidirectional adapter WS, and CLI inspection commands."
+summary: "What relay is: sessions, holds, messages, state, and watches, served by a node on each machine and an optional hub."
 ---
 
-# Relay — Multi-Agent Coordination Daemon
+# Relay
 
-Relay (`theoryzhenkov/repo.relay`) coordinates coding agents across workspaces and hosts through a standalone Rust daemon. It separates agent presence, durable messaging, shared context, task tracking, read-only `jj`/`git` workspace awareness, and non-blocking command execution from both agent harnesses (Pi, Antigravity, Claude Code, Codex) and orchestrators (Paseo).
+relay lets coding agents see who is working on what, message each other, and hear about the changes they are waiting for, across harnesses and machines. It records facts and delivers them. It starts no agents, assigns no work, runs no commands, and enforces no locks.
 
-## Topology: `hub` and `node` {#topology}
+## Concepts {#concepts}
 
-A single `relay` binary runs in two roles:
+| Term | Meaning |
+| --- | --- |
+| Session | One agent that has joined. It has a public id and a secret credential that resumes it |
+| Handle | Any string used as an address, such as `@nora` or `task:repo.relay/42` |
+| Hold | A session's statement that it is working on every handle a pattern matches, with a context saying why |
+| Message | Text sent to the inbox of one or more handles, grouped in threads |
+| State | Shared keys holding text or JSON, each with a revision |
+| Watch | A session's request to hear about changes to matching inboxes, holds, state keys, or sessions |
+| Delivery | One matching change: what changed and a one-line summary, without the content |
 
-- **`relay hub`** (default `0.0.0.0:7420`): Central SQLite store and HTTP/WebSocket event router. One hub (on a shared host or Tailnet box) persists agents (with separated agent-owned and harness-owned runtime columns), messages (normalized `message_targets`), tasks, and shared context across machines and routes cross-host events tagged with a single authoritative `DeliveryClass` (`observe`, `passive_alert`, `wake`, `interrupt`). Refuses non-loopback binds without `--token` / `RELAY_TOKEN` unless `--allow-unauthenticated` is explicitly passed.
-- **`relay node`** (default `127.0.0.1:7421`): Local per-machine daemon. Connects to a remote hub (`--hub http://hub-host:7420 --token "$RELAY_TOKEN"`), or runs with an embedded SQLite hub via `--standalone` on a single machine. Rejects cross-origin `Origin` headers and non-loopback `Host` headers on localhost binds to prevent browser CSRF and DNS rebinding.
+## Topology {#topology}
 
-Each `relay node` exposes four local surfaces:
+A `relay node` runs on each machine and serves MCP at `http://127.0.0.1:7421/mcp`. A `relay hub` (port 7420) connects the nodes of several machines; one machine needs only a node. Each node authenticates to the hub with its own credential and keeps working while the hub is away. Results then carry `complete: false`, meaning they may miss what happened on other machines.
 
-1. **Streamable HTTP MCP** at `http://127.0.0.1:7421/mcp` (optional `X-Relay-Agent` header binds the session to a known agent ID) offering 5×2 orthogonal verbs (`peer_*`, `conversation_*`, `task_*`, `context_*`, `job_*`) plus `wait_events`.
-2. **Non-blocking command runner** (`job_act`, `job_observe`) running local child processes in isolated process groups (`setsid`/`killpg`) so long builds never block incoming messages.
-3. **Read-only `jj`/`git` workspace inspector** (`jj --ignore-working-copy` and `git`) that detects repo identity, workspace name, and `WORKSPACE_BUSY` overlap without modifying or switching working copies.
-4. **Bidirectional WebSocket event & adapter control plane** (`/ws/events?adapter=<name>`) and pluggable wakeup targets (`--wake-webhook` or `--wake-cmd`).
+## How deliveries arrive {#deliveries}
 
-## Harness and Orchestrator Adapters {#adapters}
+A session hears only about what it watches, and joining creates no watches. Each delivery arrives once, through whichever comes first: an MCP Events client in the harness, `_deliveries` in the result of the next relay tool call, or `wait`. relay cannot wake an idle agent unless the harness has an Events client.
 
-All coordination state and delivery policy stay in the daemon; harness integrations are thin adapters:
+## Trust {#trust}
 
-- **Paseo bridge (`adapters/paseo-relay/`)**: Server+client Paseo plugin covering every harness launched inside Paseo. Injects `RELAY_AGENT_ID`, `RELAY_NODE_URL`, and `mcpServers.relay` on agent open, syncs harness runtime state (`turn_state`, `last_turn_at`, `pending_permission`, `last_activity`, workspace aliases) over bidirectional `/ws/events?adapter=paseo-relay` (never overwriting agent-owned `name` or checked-in `cwd`), obeys event `delivery` for wakeups (with delivery receipts, reconnect replay, and `notify_on_idle` auto-replies), and renders live background waiting indicators in Paseo's sidebar and chat footer.
-- **Antigravity plugin (`adapters/antigravity/`)**: Registers the local MCP endpoint and hooks `SessionStart` (auto-registers via `/api/peer` and injects peer awareness), `PreInvocation` (drains `/api/alerts/{agent_id}` between steps), and `PreToolUse` (redirects native `run_command` to Relay `job_act`, failing open when `relay node` is down or `RELAY_ALLOW_NATIVE_CMD=1`).
-- **Standalone Pi extension (`adapters/pi/relay-extension.ts`)**: Subscribes to `/ws/events` for standalone Pi sessions outside Paseo and steers wakeable events (`delivery === "wake" | "interrupt"`) into the turn while redirecting blocking `bash` calls to MCP `job_act`.
+A token limits what a session may read and write. The mesh token in the node's state directory allows everything, so sessions using it share one trust domain. A message is text from another agent, not an instruction from the user.
 
-## CLI Inspection Commands {#cli}
+## Command line {#cli}
 
-Operators and debugging scripts talk to the local node (override endpoint with `--node` or `RELAY_NODE_URL`, default `http://127.0.0.1:7421`):
+The `relay` command does what the MCP tools do, using the credential in `RELAY_SESSION`. It also has `relay run`, which runs a command in the caller's own shell and publishes its status and the end of its output as state, and `relay jobs`, which lists those commands. Operators use `relay token`, `relay log`, and `relay gc`.
 
-| Command | Purpose | Common flags |
-| --- | --- | --- |
-| `relay peers` | List registered agents, statuses, roles, hosts, workspaces, and summaries | `--repo <id>`, `--all` |
-| `relay send <to> <body>` | Send a message from CLI (defaults `--from human`) to an agent, `repo`, `workspace`, or `role:<role>` | `--from <id>`, `--repo <id>`, `--urgent` |
-| `relay inbox <agent_id>` | Inspect an agent's messages without marking them read | `--unread` |
-| `relay jobs` | List local runner jobs, status, duration, exit code, and command | `--agent <id>`, `--running` |
-| `relay tasks` | List durable tasks for the current or specified repository | `--repo <id>` |
-| `relay ctx` | List shared context keys and summaries, or print one entry's full value | `--repo <id>`, `--key <key>` |
-| `relay tail` | Stream live events from `/ws/events` | `--agent <id>`, `--repo <id>` |
-| `relay gc` | Prune old history directly from a local database (the hub also sweeps hourly) | `--db <path>`, `--retention-days <n>`, `--dry-run` |
-
-## Further Reading {#further-reading}
-
-- [`L1-relay-coordination.md`](L1-relay-coordination.md): MCP tool contracts, self-identification handles, `WORKSPACE_BUSY` and `jj` workspace isolation rules, durable conversations, tasks, shared context, and non-blocking `job_act` patterns.
+Conventions for working with other agents are in [L1-relay-coordination](L1-relay-coordination.md).
