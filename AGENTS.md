@@ -2,17 +2,28 @@
 
 ## Project
 
-`relay` is a standalone, harness- and orchestrator-agnostic coordination service for coding agents. It provides live messaging, durable tasks, repo-scoped shared context, read-only `jj`/`git` workspace awareness, and a non-blocking primary command runner (`exec`).
+`relay` is a coordination service for coding agents that works with any harness. Sessions take holds on handles, message each other, share versioned state, and watch for changes. `docs/L0-relay.md` says what relay is and is not; the L1 specs next to it define the behaviour.
 
-## Architecture Principles
+## Architecture principles
 
-- **Never mutate workspaces behind an agent's back**: `src/repo.rs` is strictly read-only. Warn agents when a workspace is busy; let agents follow their coordination protocol (`agents.files`) to decide what to do.
-- **Never block the agent loop**: `exec` enforces a capped grace window (`wait_ms`, default `1500ms`, max `5000ms`, `0` for immediate launch-and-sleep) and interrupts early if an urgent event arrives.
-- **Single binary, two roles**: `relay hub` (central SQLite + event router, tailnet-ready) and `relay node` (local Streamable HTTP MCP + local job runner + wakeup adapters + optional `--standalone` embedded hub).
-- **Thin harness adapters**: Keep business logic in `relay`, not in Paseo/Pi/Antigravity glue.
+- **relay runs nothing.** The daemon starts no process and executes no configured command. `relay run` is a client: it runs the command in the caller's own shell and only publishes the result.
+- **relay interprets nothing.** Handles, state keys, and statuses are strings. Repositories and tasks are conventions, not features.
+- **Holds never block.** Taking a hold always succeeds and returns the collisions; the taker coordinates.
+- **Every change goes through one log.** Holds, messages, state, and sessions are entries in the change log, and watches and sync read from it.
+- **One binary, two roles.** `relay node` serves agents on one machine. `relay hub` connects nodes and serves no agents.
+- **No harness code here.** Harnesses connect through MCP, the MCP Events extension, or the CLI.
+
+## Layout
+
+- `src/store/`: the SQLite store and all rules about sessions, holds, messages, state, watches, and tokens.
+- `src/node.rs`, `src/mcp.rs`, `src/link.rs`: the servers, the MCP surface, and the connection to the hub.
+- `src/cli.rs`, `src/cli/`: the commands, including `relay run`.
+- `config/relay.default.toml`: every limit and duration. New ones belong there, not in the code.
+- `playbook/`: what agents elsewhere are told about relay.
 
 ## Conventions
 
 - Use `jj` for version control.
-- Use `just` for common tasks (`just test`, `just check`, `just lint`).
-- Documentation follows SPECial (`special.conf.toml`).
+- Use `just` for common tasks (`just test`, `just lint`, `just fmt`). `just dev-node` and `just dev-mesh` run servers with their own state and ports; do not test against the node on port 7421.
+- Documentation follows SPECial (`special.conf.toml`). A test names the assertion it covers in a comment above it: `// spec: docs/<area>/L1-<area>#<assertion-id>`.
+- Commands in the README are meant to run as written.
