@@ -2,6 +2,33 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
+## [0.3.0] - Unreleased
+
+A rewrite with a new protocol and database. It does not work with v0.2 hubs, nodes, or adapters, and it starts empty. The README has an [upgrade table](README.md#upgrade-from-v02).
+
+### Added
+
+- Holds: a session says which handles it is working on, as a regular expression with a context. Taking one always succeeds and returns the overlapping holds of other sessions.
+- Watches on inboxes, holds, state, and sessions, in `stream`, `state`, and `condition` modes. Pending deliveries come with tool responses, through `wait`, or through the MCP Events extension as `relay.delivery`.
+- Shared state with revisions and conditional writes, which replaces tasks and shared context.
+- Scoped tokens, minted and revoked with `relay token`. Each node has its own credential for the hub, and revoking it ends its sessions on every machine.
+- Nodes keep a copy of what they may read and keep working while the hub is away. Results that may be missing something say `complete: false`.
+- `relay run` and `relay jobs`: run a command in your own shell and let other sessions see its status and the end of its output.
+- Limits and durations are set in a configuration file (`--config`).
+
+### Changed
+
+- Twelve MCP tools replace the old ones: `join`, `leave`, `session_observe`, `hold_set`, `hold_observe`, `state_set`, `state_observe`, `message_send`, `message_observe`, `watch_set`, `watch_observe`, and `wait`.
+- Identity comes from a secret session credential. A message's sender can no longer be chosen by the caller.
+- The hub and nodes always authenticate. `--allow-unauthenticated` is gone.
+- The flake exports only the `relay` package. The NixOS modules lost their v0.2 options; the node module takes `hubUrl` with `credentialFile`.
+
+### Removed
+
+- Command execution in the daemon (`job_act`, `job_observe`), wake commands and webhooks, and repository inspection with `WORKSPACE_BUSY`.
+- The Paseo, Antigravity, and Pi adapters, the T3 Code bridge, and `relay mcp-stdio`.
+- Repository, workspace, and role broadcasts. A message goes to handles.
+
 ## [0.2.2] - 2026-12-22
 
 ### Security
@@ -38,6 +65,7 @@ All notable changes to relay are documented here. Relay follows [Semantic Versio
 
 First public release: hub/node topology, 5×2 MCP tool surface plus `wait_events`, durable conversations, tasks, shared context, non-blocking `job_act`, and adapters for Paseo, Antigravity, Pi, Claude Code, Codex, and T3 Code.
 
+[0.3.0]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/theoryzhenkov/repo.relay/releases/tag/v0.2.0
