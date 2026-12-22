@@ -100,6 +100,7 @@
                 serviceConfig = {
                   DynamicUser = true;
                   StateDirectory = "relay-hub";
+                  StateDirectoryMode = "0700";
                   Restart = "always";
                   RestartSec = "2s";
                   ExecStart = "${lib.getExe pkg} --state-dir %S/relay-hub hub --bind ${lib.escapeShellArg cfg.bind}";

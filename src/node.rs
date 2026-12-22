@@ -3,6 +3,7 @@
 
 use std::{
     net::SocketAddr,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -127,7 +128,8 @@ async fn open(
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
-    std::fs::create_dir_all(state_dir)?;
+    create_private_dir(state_dir)?;
+    make_files_private(state_dir)?;
     archive_v02(state_dir)?;
     let store = Store::open(&state_dir.join("relay.db"), config, system_clock())?;
     let token = token_path(state_dir);
@@ -156,8 +158,50 @@ fn archive_v02(state_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Prepares a state directory whose name relay chose. One the operator named
+/// keeps its mode if it exists, since it may hold other things.
+pub fn claim_state_dir(state_dir: &Path) -> Result<()> {
+    create_private_dir(state_dir)?;
+    set_mode(state_dir, 0o700)
+}
+
+fn create_private_dir(path: &Path) -> Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .with_context(|| format!("cannot create {}", path.display()))
+}
+
+/// Makes the store and the token unreadable to other users. SQLite gives the
+/// files it adds next to a database the mode of the database, so an empty one
+/// created here keeps them all private from the start.
+fn make_files_private(state_dir: &Path) -> Result<()> {
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(state_dir.join("relay.db"))
+        .with_context(|| format!("cannot open the store in {}", state_dir.display()))?;
+    let databases = ["relay.db", "hub.db", "hub-v0.2.db"];
+    let files = databases.iter().flat_map(|name| {
+        ["", "-wal", "-shm", "-journal"].map(|suffix| state_dir.join(format!("{name}{suffix}")))
+    });
+    for file in files.chain([token_path(state_dir)]) {
+        if file.exists() {
+            set_mode(&file, 0o600)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .with_context(|| format!("cannot make {} private", path.display()))
+}
+
 fn write_private(path: &Path, text: &str) -> Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

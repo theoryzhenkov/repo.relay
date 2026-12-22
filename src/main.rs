@@ -6,7 +6,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use relay::{
     config::Config,
-    node::{Hub, HubAddress, Node},
+    node::{Hub, HubAddress, Node, claim_state_dir},
 };
 
 #[derive(Parser)]
@@ -77,7 +77,11 @@ async fn serve_or_call(cli: Cli) -> Result<()> {
                 Command::Hub { .. } => "relay-hub",
                 _ => "relay",
             };
-            PathBuf::from(home).join(".local/state").join(name)
+            let dir = PathBuf::from(home).join(".local/state").join(name);
+            if matches!(cli.command, Command::Node { .. } | Command::Hub { .. }) {
+                claim_state_dir(&dir)?;
+            }
+            dir
         }
     };
     match cli.command {
