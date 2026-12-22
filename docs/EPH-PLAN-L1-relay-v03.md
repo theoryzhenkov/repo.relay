@@ -6,14 +6,14 @@ status: accepted
 summary: "Move relay from v0.2 to the v0.3 specs: a v0.2.2 security patch, a local-first core on rmcp and MCP Events, hub sync, relay run, removals, and Events clients outside the repo."
 depends:
   - docs/L0-relay@3f364fd417bc
-  - docs/sessions/L1-sessions@ffb8772351c1
+  - docs/sessions/L1-sessions@016201852312
   - docs/handles/L1-handles@4449f4156c3c
   - docs/state/L1-state@aff621eda3b3
   - docs/messages/L1-messages@7c338d1be97a
   - docs/subscriptions/L1-subscriptions@cf0e173daaa4
-  - docs/interface/L1-interface@7a157d7a1d35
-  - docs/jobs/L1-jobs@b1a2549f48d5
-  - docs/topology/L1-topology@06da8fac5e88
+  - docs/interface/L1-interface@78cecf07ce09
+  - docs/jobs/L1-jobs@aa0c8ff1a9f7
+  - docs/topology/L1-topology@81718aae2ecb
   - docs/security/L1-security@012215981e83
 satisfies:
   - docs/handles/L1-handles#handle-string
@@ -48,15 +48,24 @@ satisfies:
   - docs/interface/L1-interface#events-truncated
   - docs/interface/L1-interface#events-small
   - docs/interface/L1-interface#channel-attach
+  - docs/interface/L1-interface#channel-keep
   - docs/interface/L1-interface#channel-wait
   - docs/interface/L1-interface#channel-cli
   - docs/jobs/L1-jobs#run-child
+  - docs/jobs/L1-jobs#run-direct
+  - docs/jobs/L1-jobs#run-outlive
+  - docs/jobs/L1-jobs#run-terminal
+  - docs/jobs/L1-jobs#run-no-delay
   - docs/jobs/L1-jobs#run-publish
   - docs/jobs/L1-jobs#run-foreground
   - docs/jobs/L1-jobs#run-bg
   - docs/jobs/L1-jobs#run-kill
+  - docs/jobs/L1-jobs#run-kill-refuse
   - docs/jobs/L1-jobs#run-fail-open
   - docs/jobs/L1-jobs#run-optional
+  - docs/jobs/L1-jobs#job-fields
+  - docs/jobs/L1-jobs#job-status
+  - docs/jobs/L1-jobs#jobs-list
   - docs/messages/L1-messages#msg-targets
   - docs/messages/L1-messages#msg-inbox
   - docs/messages/L1-messages#msg-sender
@@ -190,6 +199,8 @@ Build the hub on the same store: node credentials with scopes, entry exchange af
 ## Phase 4: jobs {#phase-4}
 
 Build `relay run` with `--bg`, `--kill`, the completion message to the owning session, fail-open behavior, and `relay jobs`.
+
+Open point, to settle before release: retention keeps current state values, so every job leaves a key of up to about 5 kB for ever.
 
 ## Phase 5: removals {#phase-5}
 

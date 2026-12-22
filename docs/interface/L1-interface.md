@@ -4,7 +4,7 @@ summary: "relay's interfaces: twelve MCP tools, the single relay.delivery Events
 depends:
   - docs/subscriptions/L1-subscriptions#watches@9ba013dea244
   - docs/subscriptions/L1-subscriptions#delivery@094eede0a8c3
-  - docs/jobs/L1-jobs#run@0267fca5a082
+  - docs/jobs/L1-jobs#run@d0b6bbb92906
 ---
 
 # Interface
@@ -54,9 +54,12 @@ Events subscriptions are opened by the client, and most harnesses do not let the
 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
-| channel-attach | MUST | Pending deliveries are attached to the response of every relay tool call the session makes, under `_deliveries`. |
+| channel-attach | MUST | Pending deliveries are attached to the response of every relay tool call the session makes, under `_deliveries`, unless the request asks to keep them. |
+| channel-keep | MUST | A tool call sent with the header `Relay-Deliveries: keep` leaves the delivery queue as it is; `wait` ignores the header. |
 | channel-wait | MUST | `wait` returns pending deliveries immediately, or blocks until one arrives or its timeout passes. |
-| channel-cli | MUST | `relay` CLI commands run with `RELAY_SESSION` print that session's pending deliveries to stderr. |
+| channel-cli | MUST | `relay` CLI commands run with `RELAY_SESSION` print that session's pending deliveries to stderr, except `run`, which keeps them. |
+
+A client that acts as a session but cannot show deliveries to its agent sends `Relay-Deliveries: keep`, so that they wait for a channel that can.
 
 ## CLI {#cli}
 

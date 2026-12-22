@@ -15,7 +15,7 @@ A session is one running agent that has joined relay. Joining is the agent's own
 | --- | --- | --- |
 | join-explicit | MUST | A session exists only after the agent calls `join`; nothing else creates sessions. |
 | join-records | MUST | `join` records the session's host and optionally a summary and status; relay interprets none of them. |
-| join-idempotent | MUST | Calling `join` with an existing session credential updates that session instead of creating another. |
+| join-idempotent | MUST | Calling `join` with an existing session credential updates that session instead of creating another; if that changes nothing, no entry is written. |
 | join-no-watch | MUST | Joining creates no watches; a session receives no deliveries until it creates one. |
 | leave-ends | MUST | `leave` ends the session, releases its holds, and cancels its watches. |
 | last-seen | MUST | Every request updates the session's `last_seen`; sessions silent for longer than `sessions.inactive_after` are listed as inactive and nothing else changes. |
