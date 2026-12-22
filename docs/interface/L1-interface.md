@@ -60,4 +60,4 @@ Events subscriptions are opened by the client, and most harnesses do not let the
 
 ## CLI {#cli}
 
-`relay hub` and `relay node` run the two roles; `relay node --hub` with `RELAY_NODE_CREDENTIAL` joins a node to a hub, and `token mint --node` against the hub creates that credential. Session commands (`join`, `send`, `state`, `hold`, `watch`, `wait`, `run`, `jobs`) act as the session in `RELAY_SESSION`. Operator commands (`token mint`, `log` to read the change log since a position, and `gc`) take a token and need no session.
+`relay hub` and `relay node` run the two roles; `relay node --hub` with `RELAY_NODE_CREDENTIAL` joins a node to a hub, and `token mint --node` against the hub creates that credential. Session commands (`join`, `send`, `state`, `hold`, `watch`, `wait`, `run`, `jobs`) act as the session in `RELAY_SESSION`. Operator commands (`token mint`, `token list`, `token revoke`, `log` to read the change log since a position, and `gc`) take a token and need no session.

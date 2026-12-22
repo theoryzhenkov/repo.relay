@@ -6,15 +6,15 @@ status: accepted
 summary: "Move relay from v0.2 to the v0.3 specs: a v0.2.2 security patch, a local-first core on rmcp and MCP Events, hub sync, relay run, removals, and Events clients outside the repo."
 depends:
   - docs/L0-relay@3f364fd417bc
-  - docs/sessions/L1-sessions@775e28d29d41
+  - docs/sessions/L1-sessions@ffb8772351c1
   - docs/handles/L1-handles@4449f4156c3c
   - docs/state/L1-state@aff621eda3b3
   - docs/messages/L1-messages@7c338d1be97a
   - docs/subscriptions/L1-subscriptions@cf0e173daaa4
-  - docs/interface/L1-interface@751ea14da9dd
+  - docs/interface/L1-interface@7a157d7a1d35
   - docs/jobs/L1-jobs@b1a2549f48d5
-  - docs/topology/L1-topology@383d9b3b6f43
-  - docs/security/L1-security@8095a039fa35
+  - docs/topology/L1-topology@06da8fac5e88
+  - docs/security/L1-security@012215981e83
 satisfies:
   - docs/handles/L1-handles#handle-string
   - docs/handles/L1-handles#handle-implicit
@@ -74,6 +74,7 @@ satisfies:
   - docs/security/L1-security#sec-actor
   - docs/security/L1-security#sec-peer-data
   - docs/security/L1-security#sec-scope
+  - docs/security/L1-security#sec-revoke
   - docs/security/L1-security#sec-domain-doc
   - docs/security/L1-security#sec-sandbox-doc
   - docs/sessions/L1-sessions#join-explicit
@@ -94,6 +95,11 @@ satisfies:
   - docs/sessions/L1-sessions#token-scoped
   - docs/sessions/L1-sessions#token-mint
   - docs/sessions/L1-sessions#token-hold
+  - docs/sessions/L1-sessions#token-list
+  - docs/sessions/L1-sessions#token-revoke
+  - docs/sessions/L1-sessions#token-revoke-minted
+  - docs/sessions/L1-sessions#token-reach
+  - docs/sessions/L1-sessions#token-own-mesh
   - docs/state/L1-state#state-rev
   - docs/state/L1-state#state-cas
   - docs/state/L1-state#state-cas-read
@@ -129,6 +135,8 @@ satisfies:
   - docs/topology/L1-topology#node-scope
   - docs/topology/L1-topology#node-sessions
   - docs/topology/L1-topology#node-id
+  - docs/topology/L1-topology#node-revoke
+  - docs/topology/L1-topology#node-revoke-sessions
   - docs/topology/L1-topology#node-loopback
   - docs/topology/L1-topology#node-reconnect
   - docs/topology/L1-topology#hub-forward

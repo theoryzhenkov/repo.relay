@@ -5,7 +5,7 @@ depends:
   - docs/state/L1-state#change-log@726bb90f3573
   - docs/handles/L1-handles#patterns@e25fc9ae7127
   - docs/sessions/L1-sessions#joining@bb4c2467b7db
-  - docs/sessions/L1-sessions#tokens@6bae474721ed
+  - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
 ---
 
 # Subscriptions

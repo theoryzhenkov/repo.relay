@@ -49,6 +49,13 @@ The client generates the `Relay-Connection` value at random and sends it with ev
 | token-scoped | MUST | A scoped token lists read and write patterns over `<collection>/<key>`, in the hold pattern language; requests for keys they do not match fail. |
 | token-mint | MUST | A token can mint only tokens whose patterns match nothing its own patterns do not; an [undecided](../handles/L1-handles.md#patterns) comparison refuses the mint. |
 | token-hold | MUST | Taking or breaking a hold requires write patterns that match every handle the hold's pattern matches; an undecided comparison refuses it. |
+| token-list | MUST | `relay token list` shows each token and node credential that has not been revoked by a short id, with its kind, scope, and mint time, and never its secret; minting prints the id too. |
+| token-revoke | MUST | `relay token revoke <id>` takes effect at once: the token can no longer join, mint, or use operator endpoints, and the sessions that joined with it end as if they had expired. |
+| token-revoke-minted | MUST | relay records which token minted each token and node credential, and revoking a token revokes everything it minted, directly or indirectly. |
+| token-reach | MUST | A token lists and revokes only what it minted, directly or indirectly. The mesh token in the state directory covers every token there. |
+| token-own-mesh | MUST | The mesh token in the state directory cannot be revoked; the error says how to replace it. |
+
+To replace the mesh token, the operator deletes the `token` file in the state directory and restarts the node or hub, which writes a new one. The earlier mesh token works until the new one revokes it, and that also revokes everything the earlier one minted, including node credentials.
 
 Scope checks against concrete keys are plain matches. Checks that one pattern lies inside another, needed only for minting and for holds under a scoped token, compare automata, with the same limit on work as overlap checks.
 

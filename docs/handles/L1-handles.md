@@ -3,7 +3,7 @@ scope: L1
 summary: "Handles and holds: any string is an address; a hold is a regex pattern with a required context; every take succeeds and returns its collisions, and the taker coordinates."
 depends:
   - docs/sessions/L1-sessions#joining@bb4c2467b7db
-  - docs/sessions/L1-sessions#tokens@6bae474721ed
+  - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
 ---
 
 # Handles

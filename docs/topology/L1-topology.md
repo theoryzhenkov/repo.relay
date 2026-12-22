@@ -2,7 +2,7 @@
 scope: L1
 summary: "Every node keeps a full local store and works offline; the hub syncs nodes, orders compare-and-set and hold takes, and a node credential's scope bounds everything behind that node. One shipped config file holds every limit."
 depends:
-  - docs/sessions/L1-sessions#tokens@6bae474721ed
+  - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
   - docs/state/L1-state#change-log@726bb90f3573
   - docs/subscriptions/L1-subscriptions#delivery@094eede0a8c3
 ---
@@ -21,12 +21,16 @@ One `relay` binary runs as a node or a hub. Each machine runs a node that hosts 
 | node-scope | MUST | A node credential carries a scope: no session joined through the node exceeds it, and the hub sends the node only entries it can read and refuses entries it cannot write. |
 | node-sessions | MUST | The hub accepts an entry only from the node its actor joined through. |
 | node-id | MUST | The hub accepts a node id in a revision only from the node credential it first stored an entry with that id from, and never its own; it refuses the id from any other credential and says why. |
+| node-revoke | MUST | The hub refuses a revoked node credential from then on, including in an exchange already waiting there. The node reports that its credential was revoked, keeps its data, and works on alone with `complete: false`. |
+| node-revoke-sessions | MUST | Revoking a node credential ends the sessions that joined through that node, at the hub and at every other node, and nothing the revoked node's state directory holds brings them back. |
 | node-loopback | MUST | A node bound to loopback rejects cross-origin browser requests and non-loopback `Host` headers. |
 | node-reconnect | MUST | A node reconnects to the hub with backoff capped at `node.reconnect_backoff_max` and exchanges the entries each side is missing. |
 
 The node is the trust boundary. Sessions on one node can usually read each other's files, so agents that must not reach the rest of the mesh get a node of their own with a narrow scope. The credential's text names its scope, which lets a node keep to it before it first reaches the hub. The hub checks every request against its own record of the credential and never against that text.
 
-A state directory belongs to the credential it was first used with, because its node id and its sessions do. One credential may use several state directories in turn, as when one is reset. A node started with a new credential on an old state directory has its entries refused: they stay unsent, results say `complete: false`, and the node's error tells the operator to start it with the earlier credential or with a new state directory. A new state directory starts without the old one's sessions and unsent entries.
+A state directory belongs to the credential it was first used with, because its node id and its sessions do. One credential may use several state directories in turn, as when one is reset. A node started with a new credential on an old state directory has its entries refused: they stay unsent, results say `complete: false`, and the node's error tells the operator to start it with the earlier credential or with a new state directory. A new state directory starts without the old one's sessions and unsent entries. After a revocation only a new state directory works, and agents there join as new sessions.
+
+The hub ends a revoked node's sessions by writing the entries their expiry would have written. Other nodes see their holds and watches end, while the state and messages they wrote stay.
 
 ## Hub {#hub}
 
