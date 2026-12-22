@@ -20,10 +20,13 @@ One `relay` binary runs as a node or a hub. Each machine runs a node that hosts 
 | node-credential | MUST | Each node authenticates to the hub with its own node credential. |
 | node-scope | MUST | A node credential carries a scope: no session joined through the node exceeds it, and the hub sends the node only entries it can read and refuses entries it cannot write. |
 | node-sessions | MUST | The hub accepts an entry only from the node its actor joined through. |
+| node-id | MUST | The hub accepts a node id in a revision only from the node credential it first stored an entry with that id from, and never its own; it refuses the id from any other credential and says why. |
 | node-loopback | MUST | A node bound to loopback rejects cross-origin browser requests and non-loopback `Host` headers. |
 | node-reconnect | MUST | A node reconnects to the hub with backoff capped at `node.reconnect_backoff_max` and exchanges the entries each side is missing. |
 
 The node is the trust boundary. Sessions on one node can usually read each other's files, so agents that must not reach the rest of the mesh get a node of their own with a narrow scope. The credential's text names its scope, which lets a node keep to it before it first reaches the hub. The hub checks every request against its own record of the credential and never against that text.
+
+A state directory belongs to the credential it was first used with, because its node id and its sessions do. One credential may use several state directories in turn, as when one is reset. A node started with a new credential on an old state directory has its entries refused: they stay unsent, results say `complete: false`, and the node's error tells the operator to start it with the earlier credential or with a new state directory. A new state directory starts without the old one's sessions and unsent entries.
 
 ## Hub {#hub}
 
@@ -32,6 +35,7 @@ The node is the trust boundary. Sessions on one node can usually read each other
 | hub-forward | MUST | The hub stores the entries nodes send and forwards each to every other node whose scope reads it. |
 | hub-order | MUST | While a node is connected, its compare-and-set writes and hold takes are applied at the hub, one at a time, before the node replies. |
 | hub-bind | MUST | The hub answers no request without a valid node credential or token, whatever address it is bound to. |
+| hub-cas-scope | MUST | The hub checks that a node may write a key before it compares revisions, so a compare-and-set write to any other key is refused alike whether or not the key exists. |
 | hub-repeat | MUST | A compare-and-set write the hub already applied is answered as accepted when the exchange carrying it is repeated. If its answer was lost, the node reports the outcome as unknown, and an applied write reaches it like any other entry. |
 
 ## Sync {#sync}
@@ -43,7 +47,7 @@ The node is the trust boundary. Sessions on one node can usually read each other
 | sync-union | MUST | Messages from different nodes are all kept, and so are holds of different sessions; merging never drops either. |
 | sync-once | MUST | Applying an entry a store already has changes nothing. |
 | sync-offline | MUST | While its hub is unreachable a node accepts writes and sends them on reconnect, except compare-and-set writes, which fail with an explicit error. |
-| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up, or while the hub refuses an entry of the node for clock skew. `complete: true` covers only what the node's scope lets it read. |
+| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up, or while the hub refuses an entry of the node for clock skew or its node id. `complete: true` covers only what the node's scope lets it read. |
 | sync-batch | MUST | One exchange carries at most `sync.batch_bytes` of entries, except that a larger entry travels alone. |
 | sync-last-seen | MUST | Exchanges carry each session's `last_seen`, so other nodes show it up to half of `sync.max_silence` late. |
 | sync-skew | MUST | The hub refuses entries whose revision time is more than `sync.max_clock_skew` ahead of its own clock, and the node reports the refusal. |

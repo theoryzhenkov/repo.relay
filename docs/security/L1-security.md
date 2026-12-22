@@ -5,7 +5,7 @@ depends:
   - docs/L0-relay#boundary@c9445b3b6e5b
   - docs/sessions/L1-sessions#identity@67c37dc73aa6
   - docs/sessions/L1-sessions#tokens@6bae474721ed
-  - docs/topology/L1-topology#nodes@a427f7fe3e33
+  - docs/topology/L1-topology#nodes@761dd84a4b5c
   - docs/jobs/L1-jobs#run@0267fca5a082
 ---
 

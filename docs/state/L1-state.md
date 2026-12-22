@@ -15,6 +15,7 @@ Shared state is a set of keys that sessions read and write within their scope. E
 | --- | --- | --- |
 | state-rev | MUST | Every value is returned with the revision of the entry that wrote it. |
 | state-cas | MUST | A write with `expected_rev` changes nothing and fails when the key's current revision differs; an empty `expected_rev` requires that the key does not exist. |
+| state-cas-read | MUST | The failure names the key's current revision only to a session that can read the key; one that can only write it learns just that the revision differs. |
 | state-read-pos | MUST | Every read returns the change log position it reflects. |
 | state-summary | MUST | Each entry carries a one-line summary of at most `limits.summary_bytes` bytes alongside its value, written by the caller; a write without one, or with a longer one, is rejected. |
 | state-delete | MUST | Deleting a key is a logged write with its own revision. |

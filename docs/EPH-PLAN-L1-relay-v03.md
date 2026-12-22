@@ -8,12 +8,12 @@ depends:
   - docs/L0-relay@3f364fd417bc
   - docs/sessions/L1-sessions@775e28d29d41
   - docs/handles/L1-handles@4449f4156c3c
-  - docs/state/L1-state@affe342c2a46
+  - docs/state/L1-state@aff621eda3b3
   - docs/messages/L1-messages@7c338d1be97a
   - docs/subscriptions/L1-subscriptions@cf0e173daaa4
   - docs/interface/L1-interface@751ea14da9dd
   - docs/jobs/L1-jobs@b1a2549f48d5
-  - docs/topology/L1-topology@22e7c06e30e5
+  - docs/topology/L1-topology@383d9b3b6f43
   - docs/security/L1-security@8095a039fa35
 satisfies:
   - docs/handles/L1-handles#handle-string
@@ -96,6 +96,7 @@ satisfies:
   - docs/sessions/L1-sessions#token-hold
   - docs/state/L1-state#state-rev
   - docs/state/L1-state#state-cas
+  - docs/state/L1-state#state-cas-read
   - docs/state/L1-state#state-read-pos
   - docs/state/L1-state#state-summary
   - docs/state/L1-state#state-delete
@@ -127,11 +128,13 @@ satisfies:
   - docs/topology/L1-topology#node-credential
   - docs/topology/L1-topology#node-scope
   - docs/topology/L1-topology#node-sessions
+  - docs/topology/L1-topology#node-id
   - docs/topology/L1-topology#node-loopback
   - docs/topology/L1-topology#node-reconnect
   - docs/topology/L1-topology#hub-forward
   - docs/topology/L1-topology#hub-order
   - docs/topology/L1-topology#hub-bind
+  - docs/topology/L1-topology#hub-cas-scope
   - docs/topology/L1-topology#hub-repeat
   - docs/topology/L1-topology#sync-converge
   - docs/topology/L1-topology#sync-last-write
