@@ -32,8 +32,12 @@ impl TestNode {
     }
 
     pub async fn start_behind(dir: TempDir, hub: Option<HubAddress>) -> Self {
+        Self::start_on("127.0.0.1:0", dir, hub).await
+    }
+
+    async fn start_on(address: &str, dir: TempDir, hub: Option<HubAddress>) -> Self {
         let node = Node::bind(
-            "127.0.0.1:0".parse().unwrap(),
+            address.parse().unwrap(),
             dir.path(),
             Config::load(None).unwrap(),
             hub,
@@ -56,6 +60,18 @@ impl TestNode {
         self.task.abort();
         let _ = self.task.await;
         Self::start_in(self.dir).await
+    }
+
+    /// Stops the node and returns its address and state directory.
+    pub async fn stop(self) -> (String, TempDir) {
+        self.task.abort();
+        let _ = self.task.await;
+        (self.url.replace("http://", ""), self.dir)
+    }
+
+    /// Starts a stopped node again.
+    pub async fn start_again((address, dir): (String, TempDir)) -> Self {
+        Self::start_on(&address, dir, None).await
     }
 
     /// A client whose connection has not joined yet.

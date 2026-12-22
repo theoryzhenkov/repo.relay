@@ -126,6 +126,15 @@ async fn silence_only_marks_a_session_inactive() {
     let back = nora_now().await;
     assert_eq!(back["active"], true);
     assert_ne!(back["last_seen"], before["last_seen"]);
+
+    // What it watches still queues for it, such as the end of a job.
+    let inbox = format!("session:{nora}");
+    let watch = json!({"collection": "inbox", "pattern": inbox, "mode": "stream"});
+    mesh.watch("nora", watch).await;
+    mesh.pass(DAY);
+    assert_eq!(nora_now().await["active"], false);
+    mesh.send("milo", &inbox, "done").await;
+    assert_eq!(mesh.summaries("nora").await, ["done"]);
 }
 
 // spec: docs/sessions/L1-sessions#id-credential

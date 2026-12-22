@@ -1,11 +1,20 @@
 //! Client commands: the node's tools and operator endpoints, over HTTP.
 
+mod process;
+mod publish;
+pub mod run;
+
 use std::{path::PathBuf, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use relay::node::token_path;
 use serde_json::{Map, Value, json};
+
+/// The node understood the call and said no; trying again will not help.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Refused(String);
 
 const PROTOCOL: &str = "2026-07-28";
 
@@ -78,6 +87,8 @@ pub enum Command {
         #[arg(long, value_parser = humantime::parse_duration)]
         timeout: Duration,
     },
+    /// List jobs started with `relay run`, or show one with its output.
+    Jobs { job: Option<String> },
     /// Manage tokens.
     #[command(subcommand)]
     Token(Token),
@@ -200,7 +211,11 @@ fn field(text: &str) -> Result<(String, Value), String> {
 
 impl Command {
     pub async fn run(self, target: Target, state_dir: PathBuf) -> Result<()> {
-        let client = Client { target, state_dir };
+        let client = Client {
+            target,
+            state_dir,
+            keep_deliveries: false,
+        };
         let result = match self {
             Self::Token(Token::Mint { node, read, write }) => {
                 let scope = json!({"read": read, "write": write});
@@ -228,6 +243,10 @@ impl Command {
                 client
                     .operator(|http, url| http.post(format!("{url}/api/gc")))
                     .await?
+            }
+            Self::Jobs { job } => {
+                let read = client.tool("state_observe", json!({"prefix": "jobs/"}));
+                run::jobs(read.await?, job.as_deref())?
             }
             session => {
                 let (tool, args) = session.tool();
@@ -318,8 +337,8 @@ impl Command {
             Self::Watch(Watch::Cancel { id }) => ("watch_set", json!({"cancel": [id]})),
             Self::Watch(Watch::List) => ("watch_observe", json!({})),
             Self::Wait { timeout } => ("wait", json!({"timeout_ms": timeout.as_millis() as u64})),
-            Self::Token(_) | Self::Log { .. } | Self::Gc => {
-                unreachable!("operator commands are not tools")
+            Self::Jobs { .. } | Self::Token(_) | Self::Log { .. } | Self::Gc => {
+                unreachable!("these do more than call a tool")
             }
         }
     }
@@ -328,9 +347,25 @@ impl Command {
 struct Client {
     target: Target,
     state_dir: PathBuf,
+    /// Leave deliveries for a client that can show them to the agent.
+    keep_deliveries: bool,
 }
 
 impl Client {
+    fn credential(&self) -> Result<&str> {
+        self.target
+            .session
+            .as_deref()
+            .context("RELAY_SESSION is not set; run `relay join` and export its credential")
+    }
+
+    /// The id of the session with this credential.
+    async fn own_session(&self, credential: &str) -> Result<String> {
+        let joined = self.tool("join", json!({"credential": credential})).await?;
+        let session = joined["session"].as_str();
+        Ok(session.context("the node named no session")?.to_owned())
+    }
+
     fn token(&self) -> Result<String> {
         if let Some(token) = &self.target.token {
             return Ok(token.clone());
@@ -366,9 +401,8 @@ impl Client {
         // Without one, `join` binds the session to a throwaway value and the
         // credential it prints is used from then on.
         let connection = match &self.target.session {
-            Some(session) => session.clone(),
             None if tool == "join" => uuid::Uuid::new_v4().to_string(),
-            None => bail!("RELAY_SESSION is not set; run `relay join` and export its credential"),
+            _ => self.credential()?.to_owned(),
         };
         let mut request = reqwest::Client::new()
             .post(format!("{}/mcp", self.target.url))
@@ -393,10 +427,14 @@ impl Client {
         if tool == "join" && self.target.session.is_none() {
             request = request.bearer_auth(self.token()?);
         }
+        if self.keep_deliveries {
+            request = request.header(relay::mcp::DELIVERIES, relay::mcp::KEEP);
+        }
         let mut response = self.send(request).await?;
         let mut body = response["result"]["structuredContent"].take();
         if body.is_null() {
-            bail!("the node refused the call: {}", response["error"]);
+            let error = &response["error"];
+            return Err(Refused(format!("the node refused the call: {error}")).into());
         }
         if let Some(Value::Array(deliveries)) = body
             .as_object_mut()
@@ -412,7 +450,7 @@ impl Client {
 
 fn checked(body: Value) -> Result<Value> {
     match body["error"].as_str() {
-        Some(error) => bail!("{error}"),
+        Some(error) => Err(Refused(error.to_owned()).into()),
         None => Ok(body),
     }
 }

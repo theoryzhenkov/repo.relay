@@ -54,6 +54,14 @@ pub struct Events {
 #[serde(deny_unknown_fields)]
 pub struct Jobs {
     pub output_tail_bytes: usize,
+    #[serde(deserialize_with = "duration")]
+    pub publish_interval: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub publish_timeout: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub publish_retry: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub kill_grace: Duration,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -153,6 +161,10 @@ mod tests {
             "holds.pattern_max_product_states",
             "holds.context_max_bytes",
             "jobs.output_tail_bytes",
+            "jobs.publish_interval",
+            "jobs.publish_timeout",
+            "jobs.publish_retry",
+            "jobs.kill_grace",
             "retention.window",
             "node.reconnect_backoff_max",
             "sync.max_clock_skew",

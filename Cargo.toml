@@ -13,6 +13,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 hostname = "0.4"
 humantime = "2"
+libc = "0.2"
 regex-automata = { version = "0.4", features = ["dfa-build", "dfa-search"] }
 regex-syntax = "0.8"
 # rust-sdk PR #1489, the MCP Events extension, until it merges.

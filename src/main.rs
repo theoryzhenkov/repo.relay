@@ -48,16 +48,26 @@ enum Command {
         config: Option<PathBuf>,
     },
     #[command(flatten)]
+    Wrapper(cli::run::Wrapper),
+    #[command(flatten)]
     Client(cli::Command),
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
+    match cli.command {
+        // It handles signals and starts processes, before there are threads.
+        Command::Wrapper(wrapper) => wrapper.run(cli.target),
+        _ => serve_or_call(cli),
+    }
+}
+
+#[tokio::main]
+async fn serve_or_call(cli: Cli) -> Result<()> {
     let state_dir = match cli.state_dir {
         Some(dir) => dir,
         None => {
@@ -91,5 +101,6 @@ async fn main() -> Result<()> {
             hub.serve().await
         }
         Command::Client(command) => command.run(cli.target, state_dir).await,
+        Command::Wrapper(_) => unreachable!("handled in main"),
     }
 }

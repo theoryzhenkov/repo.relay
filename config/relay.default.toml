@@ -1,5 +1,5 @@
 # Default limits for relay. The binary embeds this file; an operator's file
-# (`relay node --config <path>`) overrides single keys. Unknown keys are rejected.
+# (`--config <path>` or RELAY_CONFIG) overrides single keys. Unknown keys are rejected.
 
 [sessions]
 # Sessions silent for longer than this are listed as inactive.
@@ -28,9 +28,22 @@ context_max_bytes = 500
 # a shorter interval has no effect.
 check_interval = "1s"
 
+# `relay run` reads these, not the node.
 [jobs]
 # How much of a job's output `relay run` publishes.
 output_tail_bytes = 4096
+# How often a running job's new output is published, and how long `relay run`
+# pauses before it tries an unreachable node again. The log keeps every published
+# version for `retention.window` on every machine: at "2s", a job that prints
+# constantly, such as a dev server, would add about 9 MB an hour.
+publish_interval = "10s"
+# Longest one attempt to publish waits for the node. `relay run --bg` returns
+# after it at the latest.
+publish_timeout = "2s"
+# How long after a job ended its end is still tried to be published.
+publish_retry = "10m"
+# How long `relay run --kill` leaves a job to end by itself before SIGKILL.
+kill_grace = "5s"
 
 [retention]
 # Change log entries, messages, and silent sessions older than this are pruned.

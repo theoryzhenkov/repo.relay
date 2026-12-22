@@ -91,6 +91,30 @@ async fn the_node_advertises_one_event_type_over_poll_and_push() {
     assert_eq!(events[0]["delivery"], json!(["poll", "push"]));
 }
 
+// spec: docs/interface/L1-interface#channel-keep
+#[tokio::test]
+async fn a_request_can_leave_deliveries_for_another_channel() {
+    let node = TestNode::start().await;
+    let nora = node.joined("nora").await;
+    let milo = node.joined("milo").await;
+    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    nora.ok("watch_set", json!({"create": [watch]})).await;
+    let set = json!({"key": "k", "value": 1, "summary": "news"});
+    milo.ok("state_set", set).await;
+    let keeping = async |tool: &str, args: Value| {
+        let call = json!({"name": tool, "arguments": args});
+        let request = nora.post("tools/call", call);
+        let request = request.header("relay-deliveries", "keep");
+        let response: Value = request.send().await.unwrap().json().await.unwrap();
+        response["result"]["structuredContent"].clone()
+    };
+    let kept = keeping("state_observe", json!({"key": "k"})).await;
+    assert_eq!(kept["values"][0]["value"], 1, "{kept}");
+    assert_eq!(kept.get("_deliveries"), None);
+    let waited = keeping("wait", json!({"timeout_ms": 0})).await;
+    assert_eq!(waited["_deliveries"][0]["summary"], "news", "{waited}");
+}
+
 async fn poll(client: &common::Client, cursor: Value) -> Value {
     let mut params = json!({"name": "relay.delivery"});
     if !cursor.is_null() {
@@ -164,6 +188,8 @@ async fn a_loopback_node_refuses_web_pages_and_foreign_hosts() {
 
 // spec: docs/security/L1-security#sec-no-exec
 // spec: docs/subscriptions/L1-subscriptions#queue-no-wake
+// spec: docs/jobs/L1-jobs#run-child
+// spec: docs/jobs/L1-jobs#run-optional
 #[test]
 fn the_node_has_no_code_that_starts_processes_or_calls_out() {
     let mut files = vec![std::path::PathBuf::from(concat!(
@@ -177,12 +203,19 @@ fn the_node_has_no_code_that_starts_processes_or_calls_out() {
                     .unwrap()
                     .map(|entry| entry.unwrap().path()),
             );
-        } else if !["main.rs", "cli.rs"]
-            .iter()
-            .any(|client| path.ends_with(client))
+        } else if ![
+            "src/main.rs",
+            "src/cli.rs",
+            "src/cli/run.rs",
+            "src/cli/process.rs",
+            "src/cli/publish.rs",
+        ]
+        .iter()
+        .any(|client| path.ends_with(client))
         {
             let source = std::fs::read_to_string(&path).unwrap();
-            for word in ["process::", "reqwest", "TcpStream"] {
+            // Without `jobs/` the node cannot tell a job from any other state.
+            for word in ["process::", "libc", "reqwest", "TcpStream", "jobs/"] {
                 // A node calls its hub, whose address only the operator sets.
                 if word == "reqwest" && path.ends_with("link.rs") {
                     assert_eq!(source.matches("reqwest::Client::builder").count(), 1);

@@ -1152,6 +1152,7 @@ dependencies = [
  "futures-util",
  "hostname",
  "humantime",
+ "libc",
  "regex-automata",
  "regex-syntax",
  "reqwest",
