@@ -95,57 +95,9 @@ jobs:
           path: dist/relay-*.tar.gz
           if-no-files-found: error
 
-  package-paseo-relay:
-    name: Package paseo-relay plugin
-    needs: verify-tag
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: adapters/paseo-relay/package-lock.json
-
-      - name: Verify paseo-relay typecheck
-        working-directory: adapters/paseo-relay
-        run: |
-          npm ci
-          npm run typecheck
-
-      - name: Create plugin tarball
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          mkdir -p dist
-          tar -C adapters/paseo-relay \
-            --exclude=node_modules \
-            --exclude=.gitignore \
-            -czf "dist/paseo-relay-${TAG}.tar.gz" \
-            paseo-plugin.json \
-            OVERVIEW.md \
-            package.json \
-            package-lock.json \
-            tsconfig.json \
-            index.client.tsx \
-            index.server.ts \
-            client \
-            server \
-            shared
-
-      - name: Upload paseo-relay artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: paseo-relay-plugin
-          path: dist/paseo-relay-*.tar.gz
-          if-no-files-found: error
-
   publish-release:
     name: Publish GitHub Release
-    needs: [build-binary, package-paseo-relay]
+    needs: build-binary
     runs-on: ubuntu-latest
     permissions:
       contents: write

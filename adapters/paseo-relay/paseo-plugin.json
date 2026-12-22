@@ -1,9 +1,0 @@
-{
-  "id": "paseo-relay",
-  "name": "Relay Coordination Bridge",
-  "description": "Connects Paseo agents (Antigravity, Pi, Claude, Codex) to a local relay node and wakes sleeping agents on live messages, workspace conflicts, and background job completions.",
-  "media": [],
-  "requirements": {
-    "paseo": ">=0.21.5"
-  }
-}

@@ -8,9 +8,6 @@ result-*
 *.db
 *.db-wal
 *.db-shm
-node_modules/
-__pycache__/
-*.pyc
 .DS_Store
 Thumbs.db
 /.relay-dev/

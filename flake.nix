@@ -1,5 +1,5 @@
 {
-  description = "relay — harness- and orchestrator-agnostic multi-agent coordination daemon";
+  description = "relay — coordination service for coding agents";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -38,57 +38,21 @@
               # rmcp comes from git until rust-sdk PR #1489 merges.
               allowBuiltinFetchGit = true;
             };
+            # rustPlatform links libsqlite3-sys against the system library.
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.sqlite ];
-            # Integration tests bind localhost sockets and spawn /bin/sh; keep Nix sandbox check clean.
+            # Integration tests bind localhost sockets and start processes.
             cargoTestFlags = [ "--lib" ];
             meta = with pkgs.lib; {
-              description = "Harness- and orchestrator-agnostic agent coordination daemon";
+              description = "Coordination service for coding agents";
               license = licenses.mit;
               mainProgram = "relay";
             };
           };
-
-          antigravity-plugin = pkgs.runCommand "relay-antigravity-plugin" { } ''
-            mkdir -p "$out/hooks" "$out/rules"
-            cp ${./adapters/antigravity/plugin.json} "$out/plugin.json"
-            cp ${./adapters/antigravity/rules/AGENTS.md} "$out/rules/AGENTS.md"
-            install -m 0755 ${./adapters/antigravity/hooks/session-start.py} "$out/hooks/session-start.py"
-            install -m 0755 ${./adapters/antigravity/hooks/pre-invocation.py} "$out/hooks/pre-invocation.py"
-            install -m 0755 ${./adapters/antigravity/hooks/block-run-cmd.py} "$out/hooks/block-run-cmd.py"
-            install -m 0755 ${./adapters/antigravity/hooks/block-internal-subagents.py} "$out/hooks/block-internal-subagents.py"
-            substitute ${./adapters/antigravity/hooks.json} "$out/hooks.json" \
-              --replace-fail "python3 ./hooks/" "${pkgs.python3}/bin/python3 ./hooks/"
-          '';
-
-          paseo-plugin = pkgs.runCommand "relay-paseo-plugin" { } ''
-            mkdir -p "$out/client" "$out/server" "$out/shared"
-            cp ${./adapters/paseo-relay/paseo-plugin.json} "$out/paseo-plugin.json"
-            cp ${./adapters/paseo-relay/OVERVIEW.md} "$out/OVERVIEW.md"
-            cp ${./adapters/paseo-relay/package.json} "$out/package.json"
-            cp ${./adapters/paseo-relay/tsconfig.json} "$out/tsconfig.json"
-            cp ${./adapters/paseo-relay/index.client.tsx} "$out/index.client.tsx"
-            cp ${./adapters/paseo-relay/index.server.ts} "$out/index.server.ts"
-            cp ${./adapters/paseo-relay/client/wait-store.ts} "$out/client/wait-store.ts"
-            cp ${./adapters/paseo-relay/server/bridge.ts} "$out/server/bridge.ts"
-            cp ${./adapters/paseo-relay/server/transport.ts} "$out/server/transport.ts"
-            cp ${./adapters/paseo-relay/server/types.ts} "$out/server/types.ts"
-            cp ${./adapters/paseo-relay/shared/wait-state.ts} "$out/shared/wait-state.ts"
-          '';
-
-          pi-extension = pkgs.runCommand "relay-pi-extension" { } ''
-            mkdir -p "$out"
-            cp ${./adapters/pi/relay-extension.ts} "$out/relay-extension.ts"
-          '';
         in
         {
           default = relay;
-          inherit
-            relay
-            antigravity-plugin
-            paseo-plugin
-            pi-extension
-            ;
+          inherit relay;
         }
       );
 
@@ -119,24 +83,11 @@
           in
           {
             options.services.relay-hub = {
-              enable = lib.mkEnableOption "relay central coordination hub";
+              enable = lib.mkEnableOption "relay hub, which connects the nodes of several machines";
               bind = lib.mkOption {
                 type = lib.types.str;
                 default = "0.0.0.0:7420";
-              };
-              dbPath = lib.mkOption {
-                type = lib.types.path;
-                default = "/var/lib/relay-hub/hub.db";
-              };
-              tokenFile = lib.mkOption {
-                type = lib.types.nullOr lib.types.path;
-                default = null;
-                description = "Path to file containing RELAY_TOKEN bearer secret (required when binding to a non-loopback address unless allowUnauthenticated is true).";
-              };
-              allowUnauthenticated = lib.mkOption {
-                type = lib.types.bool;
-                default = false;
-                description = "Allow binding to a non-loopback address without tokenFile (insecure).";
+                description = "Address to listen on. Every request needs a node credential or token.";
               };
             };
 
@@ -151,16 +102,7 @@
                   StateDirectory = "relay-hub";
                   Restart = "always";
                   RestartSec = "2s";
-                  ExecStart = pkgs.writeShellScript "relay-hub-start" ''
-                    set -euo pipefail
-                    ${lib.optionalString (cfg.tokenFile != null) ''
-                      export RELAY_TOKEN="$(cat ${lib.escapeShellArg (toString cfg.tokenFile)})"
-                    ''}
-                    exec ${lib.getExe pkg} hub \
-                      --bind ${lib.escapeShellArg cfg.bind} \
-                      --db ${lib.escapeShellArg (toString cfg.dbPath)} \
-                      ${lib.optionalString cfg.allowUnauthenticated "--allow-unauthenticated"}
-                  '';
+                  ExecStart = "${lib.getExe pkg} --state-dir %S/relay-hub hub --bind ${lib.escapeShellArg cfg.bind}";
                 };
               };
             };
@@ -179,25 +121,34 @@
           in
           {
             options.services.relay-node = {
-              enable = lib.mkEnableOption "relay local node daemon";
+              enable = lib.mkEnableOption "relay node, which serves this machine's agents";
               user = lib.mkOption {
                 type = lib.types.str;
+                description = "User whose agents the node serves; its state lives in their ~/.local/state/relay.";
               };
               bind = lib.mkOption {
                 type = lib.types.str;
                 default = "127.0.0.1:7421";
               };
               hubUrl = lib.mkOption {
-                type = lib.types.str;
-                description = "Remote hub URL, e.g. http://hub-host:7420";
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "Hub to connect to, e.g. http://hub-host:7420. Without one the node works alone.";
               };
-              tokenFile = lib.mkOption {
+              credentialFile = lib.mkOption {
                 type = lib.types.nullOr lib.types.path;
                 default = null;
+                description = "File holding this node's credential, minted at the hub with `relay token mint --node`.";
               };
             };
 
             config = lib.mkIf cfg.enable {
+              assertions = [
+                {
+                  assertion = (cfg.hubUrl == null) == (cfg.credentialFile == null);
+                  message = "services.relay-node: set hubUrl and credentialFile together";
+                }
+              ];
               systemd.services.relay-node = {
                 description = "Relay local agent node";
                 after = [ "network-online.target" ];
@@ -209,12 +160,11 @@
                   RestartSec = "2s";
                   ExecStart = pkgs.writeShellScript "relay-node-start" ''
                     set -euo pipefail
-                    ${lib.optionalString (cfg.tokenFile != null) ''
-                      export RELAY_TOKEN="$(cat ${lib.escapeShellArg (toString cfg.tokenFile)})"
+                    ${lib.optionalString (cfg.hubUrl != null) ''
+                      RELAY_NODE_CREDENTIAL="$(cat ${lib.escapeShellArg (toString cfg.credentialFile)})"
+                      export RELAY_NODE_CREDENTIAL RELAY_HUB=${lib.escapeShellArg cfg.hubUrl}
                     ''}
-                    exec ${lib.getExe pkg} node \
-                      --bind ${lib.escapeShellArg cfg.bind} \
-                      --hub ${lib.escapeShellArg cfg.hubUrl}
+                    exec ${lib.getExe pkg} node --bind ${lib.escapeShellArg cfg.bind}
                   '';
                 };
               };
