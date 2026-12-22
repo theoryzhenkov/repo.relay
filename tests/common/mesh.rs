@@ -141,7 +141,7 @@ impl Mesh {
     /// Starts a session whose token has only this scope.
     pub async fn join_scoped(&self, connection: &str, read: &[&str], write: &[&str]) -> String {
         let scope = serde_json::from_value(json!({"read": read, "write": write})).unwrap();
-        let token = self.store.mint(Some(&self.token), scope).unwrap();
+        let token = self.store.mint(Some(&self.token), scope).unwrap().secret;
         let joined = self.ok(connection, "join", json!({"token": token})).await;
         joined["session"].as_str().unwrap().to_owned()
     }
@@ -202,6 +202,8 @@ impl Mesh {
 pub struct Wire {
     pub hub: Arc<Store>,
     pub credential: String,
+    /// The credential's id at the hub.
+    pub id: String,
     pub up: Arc<AtomicBool>,
     /// Loses the answers to exchanges the hub has acted on.
     pub deaf: Arc<AtomicBool>,
@@ -262,7 +264,8 @@ impl std::ops::Deref for Member {
 impl Member {
     pub fn new(hub: &Mesh, read: &[&str], write: &[&str]) -> Self {
         let scope: Scope = serde_json::from_value(json!({"read": read, "write": write})).unwrap();
-        let credential = hub.store.mint_node(Some(&hub.token), scope).unwrap();
+        let minted = hub.store.mint_node(Some(&hub.token), scope).unwrap();
+        let credential = minted.secret;
         let (upstream, asks) = Upstream::new(credential_scope(&credential).unwrap());
         let mesh = Mesh::open_in(TempDir::new().unwrap(), |store| store.behind(upstream));
         mesh.set_clock(hub);
@@ -273,6 +276,7 @@ impl Member {
             wire: Wire {
                 hub: hub.store.clone(),
                 credential,
+                id: minted.id,
                 up: Arc::new(AtomicBool::new(true)),
                 deaf: Arc::default(),
                 twice: Arc::default(),

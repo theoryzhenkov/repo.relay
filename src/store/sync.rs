@@ -8,9 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Entry, Error, Result, Scope, Store, Tx, hash, holds::own_handle, watches::Watch, within,
-};
+use super::{Entry, Error, Result, Scope, Store, Tx, holds::own_handle, watches::Watch, within};
 use crate::{pattern::Pattern, rev};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -104,7 +102,7 @@ struct Page {
 
 /// Creates a node credential. It names its scope so that the node can keep to
 /// it before it ever reaches the hub; the hub goes by its own record.
-fn credential(scope: &Scope) -> Result<String> {
+pub(super) fn credential(scope: &Scope) -> Result<String> {
     let scope: String = serde_json::to_string(scope)?
         .bytes()
         .map(|byte| format!("{byte:02x}"))
@@ -124,20 +122,7 @@ pub fn credential_scope(credential: &str) -> Option<Scope> {
 }
 
 impl Store {
-    pub fn mint_node(&self, token: Option<&str>, scope: Scope) -> Result<String> {
-        self.transact(|tx| {
-            let own = tx.token_scope(token)?;
-            tx.require_narrower(&own, &scope)?;
-            let credential = credential(&scope)?;
-            tx.db.execute(
-                "INSERT INTO nodes (hash, scope) VALUES (?, ?)",
-                [&hash(&credential), &serde_json::to_string(&scope)?],
-            )?;
-            Ok(credential)
-        })
-    }
-
-    /// Refuses a credential the hub did not issue.
+    /// Refuses a credential the hub did not issue or has revoked.
     pub fn authenticate(&self, credential: Option<&str>) -> Result<()> {
         self.transact(|tx| tx.node(credential).map(|_| ()))
     }
@@ -195,18 +180,6 @@ impl Store {
 }
 
 impl Tx<'_> {
-    fn node(&self, credential: Option<&str>) -> Result<(String, Scope)> {
-        let hash = hash(credential.unwrap_or_default());
-        let scope: String = self
-            .db
-            .query_row("SELECT scope FROM nodes WHERE hash = ?", [&hash], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .ok_or_else(|| Error::Refused("unknown node credential".into()))?;
-        Ok((hash, serde_json::from_str(&scope)?))
-    }
-
     fn serve(&mut self, node: &str, scope: &Scope, request: &Request) -> Result<Reply> {
         let mut reply = Reply {
             hub: self.meta("node")?,
@@ -348,18 +321,26 @@ impl Tx<'_> {
     /// look like a repeat.
     fn foreign(&self, node: &str, entry: &Entry) -> Result<Option<String>> {
         let id = rev::node(&entry.rev);
-        let taken: bool = self.db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM origins WHERE id = ?1 AND node != ?2)
-             OR EXISTS (SELECT 1 FROM meta WHERE node = ?1)",
-            [id, node],
-            |row| row.get(0),
-        )?;
-        Ok(taken.then(|| {
-            format!(
+        let owner_revoked: Option<bool> = self
+            .db
+            .query_row(
+                "SELECT revoked FROM origins JOIN tokens ON tokens.id = origins.node
+                 WHERE origins.id = ?1 AND origins.node != ?2
+                 UNION ALL SELECT 0 FROM meta WHERE node = ?1",
+                [id, node],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(owner_revoked.map(|revoked| match revoked {
+            false => format!(
                 "node id `{id}` belongs to another node credential; start this node with \
                  the credential its state directory was first used with, or with a new \
                  state directory"
-            )
+            ),
+            true => format!(
+                "node id `{id}` belongs to a node credential that was revoked; start this \
+                 node with a new state directory"
+            ),
         }))
     }
 

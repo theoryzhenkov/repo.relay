@@ -10,11 +10,11 @@ use std::{
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{Path as UrlPath, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -139,7 +139,8 @@ async fn open(
 
 fn operator_routes() -> Router<Arc<Store>> {
     Router::new()
-        .route("/api/token", post(mint))
+        .route("/api/token", post(mint).get(tokens))
+        .route("/api/token/{id}", delete(revoke))
         .route("/api/log", get(log))
         .route("/api/gc", post(gc))
 }
@@ -221,7 +222,7 @@ async fn mint(
     answer(
         store
             .mint(mcp::bearer(&headers), scope)
-            .map(|token| json!({"token": token})),
+            .map(|minted| json!({"id": minted.id, "token": minted.secret})),
     )
 }
 
@@ -233,8 +234,20 @@ async fn mint_node(
     answer(
         store
             .mint_node(mcp::bearer(&headers), scope)
-            .map(|credential| json!({"credential": credential})),
+            .map(|minted| json!({"id": minted.id, "credential": minted.secret})),
     )
+}
+
+async fn tokens(State(store): State<Arc<Store>>, headers: HeaderMap) -> Response {
+    answer(store.tokens(mcp::bearer(&headers)))
+}
+
+async fn revoke(
+    State(store): State<Arc<Store>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    answer(store.revoke(mcp::bearer(&headers), &id))
 }
 
 /// Reads the body only once the node has shown its credential. Its size has no

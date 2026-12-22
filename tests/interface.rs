@@ -296,6 +296,13 @@ async fn the_cli_acts_as_its_session_and_prints_deliveries_to_stderr() {
     let (log, _) = run(None, &["log", "--since", "0", "--token", token]);
     let entries = log["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1, "{log}");
+    let id = minted["id"].as_str().unwrap();
+    let (tokens, _) = run(None, &["token", "list"]);
+    assert_eq!(tokens["tokens"][1]["id"], id, "{tokens}");
+    let (revoked, _) = run(None, &["token", "revoke", id]);
+    assert_eq!(revoked, json!({"revoked": [id], "ended": []}));
+    let (ok, _, stderr) = relay(&node, None, &["log", "--since", "0", "--token", token]);
+    assert!(!ok && stderr.contains("this token was revoked"), "{stderr}");
     run(None, &["gc"]);
     run(nora, &["leave"]);
     let (ok, _, stderr) = relay(&node, nora, &["sessions"]);

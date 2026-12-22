@@ -66,16 +66,20 @@ CREATE INDEX IF NOT EXISTS current_ended ON current (rev) WHERE ended;
 
 -- The tables below belong to this store alone and are not in the change log.
 
+-- Tokens, and the node credentials a hub accepts. Revoked ones stay, so that
+-- whoever still uses one is told, and nobody else takes over its node ids.
 CREATE TABLE IF NOT EXISTS tokens (
-  hash TEXT PRIMARY KEY,
-  scope TEXT NOT NULL
+  id TEXT PRIMARY KEY,
+  hash TEXT NOT NULL UNIQUE,
+  -- The newest 'mesh' token is the one in the state directory.
+  kind TEXT NOT NULL CHECK (kind IN ('mesh', 'token', 'node')),
+  scope TEXT NOT NULL,
+  -- The token that minted it.
+  parent TEXT,
+  minted_at INTEGER NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0
 );
-
--- Node credentials a hub accepts.
-CREATE TABLE IF NOT EXISTS nodes (
-  hash TEXT PRIMARY KEY,
-  scope TEXT NOT NULL
-);
+CREATE INDEX IF NOT EXISTS tokens_parent ON tokens (parent);
 
 -- The node credential that first used each node id in a revision, at a hub.
 -- Kept for good: a forgotten id could be taken over by another node.
@@ -91,11 +95,13 @@ CREATE TABLE IF NOT EXISTS homes (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS homes_at ON homes (at);
+CREATE INDEX IF NOT EXISTS homes_node ON homes (node);
 
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
-  -- NULL for a session of another node.
+  -- NULL for a session of another node, and so is the token it joined with.
   scope TEXT,
+  token TEXT,
   last_seen INTEGER NOT NULL,
   -- Highest delivery handed out to the session.
   seen INTEGER NOT NULL DEFAULT 0,

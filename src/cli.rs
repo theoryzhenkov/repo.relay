@@ -180,6 +180,13 @@ pub enum Token {
         #[arg(long)]
         write: Vec<String>,
     },
+    /// List the tokens and node credentials minted with this token, or all with the mesh token.
+    List,
+    /// End a token or node credential, everything minted with it, and their sessions.
+    Revoke {
+        /// Its id, as shown by `token list`.
+        id: String,
+    },
 }
 
 fn value(text: &str) -> Value {
@@ -200,6 +207,16 @@ impl Command {
                 let kind = if node { "node" } else { "token" };
                 client
                     .operator(|http, url| http.post(format!("{url}/api/{kind}")).json(&scope))
+                    .await?
+            }
+            Self::Token(Token::List) => {
+                client
+                    .operator(|http, url| http.get(format!("{url}/api/token")))
+                    .await?
+            }
+            Self::Token(Token::Revoke { id }) => {
+                client
+                    .operator(|http, url| http.delete(format!("{url}/api/token/{id}")))
                     .await?
             }
             Self::Log { since } => {

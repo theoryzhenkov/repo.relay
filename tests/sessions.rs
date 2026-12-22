@@ -310,7 +310,8 @@ async fn a_token_mints_only_narrower_tokens() {
     let mesh = Mesh::new();
     let mint = |token: &str, read: &str| {
         let scope = serde_json::from_value(json!({"read": [read]})).unwrap();
-        mesh.store.mint(Some(token), scope)
+        let minted = mesh.store.mint(Some(token), scope);
+        minted.map(|minted| minted.secret)
     };
     let narrow = mint(&mesh.token, "state/a.*").unwrap();
     let narrower = mint(&narrow, "state/a[0-9]").unwrap();
@@ -410,4 +411,149 @@ async fn everything_survives_reopening_the_store() {
     let wait = relay::mcp::call(&store, Some("nora"), None, "wait", json!({"timeout_ms": 0}));
     let wait = wait.await.unwrap().structured_content.unwrap();
     assert_eq!(wait["_deliveries"][0]["key"], "k");
+}
+
+/// The ids a token lists.
+fn listed(mesh: &Mesh, token: &str) -> Vec<String> {
+    let tokens = mesh.store.tokens(Some(token)).unwrap();
+    let tokens = tokens["tokens"].as_array().unwrap().iter();
+    tokens
+        .map(|token| token["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// spec: docs/sessions/L1-sessions#token-list
+// spec: docs/sessions/L1-sessions#token-reach
+#[tokio::test]
+async fn a_token_lists_and_revokes_only_what_it_minted() {
+    let mesh = Mesh::new();
+    let scope = || serde_json::from_value(json!({"read": ["state/a"], "write": []})).unwrap();
+    let mint = |by: &str| mesh.store.mint(Some(by), scope()).unwrap();
+    let (parent, sibling) = (mint(&mesh.token), mint(&mesh.token));
+    let child = mint(&parent.secret);
+    let node = mesh.store.mint_node(Some(&child.secret), scope()).unwrap();
+
+    let all = mesh.store.tokens(Some(&mesh.token)).unwrap();
+    let kinds: Vec<_> = all["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| &it["kind"])
+        .collect();
+    assert_eq!(kinds, ["mesh", "token", "token", "token", "node"]);
+    let shown = &all["tokens"][4];
+    assert_eq!(shown["id"], *node.id);
+    assert_eq!(shown["scope"], json!({"read": ["state/a"], "write": []}));
+    assert_eq!(shown["minted_at"], "2027-01-15T08:00:00.000Z");
+    for secret in [
+        &mesh.token,
+        &parent.secret,
+        &sibling.secret,
+        &child.secret,
+        &node.secret,
+    ] {
+        assert!(!all.to_string().contains(&**secret));
+    }
+
+    assert_eq!(listed(&mesh, &parent.secret), [&*child.id, &*node.id]);
+    assert_eq!(listed(&mesh, &child.secret), [&*node.id]);
+    assert!(listed(&mesh, &sibling.secret).is_empty());
+    let own = all["tokens"][0]["id"].as_str().unwrap();
+    for id in [&*sibling.id, &*parent.id, own, "unknown"] {
+        let refused = mesh.store.revoke(Some(&parent.secret), id).unwrap_err();
+        assert!(refused.to_string().contains("minted no"), "{refused}");
+    }
+    assert!(mesh.store.tokens(Some(&node.secret)).is_err());
+    mesh.store.revoke(Some(&parent.secret), &node.id).unwrap();
+    assert_eq!(listed(&mesh, &parent.secret), [&*child.id]);
+    assert!(mesh.store.revoke(Some(&mesh.token), &node.id).is_err());
+}
+
+// spec: docs/sessions/L1-sessions#token-revoke
+// spec: docs/sessions/L1-sessions#token-revoke-minted
+// spec: docs/security/L1-security#sec-revoke
+#[tokio::test]
+async fn a_revoked_token_and_all_it_minted_end_at_once() {
+    let mesh = Mesh::new();
+    mesh.join("other").await;
+    let mint = |by: &str| {
+        mesh.store
+            .mint(Some(by), relay::store::Scope::mesh())
+            .unwrap()
+    };
+    let parent = mint(&mesh.token);
+    let child = mint(&parent.secret);
+    let mut credentials = Vec::new();
+    for (name, token) in [("a", &parent), ("b", &child)] {
+        let joined = mesh.ok(name, "join", json!({"token": token.secret})).await;
+        credentials.push(joined["credential"].clone());
+        mesh.hold(name, "file:a").await;
+        mesh.set(name, name, json!(1)).await;
+    }
+
+    let store = mesh.store.clone();
+    let day = std::time::Duration::from_secs(86_400);
+    let waiting = tokio::spawn(async move { store.wait(Some("b"), day).await });
+    tokio::task::yield_now().await;
+    let revoked = mesh.store.revoke(Some(&mesh.token), &parent.id).unwrap();
+    assert_eq!(revoked["revoked"], json!([parent.id, child.id]));
+    assert_eq!(revoked["ended"].as_array().unwrap().len(), 2);
+    let soon = std::time::Duration::from_secs(5);
+    let waited = tokio::time::timeout(soon, waiting)
+        .await
+        .expect("the wait ends");
+    assert!(waited.unwrap().result.is_err());
+
+    for (name, token) in [("a", &parent), ("b", &child)] {
+        mesh.refused(name, "session_observe", json!({})).await;
+        let told = mesh
+            .refused("new", "join", json!({"token": token.secret}))
+            .await;
+        assert!(told.contains("was revoked"), "{told}");
+        let secret = Some(&*token.secret);
+        assert!(mesh.store.mint(secret, Default::default()).is_err());
+        assert!(mesh.store.mint_node(secret, Default::default()).is_err());
+        assert!(mesh.store.log(secret, 0).is_err());
+        assert!(mesh.store.gc(secret).is_err());
+        assert!(mesh.store.tokens(secret).is_err());
+        assert!(mesh.store.revoke(secret, &child.id).is_err());
+    }
+    for credential in credentials {
+        mesh.refused("new", "join", json!({"credential": credential}))
+            .await;
+    }
+    let holds = mesh
+        .ok("other", "hold_observe", json!({"pattern": "file:a"}))
+        .await;
+    assert_eq!(holds["holds"], json!([]));
+    let sessions = mesh.ok("other", "session_observe", json!({})).await;
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(mesh.value("other", "a").await, 1);
+}
+
+// spec: docs/sessions/L1-sessions#token-own-mesh
+#[tokio::test]
+async fn the_mesh_token_is_replaced_before_it_is_revoked() {
+    let mesh = Mesh::new();
+    let child = mesh
+        .store
+        .mint(Some(&mesh.token), Default::default())
+        .unwrap();
+    let first = listed(&mesh, &mesh.token)[0].clone();
+    let refused = mesh
+        .store
+        .revoke(Some(&mesh.token), &first)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("delete the `token` file"), "{refused}");
+
+    // What a restart without the file does.
+    let new = mesh.store.mint_mesh().unwrap();
+    let second = listed(&mesh, &new)[2].clone();
+    // The earlier token has lost its reach over the rest, and its successor.
+    assert_eq!(listed(&mesh, &mesh.token), [&*child.id]);
+    assert!(mesh.store.revoke(Some(&mesh.token), &second).is_err());
+    let revoked = mesh.store.revoke(Some(&new), &first).unwrap();
+    assert_eq!(revoked["revoked"], json!([first, child.id]));
+    assert_eq!(listed(&mesh, &new), [second]);
 }

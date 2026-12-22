@@ -11,6 +11,7 @@ mod retention;
 mod sessions;
 mod state;
 mod sync;
+mod tokens;
 mod watches;
 
 use std::{collections::HashMap, path::Path, sync::Arc, sync::Mutex};
@@ -30,6 +31,7 @@ pub use messages::{Kind, Send};
 pub use sessions::{Join, Scope, Session};
 pub use state::StateSet;
 pub use sync::{Absorbed, Cas, Reply, Request, Verdict, credential_scope};
+pub use tokens::Minted;
 pub use watches::{Collection, Mode, NewWatch, WatchSet};
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -304,7 +306,7 @@ impl Store {
     pub fn log(&self, token: Option<&str>, since: i64) -> Result<Value> {
         let complete = self.is_complete();
         self.transact(|tx| {
-            let scope = tx.token_scope(token)?;
+            let (_, scope) = tx.token(token)?;
             let mut entries = tx.entries("FROM log WHERE pos > ? ORDER BY pos", [since])?;
             let mut readable = Vec::new();
             for entry in entries.drain(..) {
@@ -322,21 +324,9 @@ impl Store {
     /// Prunes now instead of at the next request.
     pub fn gc(&self, token: Option<&str>) -> Result<Value> {
         self.transact(|tx| {
-            tx.token_scope(token)?;
+            tx.token(token)?;
             Ok(json!({"pos": tx.head()?, "pruned_pos": tx.pruned_pos()?}))
         })
-    }
-
-    pub fn mint(&self, token: Option<&str>, scope: Scope) -> Result<String> {
-        self.transact(|tx| {
-            let own = tx.token_scope(token)?;
-            tx.mint(&own, &scope)
-        })
-    }
-
-    /// Creates a token that can read and write everything.
-    pub fn mint_mesh(&self) -> Result<String> {
-        self.transact(|tx| tx.mint(&Scope::mesh(), &Scope::mesh()))
     }
 }
 

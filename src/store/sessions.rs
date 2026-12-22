@@ -71,11 +71,11 @@ impl Tx<'_> {
         let (id, resumed) = match existing {
             Some(session) => (session.id, true),
             None => {
-                let scope = self.token_scope(args.token.as_deref().or(connection_token))?;
+                let (token, scope) = self.token(args.token.as_deref().or(connection_token))?;
                 let id = Uuid::new_v4().simple().to_string()[..12].to_owned();
                 self.db.execute(
-                    "INSERT INTO sessions (id, scope, last_seen) VALUES (?, ?, ?)",
-                    params![id, serde_json::to_string(&scope)?, self.now],
+                    "INSERT INTO sessions (id, scope, token, last_seen) VALUES (?, ?, ?, ?)",
+                    params![id, serde_json::to_string(&scope)?, token, self.now],
                 )?;
                 (id, false)
             }
@@ -264,30 +264,6 @@ impl Tx<'_> {
             params![self.now, id],
         )?;
         Ok(())
-    }
-
-    pub(super) fn token_scope(&self, token: Option<&str>) -> Result<Scope> {
-        let token = token.ok_or_else(|| Error::Refused("a token is required".into()))?;
-        let scope: String = self
-            .db
-            .query_row(
-                "SELECT scope FROM tokens WHERE hash = ?",
-                [hash(token)],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| Error::Refused("unknown token".into()))?;
-        Ok(serde_json::from_str(&scope)?)
-    }
-
-    pub(super) fn mint(&mut self, own: &Scope, scope: &Scope) -> Result<String> {
-        self.require_narrower(own, scope)?;
-        let token = secret();
-        self.db.execute(
-            "INSERT INTO tokens (hash, scope) VALUES (?, ?)",
-            [&hash(&token), &serde_json::to_string(scope)?],
-        )?;
-        Ok(token)
     }
 
     /// Refuses a scope that reaches beyond that of the token minting it.

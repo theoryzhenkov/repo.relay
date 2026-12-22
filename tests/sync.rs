@@ -626,6 +626,118 @@ async fn a_state_directory_stays_with_its_first_credential() {
     );
 }
 
+// spec: docs/topology/L1-topology#node-revoke
+// spec: docs/topology/L1-topology#node-revoke-sessions
+#[tokio::test(start_paused = true)]
+async fn a_revoked_node_works_on_alone_and_its_sessions_end_elsewhere() {
+    let hub = Mesh::new();
+    let (lost, other) = (Member::joined(&hub).await, Member::joined(&hub).await);
+    let session = lost.join("me").await;
+    lost.hold("me", "file:a").await;
+    lost.set("me", "k", json!("written before")).await;
+    other.settle().await;
+    let holders = async |node: &Member| {
+        let args = json!({"pattern": "file:a"});
+        let held = node.ok("me", "hold_observe", args).await;
+        held["holds"].as_array().unwrap().len()
+    };
+    assert_eq!(holders(&other).await, 1);
+    let watch = json!({"collection": "hold", "pattern": "file:a", "mode": "stream"});
+    other.watch("me", watch).await;
+
+    let revoked = hub.store.revoke(Some(&hub.token), &lost.wire.id).unwrap();
+    assert_eq!(revoked["ended"], json!([session]));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(other.summaries("me").await, ["release"]);
+    assert_eq!(holders(&other).await, 0);
+    assert_eq!(other.value("me", "k").await, "written before");
+    let known = other.ok("me", "session_observe", json!({})).await;
+    assert!(!known.to_string().contains(&session), "{known}");
+
+    // The lost node keeps what it has and says what happened.
+    assert!(!lost.is_complete().await);
+    let refused = lost
+        .refused("me", "state_set", cas("k", json!(1), ""))
+        .await;
+    assert!(refused.contains("credential was revoked"), "{refused}");
+    lost.set("me", "k", json!("written after")).await;
+    lost.hold("me", "file:b").await;
+    assert_eq!(holders(&lost).await, 1);
+    let at_hub = hub.current();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(hub.current(), at_hub);
+}
+
+// spec: docs/topology/L1-topology#node-revoke
+#[tokio::test(start_paused = true)]
+async fn an_exchange_waiting_at_the_hub_ends_when_its_credential_is_revoked() {
+    let hub = Mesh::new();
+    // Without sessions, so that nothing is written when it ends.
+    let node = Member::wide(&hub);
+    node.sync();
+    let request = Request {
+        wait_ms: 3_600_000,
+        ..node.store.outgoing().unwrap()
+    };
+    let (store, credential) = (hub.store.clone(), node.wire.credential.clone());
+    let patience = Duration::from_secs(3_600);
+    let waiting =
+        tokio::spawn(async move { store.answer(Some(&credential), request, patience).await });
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished());
+    let start = tokio::time::Instant::now();
+    hub.store.revoke(Some(&hub.token), &node.wire.id).unwrap();
+    let error = waiting.await.unwrap().unwrap_err().to_string();
+    assert!(error.contains("credential was revoked"), "{error}");
+    assert_eq!(start.elapsed(), Duration::ZERO);
+}
+
+// spec: docs/topology/L1-topology#node-revoke-sessions
+// spec: docs/topology/L1-topology#node-id
+#[tokio::test]
+async fn a_new_credential_does_not_bring_back_a_revoked_node() {
+    let hub = Mesh::new();
+    let mut lost = Member::wide(&hub);
+    let session = lost.join("me").await;
+    lost.hold("me", "file:a").await;
+    lost.sync();
+    hub.store.revoke(Some(&hub.token), &lost.wire.id).unwrap();
+    let after = hub.current();
+
+    let new = Member::wide(&hub);
+    new.sync();
+    lost.wire = new.wire.clone();
+    lost.hold("me", "file:b").await;
+    let (_, reply) = lost.exchange();
+    let reason = reply.later.expect("refused");
+    assert!(reason.contains("was revoked"), "{reason}");
+    assert!(reason.contains("with a new state directory"), "{reason}");
+    assert_eq!((reply.taken, hub.current()), (0, after.clone()));
+    // Nor does sending the old session's entries under another node id.
+    let rev = rev::next("", 1_800_000_000_900, "0000000f");
+    let hold = Entry {
+        collection: "hold".into(),
+        data: json!({"action": "take", "session": session, "context": "c"}),
+        ..state_entry(&session, "file:a", json!(0), rev)
+    };
+    let request = Request {
+        entries: vec![hold],
+        ..new.store.outgoing().unwrap()
+    };
+    let credential = Some(new.wire.credential.as_str());
+    assert_eq!(
+        hub.store.serve(credential, &request).unwrap().refused.len(),
+        1
+    );
+    assert_eq!(hub.current(), after);
+
+    // A new state directory with the new credential is an ordinary node.
+    new.join("me").await;
+    new.hold("me", "file:a").await;
+    assert!(new.sync().is_empty());
+    assert!(hub.current().len() > after.len());
+}
+
 // spec: docs/topology/L1-topology#node-store
 // spec: docs/topology/L1-topology#hub-forward
 #[tokio::test]
