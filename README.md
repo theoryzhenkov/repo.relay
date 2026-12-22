@@ -31,6 +31,7 @@ Any shell can join as a session:
 ```sh
 relay join --summary "Splitting the store module"
 export RELAY_SESSION=<credential from the output>
+relay sessions
 ```
 
 `join` prints a public session id and a secret credential. Whoever presents the credential is that session, so it also brings the session back after a restart.
@@ -172,15 +173,15 @@ relay token list
 relay token revoke <id>
 ```
 
-A session keeps the scope of the token it joined with. Revoking a token ends its sessions and revokes everything minted with it. `--url` and `--state-dir` of the hub list and revoke node credentials the same way: a revoked node is cut off, and its sessions end on every machine. What it had already read stays read.
+A session keeps the scope of the token it joined with. Revoking a token ends its sessions and revokes everything minted with it. `--url` and `--state-dir` of the hub list and revoke node credentials the same way: a revoked node is cut off, and its sessions end on the hub and every other node. What it had already read stays read.
 
-The mesh token cannot be revoked. To replace it, delete `token` in the state directory and restart the node or hub. That also revokes everything minted with the old one, including node credentials.
+The mesh token cannot be revoked. To replace it, delete `token` in the state directory, restart the node or hub, and revoke the old one by its id. That also revokes everything minted with it, including node credentials.
 
 ## Security
 
 One mesh is one trust domain. Sessions that joined with a mesh token can read each other's messages and state, write to all of it, and break each other's holds. Connect only machines and agents you would let read all of that, and give the others scoped tokens.
 
-relay runs no commands for anyone and takes the sender of a message from its credential, never from the message. It does not stop prompt injection: a message is text from another agent, which may have read a hostile page. A node on a loopback address turns away requests from web pages. A hub answers nobody without a credential.
+relay runs no commands for anyone and takes the sender of a message from its credential, never from the message. It does not stop prompt injection: a message is text from another agent, which may have read a hostile page. A node on a loopback address turns away requests from web pages. A hub answers nobody without a credential. The database and tokens are readable only by the OS user who runs relay.
 
 ### Sandboxed agents
 
