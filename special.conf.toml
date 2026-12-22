@@ -2,5 +2,3 @@ version = "0.2"
 root = "docs/README"
 paths = ["docs"]
 naming_order = ["lifecycle", "type", "scope"]
-# Describes the shipped v0.2 until docs/EPH-PLAN-L1-relay-v03 lands; not part of the spec tree.
-ignore = ["docs/architecture.md"]
