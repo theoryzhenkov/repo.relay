@@ -104,3 +104,32 @@ async fn serve_or_call(cli: Cli) -> Result<()> {
         Command::Wrapper(_) => unreachable!("handled in main"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::{Args, Command, CommandFactory};
+
+    /// clap merges arguments that share an id, so one named like a global
+    /// option would receive that option's value, even a credential.
+    #[test]
+    fn no_command_reuses_the_id_of_a_global_option() {
+        fn check(command: &Command, global: &[String]) {
+            for sub in command.get_subcommands() {
+                for arg in sub.get_arguments() {
+                    let id = arg.get_id().to_string();
+                    assert!(!global.contains(&id), "{} {id}", sub.get_name());
+                }
+                check(sub, global);
+            }
+        }
+        let cli = super::Cli::command();
+        let global: Vec<_> = cli
+            .get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .map(|arg| arg.get_id().to_string())
+            .collect();
+        let target = super::cli::Target::augment_args(Command::new("target"));
+        assert_eq!(global.len(), target.get_arguments().count() + 1);
+        check(&cli, &global);
+    }
+}

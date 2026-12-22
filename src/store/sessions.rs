@@ -8,6 +8,10 @@ use uuid::Uuid;
 
 use super::{Error, Result, Tx, hash, holds::own_handle, iso, secret};
 
+/// Like other errors about an id, it leaves the id out: the caller may have
+/// given a credential by mistake.
+const NO_SESSION: &str = "no such session";
+
 /// Patterns over `<collection>/<key>` that a token may read and write.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -152,7 +156,10 @@ impl Tx<'_> {
 
     pub fn session_observe(&mut self, me: &Session, id: Option<&str>) -> Result<Value> {
         if let Some(id) = id {
-            self.require_read(&me.scope, "session", id)?;
+            if !self.may_read(&me.scope, "session", id)? {
+                let error = "this session's token cannot read that session";
+                return Err(Error::Refused(error.into()));
+            }
             let mut session = self.describe(id)?;
             session["holds"] = self
                 .holds_of(id)?
@@ -177,10 +184,10 @@ impl Tx<'_> {
                 row.get(0)
             })
             .optional()?
-            .ok_or_else(|| Error::Refused(format!("no session `{id}`")))?;
+            .ok_or_else(|| Error::Refused(NO_SESSION.into()))?;
         let data = self.session_data(id)?;
         if data.is_null() {
-            return Err(Error::Refused(format!("no session `{id}`")));
+            return Err(Error::Refused(NO_SESSION.into()));
         }
         let silent = u128::from(self.now.saturating_sub(last_seen));
         Ok(json!({

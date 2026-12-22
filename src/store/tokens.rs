@@ -147,9 +147,10 @@ impl Tx<'_> {
             false => Vec::new(),
         };
         if revoked.is_empty() {
-            return Err(Error::Refused(format!(
-                "this token minted no `{id}` that could be revoked; see `relay token list`"
-            )));
+            return Err(Error::Refused(
+                "this token minted no such token that could be revoked; see `relay token list`"
+                    .into(),
+            ));
         }
         if id == mesh {
             return Err(Error::Refused(format!(

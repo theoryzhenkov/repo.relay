@@ -110,7 +110,7 @@ impl Tx<'_> {
     pub fn watch_set(&mut self, me: &Session, args: WatchSet) -> Result<Value> {
         for id in &args.cancel {
             if !self.watches_of(&me.id)?.iter().any(|watch| watch.id == *id) {
-                return Err(Error::Refused(format!("this session has no watch `{id}`")));
+                return Err(Error::Refused("this session has no such watch".into()));
             }
             self.write(
                 &me.id,

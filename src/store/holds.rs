@@ -119,8 +119,8 @@ impl Tx<'_> {
             .find(|hold| hold.key == target.pattern)
             .ok_or_else(|| {
                 Error::Refused(format!(
-                    "session `{}` holds no pattern `{}`",
-                    target.session, target.pattern
+                    "that session holds no pattern `{}`",
+                    target.pattern
                 ))
             })?;
         self.end_hold(&me.id, &target.session, &target.pattern, "break")?;

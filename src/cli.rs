@@ -48,7 +48,7 @@ pub enum Command {
     /// End the session.
     Leave,
     /// List sessions, or show one with its holds.
-    Sessions { session: Option<String> },
+    Sessions { id: Option<String> },
     /// Take, release, break, or list holds.
     #[command(subcommand)]
     Hold(Hold),
@@ -263,7 +263,7 @@ impl Command {
                 ("join", json!({"summary": summary, "status": status}))
             }
             Self::Leave => ("leave", json!({})),
-            Self::Sessions { session } => ("session_observe", json!({"session": session})),
+            Self::Sessions { id } => ("session_observe", json!({"session": id})),
             Self::Hold(Hold::Take { pattern, context }) => (
                 "hold_set",
                 json!({"take": [{"pattern": pattern, "context": context}]}),
@@ -387,6 +387,8 @@ impl Client {
         let response = request
             .send()
             .await
+            // The URL can hold an argument, and that can be a mistyped secret.
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("cannot reach the node at {}", self.target.url))?;
         let status = response.status();
         response

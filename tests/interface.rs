@@ -342,6 +342,111 @@ async fn the_cli_acts_as_its_session_and_prints_deliveries_to_stderr() {
     assert!(!ok && stderr.contains("not joined"), "{stderr}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_lists_sessions_and_shows_one_with_its_holds() {
+    let node = TestNode::start().await;
+    let run = |session: Option<&str>, args: &[&str]| {
+        let (ok, output, stderr) = relay(&node, session, args);
+        assert!(ok, "{args:?}: {stderr}");
+        output
+    };
+    let nora = run(None, &["join", "--summary", "nora"]);
+    let milo = run(None, &["join", "--summary", "milo"]);
+    let id = |joined: &Value| joined["session"].as_str().unwrap().to_owned();
+    let secret = nora["credential"].as_str().unwrap();
+
+    let all = run(Some(secret), &["sessions"]);
+    let listed: Vec<_> = all["sessions"].as_array().unwrap().iter().map(id).collect();
+    assert_eq!(listed, [id(&nora), id(&milo)]);
+    let one = run(Some(secret), &["sessions", &id(&milo)]);
+    assert_eq!(one["sessions"][0]["summary"], "milo", "{one}");
+    let own = format!("session:{}", id(&milo));
+    assert_eq!(one["sessions"][0]["holds"][0]["pattern"], json!(own));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_releases_breaks_and_cancels() {
+    let node = TestNode::start().await;
+    let run = |session: &str, args: &[&str]| {
+        let (ok, output, stderr) = relay(&node, Some(session), args);
+        assert!(ok, "{args:?}: {stderr}");
+        output
+    };
+    let join = || {
+        let (ok, joined, stderr) = relay(&node, None, &["join"]);
+        assert!(ok, "{stderr}");
+        let text = |name: &str| joined[name].as_str().unwrap().to_owned();
+        (text("credential"), text("session"))
+    };
+    let ((nora, nora_id), (milo, _)) = (join(), join());
+
+    run(&nora, &["hold", "take", "a", "--context", "c"]);
+    run(&nora, &["hold", "take", "b", "--context", "c"]);
+    let released = run(&nora, &["hold", "release", "a"]);
+    assert_eq!(released["released"], json!(["a"]));
+    let broken = run(&milo, &["hold", "break", &nora_id, "b"]);
+    assert_eq!(broken["broken"][0]["pattern"], "b");
+    let left = run(&milo, &["hold", "list", "--holder", &nora_id]);
+    assert_eq!(left["holds"].as_array().unwrap().len(), 1, "{left}");
+
+    run(&nora, &["state", "set", "k/1", "text", "--summary", "s"]);
+    let listed = run(&milo, &["state", "list", "k/"]);
+    assert_eq!(listed["values"][0]["value"], "text");
+    run(&nora, &["state", "delete", "k/1", "--summary", "s"]);
+    let listed = run(&milo, &["state", "list", "k/"]);
+    assert_eq!(listed["values"], json!([]));
+
+    let watch = ["watch", "add", "state", "k", "--mode", "stream"];
+    let created = run(&nora, &watch)["created"][0].clone();
+    let watches = run(&nora, &["watch", "list"]);
+    assert_eq!(watches["watches"].as_array().unwrap().len(), 1, "{watches}");
+    let canceled = run(&nora, &["watch", "cancel", created.as_str().unwrap()]);
+    assert_eq!(canceled["canceled"], json!([created]));
+
+    let to = format!("session:{nora_id}");
+    let ask = ["--kind", "ask", "--summary", "s", "question"];
+    let sent = run(&milo, &[&["send", "--to", &to][..], &ask].concat());
+    let thread = sent["thread"].as_str().unwrap();
+    let reply = ["--kind", "reply", "--summary", "s", "answer"];
+    run(&nora, &[&["send", "--thread", thread][..], &reply].concat());
+    let read = run(&milo, &["messages", "--thread", thread]);
+    assert_eq!(read["messages"][1]["body"], "answer", "{read}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn errors_never_repeat_a_credential() {
+    let node = TestNode::start().await;
+    let (_, joined, _) = relay(&node, None, &["join"]);
+    let nora = joined["credential"].as_str().unwrap();
+    let scope = ["token", "mint", "--read", "state/.*"];
+    let (_, minted, _) = relay(&node, None, &scope);
+    let token = minted["token"].as_str().unwrap();
+    let (_, joined, _) = relay(&node, None, &["join", "--token", token]);
+    let scoped = joined["credential"].as_str().unwrap();
+    // A credential of no session, and secrets given where an id belongs.
+    let unknown = "f".repeat(64);
+    for (session, args) in [
+        (Some(unknown.as_str()), &["sessions"][..]),
+        (Some(unknown.as_str()), &["join"]),
+        (Some(nora), &["sessions", nora]),
+        (Some(scoped), &["sessions", scoped]),
+        (Some(nora), &["hold", "break", nora, "a"]),
+        (Some(nora), &["watch", "cancel", nora]),
+        (None, &["token", "revoke", token]),
+        (None, &["token", "list", "--token", &unknown]),
+        (
+            None,
+            &["token", "revoke", token, "--url", "http://127.0.0.1:1"],
+        ),
+    ] {
+        let (ok, _, stderr) = relay(&node, session, args);
+        assert!(!ok, "{args:?}");
+        for secret in [nora, token, scoped, &unknown] {
+            assert!(!stderr.contains(secret), "{args:?}: {stderr}");
+        }
+    }
+}
+
 /// A README section, without line breaks.
 fn readme(section: &str) -> String {
     let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
