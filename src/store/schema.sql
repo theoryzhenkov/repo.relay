@@ -77,6 +77,13 @@ CREATE TABLE IF NOT EXISTS nodes (
   scope TEXT NOT NULL
 );
 
+-- The node credential that first used each node id in a revision, at a hub.
+-- Kept for good: a forgotten id could be taken over by another node.
+CREATE TABLE IF NOT EXISTS origins (
+  id TEXT PRIMARY KEY,
+  node TEXT NOT NULL
+);
+
 -- The node credential each session's entries come through, at a hub.
 CREATE TABLE IF NOT EXISTS homes (
   session TEXT PRIMARY KEY,

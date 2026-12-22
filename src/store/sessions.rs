@@ -314,7 +314,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(super) fn may_read(&mut self, scope: &Scope, collection: &str, key: &str) -> Result<bool> {
+    pub(crate) fn may_read(&mut self, scope: &Scope, collection: &str, key: &str) -> Result<bool> {
         let name = format!("{collection}/{key}");
         let node = match self.node_scope {
             Some(node) => self.stored(&node.read)?.matches(&name),

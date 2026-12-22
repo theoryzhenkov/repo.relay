@@ -41,6 +41,8 @@ pub struct Request {
 pub struct Cas {
     pub entry: Entry,
     pub expected_rev: String,
+    /// Whether the session writing it may read the key.
+    pub may_read: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -218,7 +220,10 @@ impl Tx<'_> {
             return Ok(reply);
         }
         for entry in &request.entries {
-            reply.later = self.too_early(entry);
+            reply.later = match self.too_early(entry) {
+                None => self.foreign(node, entry)?,
+                early => early,
+            };
             if reply.later.is_some() {
                 break;
             }
@@ -289,6 +294,10 @@ impl Tx<'_> {
         let checked = self.attempt(|tx| {
             tx.require_writable(node, scope, entry)?;
             tx.db.execute(
+                "INSERT INTO origins (id, node) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                [rev::node(&entry.rev), node],
+            )?;
+            tx.db.execute(
                 "INSERT INTO homes (session, node, at) VALUES (?1, ?2, ?3)
                  ON CONFLICT DO UPDATE SET at = ?3",
                 params![entry.actor, node, tx.now],
@@ -332,6 +341,26 @@ impl Tx<'_> {
                 humantime::format_duration(skew)
             )
         })
+    }
+
+    /// Why an entry's revision cannot come from this node, if its node id is
+    /// another's. Storing it could make the other's entry with that revision
+    /// look like a repeat.
+    fn foreign(&self, node: &str, entry: &Entry) -> Result<Option<String>> {
+        let id = rev::node(&entry.rev);
+        let taken: bool = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM origins WHERE id = ?1 AND node != ?2)
+             OR EXISTS (SELECT 1 FROM meta WHERE node = ?1)",
+            [id, node],
+            |row| row.get(0),
+        )?;
+        Ok(taken.then(|| {
+            format!(
+                "node id `{id}` belongs to another node credential; start this node with \
+                 the credential its state directory was first used with, or with a new \
+                 state directory"
+            )
+        }))
     }
 
     /// Refuses what no session joined through the node could have written. What
@@ -425,7 +454,11 @@ impl Tx<'_> {
         let Cas {
             entry,
             expected_rev,
+            may_read,
         } = cas;
+        if let Some(reason) = self.foreign(node, entry)? {
+            return Ok(Verdict::Refused(reason));
+        }
         // An exchange repeated after its answer was lost.
         if self.has(entry)? {
             return Ok(Verdict::Applied);
@@ -436,7 +469,14 @@ impl Tx<'_> {
         if entry.collection != "state" {
             return Ok(Verdict::Refused("only state has expected revisions".into()));
         }
-        match self.require_rev(&entry.key, expected_rev) {
+        // Scope first: the other answers tell what the key's revision is.
+        let checked = self
+            .require_writable(node, scope, entry)
+            .and_then(|()| self.may_read(scope, "state", &entry.key))
+            .and_then(|node_reads| {
+                self.require_rev(&entry.key, expected_rev, *may_read && node_reads)
+            });
+        match checked {
             Err(Error::Refused(reason)) => return Ok(Verdict::Refused(reason)),
             other => other?,
         }

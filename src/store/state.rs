@@ -28,7 +28,8 @@ impl Tx<'_> {
         let expected = args.expected_rev.clone();
         let entry = self.state_draft(me, args)?;
         if let Some(expected) = expected {
-            self.require_rev(&entry.key, &expected)?;
+            let may_read = self.may_read(&me.scope, "state", &entry.key)?;
+            self.require_rev(&entry.key, &expected, may_read)?;
         }
         self.appended = true;
         let entry = self.apply(entry)?;
@@ -54,11 +55,17 @@ impl Tx<'_> {
     }
 
     /// Refuses unless the key is at this revision, or does not exist if it is empty.
-    pub(super) fn require_rev(&self, key: &str, expected: &str) -> Result<()> {
+    /// Only a writer that may read the key learns its revision.
+    pub(super) fn require_rev(&self, key: &str, expected: &str, may_read: bool) -> Result<()> {
         let current = self.state(key)?.map_or(String::new(), |entry| entry.rev);
         if expected != current {
+            let found = if may_read {
+                format!("is at revision `{current}`, not `{expected}`")
+            } else {
+                format!("is not at revision `{expected}`")
+            };
             return Err(Error::Refused(format!(
-                "`{key}` is at revision `{current}`, not `{expected}`; nothing was written"
+                "`{key}` {found}; nothing was written"
             )));
         }
         Ok(())

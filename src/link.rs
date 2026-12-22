@@ -106,14 +106,15 @@ impl Store {
         else {
             return self.request(connection, |tx, me| tx.state_set(me, args));
         };
-        let decided = match self.begin(connection, |tx, me| tx.state_draft(me, args)) {
-            Ok(entry) => {
-                let cas = Cas {
-                    entry,
-                    expected_rev,
-                };
-                upstream.compare_and_set(cas).await
-            }
+        let decided = match self.begin(connection, |tx, me| {
+            let entry = tx.state_draft(me, args)?;
+            Ok(Cas {
+                may_read: tx.may_read(&me.scope, "state", &entry.key)?,
+                entry,
+                expected_rev,
+            })
+        }) {
+            Ok(cas) => upstream.compare_and_set(cas).await,
             Err(error) => Err(error),
         };
         self.request(connection, |_, _| {

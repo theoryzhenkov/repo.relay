@@ -197,6 +197,7 @@ async fn a_repeated_exchange_answers_a_compare_and_set_the_same() {
         cas: Some(Cas {
             entry,
             expected_rev: String::new(),
+            may_read: true,
         }),
         ..a.store.outgoing().unwrap()
     };
@@ -445,6 +446,184 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         reply.refused
     );
     assert_eq!(hub.current(), before);
+}
+
+fn ask(entry: Entry, expected_rev: &str) -> Option<Cas> {
+    Some(Cas {
+        entry,
+        expected_rev: expected_rev.into(),
+        may_read: true,
+    })
+}
+
+// spec: docs/topology/L1-topology#hub-cas-scope
+// spec: docs/state/L1-state#state-cas-read
+#[tokio::test]
+async fn a_compare_and_set_tells_a_node_nothing_beyond_its_scope() {
+    let hub = Mesh::new();
+    let wide = Member::wide(&hub);
+    wide.join("me").await;
+    let secret = wide.set("me", "secret", json!(1)).await;
+    let drop = wide.set("me", "drop/a", json!(1)).await;
+    wide.sync();
+    let narrow = Member::new(&hub, &["state/open"], &["state/drop/.*"]);
+    let me = narrow.join("me").await;
+    narrow.sync();
+
+    let refusal = |key: &str, expected: &str, ms: u64| {
+        let rev = rev::next("", ms, "0000000f");
+        let request = Request {
+            cas: ask(state_entry(&me, key, json!(2), rev), expected),
+            ..narrow.store.outgoing().unwrap()
+        };
+        let credential = Some(narrow.wire.credential.as_str());
+        match hub.store.serve(credential, &request).unwrap().cas {
+            Some(Verdict::Refused(reason)) => reason,
+            other => panic!("{key}: {other:?}"),
+        }
+    };
+    let late = 1_800_000_000_900;
+    // Guesses, the right revision, and one that would have to be stamped again.
+    for (expected, ms) in [("", late), ("x", late), (&*secret, late), (&*secret, 1)] {
+        let existing = refusal("secret", expected, ms);
+        assert!(existing.contains("cannot write"), "{existing}");
+        assert_eq!(
+            existing.replace("secret", "absent"),
+            refusal("absent", expected, ms)
+        );
+    }
+    let unread = refusal("drop/a", "x", late);
+    assert!(unread.contains("is not at revision `x`"), "{unread}");
+    assert!(!unread.contains(&drop), "{unread}");
+}
+
+// spec: docs/state/L1-state#state-cas-read
+#[tokio::test(start_paused = true)]
+async fn a_session_that_cannot_read_a_key_is_not_told_its_revision() {
+    let hub = Mesh::new();
+    let alone = Mesh::new();
+    alone.join("me").await;
+    let behind = Member::joined(&hub).await;
+    for node in [&alone, &*behind] {
+        let rev = node.set("me", "k", json!(1)).await;
+        node.join_scoped("writer", &["state/other"], &["state/.*"])
+            .await;
+        let told = node
+            .refused("me", "state_set", cas("k", json!(2), "x"))
+            .await;
+        assert!(told.contains(&rev), "{told}");
+        let untold = node
+            .refused("writer", "state_set", cas("k", json!(2), "x"))
+            .await;
+        assert!(untold.contains("nothing was written"), "{untold}");
+        assert!(!untold.contains(&rev), "{untold}");
+        node.ok("writer", "state_set", cas("k", json!(2), &rev))
+            .await;
+    }
+}
+
+// spec: docs/topology/L1-topology#node-id
+#[tokio::test]
+async fn a_node_cannot_use_up_the_revisions_of_another() {
+    let hub = Mesh::new();
+    let (victim, hostile) = (Member::wide(&hub), Member::wide(&hub));
+    let session = victim.join("me").await;
+    let me = hostile.join("me").await;
+    let used = victim.set("me", "k", json!(1)).await;
+    victim.sync();
+    hostile.sync();
+    let send = |from: &Member, entries: Vec<Entry>, cas: Option<Cas>| {
+        let request = Request {
+            entries,
+            cas,
+            ..from.store.outgoing().unwrap()
+        };
+        let credential = Some(from.wire.credential.as_str());
+        hub.store.serve(credential, &request).unwrap()
+    };
+    let refused = |reason: Option<String>| {
+        let reason = reason.expect("refused");
+        assert!(
+            reason.contains("belongs to another node credential"),
+            "{reason}"
+        );
+    };
+
+    let stamp = |ms: u64| rev::next("", 1_800_000_000_000 + ms, rev::node(&used));
+    let hub_id = hostile.exchange().1.hub;
+    let before = hub.current();
+    for rev in [
+        used.clone(),
+        stamp(500),
+        stamp(600),
+        rev::next("", 1_800_000_000_500, &hub_id),
+    ] {
+        let forged = state_entry(&me, "decoy", json!(0), rev);
+        let reply = send(&hostile, vec![forged.clone()], None);
+        assert_eq!(reply.taken, 0);
+        refused(reply.later);
+        match send(&hostile, vec![], ask(forged, "")).cas {
+            Some(Verdict::Refused(reason)) => refused(Some(reason)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(hub.current(), before);
+
+    // The victim then writes with the very revisions the other tried.
+    let plain = state_entry(&session, "plain", json!("real"), stamp(500));
+    assert_eq!(send(&victim, vec![plain], None).taken, 1);
+    let decided = state_entry(&session, "decided", json!("real"), stamp(600));
+    let reply = send(&victim, vec![], ask(decided, ""));
+    assert_eq!(reply.cas, Some(Verdict::Applied));
+    let stored = hub.current();
+    for key in ["state/plain", "state/decided"] {
+        let real = |value: &&String| value.starts_with(key) && value.contains("real");
+        assert_eq!(stored.iter().filter(real).count(), 1, "{key}");
+    }
+
+    // A reset state directory gives the same credential another id.
+    for (id, key) in [("0000000a", "one"), ("0000000b", "two")] {
+        let rev = rev::next("", 1_800_000_000_700, id);
+        let reply = send(&hostile, vec![state_entry(&me, key, json!(1), rev)], None);
+        assert_eq!((reply.taken, reply.refused.len()), (1, 0));
+    }
+}
+
+// spec: docs/topology/L1-topology#node-id
+// spec: docs/topology/L1-topology#sync-complete
+#[tokio::test(start_paused = true)]
+async fn a_state_directory_stays_with_its_first_credential() {
+    let hub = Mesh::new();
+    let mut node = Member::wide(&hub);
+    node.join("me").await;
+    node.sync();
+    let first = node.wire.credential.clone();
+    node.wire.credential = Member::wide(&hub).wire.credential.clone();
+    node.set("me", "k", json!(1)).await;
+    node.connect();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!node.is_complete().await);
+    let refused = node
+        .refused("me", "state_set", cas("j", json!(1), ""))
+        .await;
+    assert!(
+        refused.contains("or with a new state directory"),
+        "{refused}"
+    );
+    assert!(
+        !hub.current()
+            .iter()
+            .any(|value| value.starts_with("state/k"))
+    );
+
+    // With the earlier credential nothing written meanwhile is lost.
+    node.wire.credential = first;
+    assert!(node.sync().is_empty());
+    assert!(
+        hub.current()
+            .iter()
+            .any(|value| value.starts_with("state/k"))
+    );
 }
 
 // spec: docs/topology/L1-topology#node-store
