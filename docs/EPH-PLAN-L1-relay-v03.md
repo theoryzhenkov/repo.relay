@@ -11,7 +11,7 @@ depends:
   - docs/state/L1-state@aff621eda3b3
   - docs/messages/L1-messages@7c338d1be97a
   - docs/subscriptions/L1-subscriptions@cf0e173daaa4
-  - docs/interface/L1-interface@78cecf07ce09
+  - docs/interface/L1-interface@df6bfbf6b06b
   - docs/jobs/L1-jobs@aa0c8ff1a9f7
   - docs/topology/L1-topology@81718aae2ecb
   - docs/security/L1-security@18a5ffca692b
