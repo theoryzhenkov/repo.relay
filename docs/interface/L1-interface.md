@@ -63,4 +63,4 @@ A client that acts as a session but cannot show deliveries to its agent sends `R
 
 ## CLI {#cli}
 
-`relay hub` and `relay node` run the two roles; `relay node --hub` with `RELAY_NODE_CREDENTIAL` joins a node to a hub, and `token mint --node` against the hub creates that credential. Session commands (`join`, `send`, `state`, `hold`, `watch`, `wait`, `run`, `jobs`) act as the session in `RELAY_SESSION`. Operator commands (`token mint`, `token list`, `token revoke`, `log` to read the change log since a position, and `gc`) take a token and need no session.
+`relay hub` and `relay node` run the two roles; `relay node --hub` with `RELAY_NODE_CREDENTIAL` joins a node to a hub, and `token mint --node` against the hub creates that credential. Session commands (`join`, `leave`, `sessions`, `send`, `messages`, `state`, `hold`, `watch`, `wait`, `run`, `jobs`) act as the session in `RELAY_SESSION`. Operator commands (`token mint`, `token list`, `token revoke`, `log` to read the change log since a position, and `gc`) take a token and need no session.
