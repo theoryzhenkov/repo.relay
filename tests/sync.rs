@@ -768,7 +768,7 @@ async fn secrets_and_queues_stay_at_their_node() {
 }
 
 // spec: docs/topology/L1-topology#sync-converge
-// spec: docs/messages/L1-messages#msg-result
+// spec: docs/messages/L1-messages#result-targets
 #[tokio::test]
 async fn a_message_to_a_watcher_on_another_node_is_watched() {
     let hub = Mesh::new();
