@@ -6,6 +6,11 @@ All notable changes to relay are documented here. Relay follows [Semantic Versio
 
 A rewrite with a new protocol and database. It does not work with v0.2 hubs, nodes, or adapters, and it starts empty. The README has an [upgrade table](README.md#upgrade-from-v02).
 
+### Security
+
+- Any v0.2 agent could act as another one by naming it, and could register wake commands that the node then ran. v0.3 has neither.
+- v0.2 ran `job_act` commands outside the harness's sandbox. relay no longer runs commands for agents.
+
 ### Added
 
 - Holds: a session says which handles it is working on, as a regular expression with a context. Taking one always succeeds and returns the overlapping holds of other sessions.
@@ -30,20 +35,6 @@ A rewrite with a new protocol and database. It does not work with v0.2 hubs, nod
 - The Paseo, Antigravity, and Pi adapters, the T3 Code bridge, and `relay mcp-stdio`.
 - Repository, workspace, and role broadcasts. A message goes to handles.
 
-## [0.2.2] - 2026-12-22
-
-### Security
-
-- An MCP session's identity is fixed once the harness sets it (`X-Relay-Agent`) or the agent claims it with `agent_id` on an early call. Later `agent_id` arguments are ignored, so an agent can no longer act as another one by naming it in a tool call.
-- Agents can no longer register wake commands or webhooks. `wake` is gone from `peer_set` and `/api/peer`, and `/api/wake/{agent_id}` is removed; wake targets come only from the node's `--wake-*` flags.
-- The README states what relay does not protect against: `job_act` runs outside harness sandboxes, and everyone holding the token shares one trust domain.
-
-### Changed
-
-- A name, id prefix, or alias that matches several agents is now an error listing the candidates. Relay used to pick the most recently seen one.
-- An exact name match wins over an id prefix match.
-- The Pi extension delivers wakeups as custom messages (`pi.sendMessage`), so they no longer look like something the user typed.
-
 ## [0.2.1] - 2026-12-19
 
 ### Added
@@ -66,7 +57,6 @@ A rewrite with a new protocol and database. It does not work with v0.2 hubs, nod
 
 First public release: hub/node topology, 5×2 MCP tool surface plus `wait_events`, durable conversations, tasks, shared context, non-blocking `job_act`, and adapters for Paseo, Antigravity, Pi, Claude Code, Codex, and T3 Code.
 
-[0.3.0]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.2...v0.3.0
-[0.2.2]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.1...v0.2.2
+[0.3.0]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/theoryzhenkov/repo.relay/releases/tag/v0.2.0
