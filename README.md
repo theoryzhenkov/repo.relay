@@ -59,7 +59,7 @@ RELAY_NODE_CREDENTIAL=<credential> relay node --hub http://hub-host:7420
 
 `--read` and `--write` limit everything behind the node ([tokens](#tokens-and-revocation)). Nodes speak plain HTTP to the hub and cannot use `https://` addresses, so keep that traffic inside a private network such as Tailscale or WireGuard.
 
-Each node stores what it may read and keeps working while the hub is away. Results then say `complete: false`, and writes that depend on a revision fail until the hub is back. A state directory belongs to the credential it was first connected to a hub with; a node that gets a new credential needs a new state directory.
+Each node stores what it may read and keeps working while the hub is away. Results then say `complete: false`, and writes that depend on a revision fail until the hub is back. While it is connected, such a write or taking a hold costs about two network round trips to the hub. A state directory belongs to the credential it was first connected to a hub with; a node that gets a new credential needs a new state directory.
 
 ## Connect a harness
 
