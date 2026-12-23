@@ -69,7 +69,7 @@ impl Agent {
         let mut command = Command::new(program);
         command
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", std::env::var_os("PATH").unwrap())
             .env("RELAY_URL", &self.url)
             .env("RELAY_SESSION", &self.credential)
             .env("RELAY_STATE_DIR", self.dir.path())
@@ -152,7 +152,7 @@ fn is_alive(pid: &str) -> bool {
 }
 
 fn kill(signal: &str, target: &str) {
-    let mut kill = Command::new("/bin/kill");
+    let mut kill = Command::new("kill");
     let status = kill.args([signal, "--", target]).status().unwrap();
     assert!(status.success());
 }
