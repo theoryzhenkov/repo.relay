@@ -2,9 +2,9 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-23
 
-A rewrite with a new protocol and database. It does not work with v0.2 hubs, nodes, or adapters, and it starts empty. The README has an [upgrade table](README.md#upgrade-from-v02).
+A rewrite with a new protocol and database. It does not work with v0.2 hubs, nodes, or adapters, and it starts empty. The README has an [upgrade table](https://github.com/theoryzhenkov/repo.relay/blob/main/README.md#upgrade-from-v02).
 
 ### Security
 
