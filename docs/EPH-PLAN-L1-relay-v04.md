@@ -3,7 +3,7 @@ scope: L1
 type: PLAN
 lifecycle: ephemeral
 status: draft
-summary: "Move relay from v0.3 to the v0.4 specs: checked refs and metadata on every change, one `where` for reads and watches, smaller messages, and refusal between sync versions, with a store upgrade."
+summary: "Move relay from v0.3 to the v0.4 specs: checked refs and metadata on every change, one `where` for reads and watches, smaller messages, refusal between sync versions, a store file per format, and cleanup of old jobs."
 depends:
   - docs/L0-relay#boundary@c9445b3b6e5b
   - docs/sessions/L1-sessions@3a5649107318
@@ -12,8 +12,8 @@ depends:
   - docs/messages/L1-messages@0384a2713c0c
   - docs/subscriptions/L1-subscriptions@b1dc66aafc96
   - docs/interface/L1-interface@9f2b6ab55d9e
-  - docs/topology/L1-topology@10942a9df918
-  - docs/jobs/L1-jobs#run@04ca87a88874
+  - docs/topology/L1-topology@036f5c206a68
+  - docs/jobs/L1-jobs#run@48bc5750beae
 satisfies:
   - docs/handles/L1-handles#hold-neighbours
   - docs/handles/L1-handles#hold-complete
@@ -21,6 +21,9 @@ satisfies:
   - docs/interface/L1-interface#events-small
   - docs/interface/L1-interface#cli-where
   - docs/interface/L1-interface#cli-version
+  - docs/jobs/L1-jobs#run-prune
+  - docs/jobs/L1-jobs#run-prune-running
+  - docs/jobs/L1-jobs#run-prune-quiet
   - docs/messages/L1-messages#msg-fields
   - docs/messages/L1-messages#msg-targets
   - docs/messages/L1-messages#msg-first-line
@@ -64,6 +67,8 @@ satisfies:
   - docs/topology/L1-topology#version-old-node
   - docs/topology/L1-topology#version-alone
   - docs/topology/L1-topology#version-store
+  - docs/topology/L1-topology#version-token
+  - docs/topology/L1-topology#retention-prune
 ---
 
 # Plan: relay v0.4
@@ -86,6 +91,7 @@ This plan takes the code from v0.3 to these specs. v0.4 replaces overlapping con
 | The rule against hearing one's own changes | `"actor": {"not": "me"}`, shown in the reply |
 | `prefix`, `handle`, `session`, and `pattern` on reads | `where` |
 | `rev` in replies | `id` |
+| `relay.db` | `relay-4.db`, which starts empty |
 | `complete: false` without a reason | `incomplete` gives the reason |
 
 Two things are lost. An agent can no longer filter its inbox for questions, and answering a conversation no longer reaches its other participants without naming them.
@@ -94,14 +100,7 @@ Two things are lost. An agent can no longer filter its inbox for questions, and 
 
 Give every entry `refs` and `meta`, replace `cause`, and return `id`, `actor`, and `time` under those names. Add `limits.refs = 8` and `limits.meta_bytes = 1024` to the shipped configuration. Check refs when a session writes, never when an entry arrives by sync.
 
-Add a schema version to the store and upgrade a v0.3 store on opening, in one transaction, after copying the file:
-
-- A message's content becomes its summary, a blank line, and its body, or only the body if that already starts with the summary. Its `kind` is dropped.
-- A cause becomes a ref if it is the id of a stored change, and is dropped otherwise. A message in a thread that ends up without refs gets one to the message before it, so that the thread stays one conversation. Stores with different scopes may link old threads differently; the difference goes when the messages expire.
-- A session's status is appended to its summary, which is cut to the limit.
-- A watch's collection, pattern, and conditions become a `where`, with `"actor": {"not": "me"}` except on `inbox`. Undelivered deliveries stay queued.
-
-Keep a small v0.3 store as a test fixture, made with the released binary.
+Name the store `relay-4.db` and remove the code that moves the v0.2 database aside. Nothing is imported from v0.3: its store holds little that outlives a few weeks. When the file is new and the state directory has a `token`, register that token instead of minting one, so harness configurations keep working and v0.3 can still be started on its own file.
 
 ## Phase 2: conditions {#phase-2}
 
@@ -123,15 +122,18 @@ Test four pairs: both v0.4, v0.4 with another sync version, a v0.4 node with the
 
 Add `--where`, move `send`, `messages`, `watch`, `hold`, and `state` to the new fields, and add the release warning. `relay run` publishes and reports as before, and its warning must not delay the command.
 
+Let the helper process of `relay run` delete old finished jobs after it has published an end and told the owner. Add `jobs.keep = "30d"` and `jobs.keep_bytes = 5242880`, about a thousand jobs with full output, to the shipped configuration.
+
 ## Phase 6: release {#phase-6}
 
 Rewrite the README with an upgrade table, the changelog, `AGENTS.md`, and the coordination docs and skill in `playbook/`, whose rule that a collision makes the taker responsible becomes one about neighbours. Name the `meta` fields that clients agree on there, starting with `harness`, `worktree`, and `pane`, since relay itself prescribes none. Check that the Pi Events client still shows deliveries. Search other repositories for scripts that call `relay`.
+
+The upgrade table says that v0.4 starts empty, that agents join again, that a hub's node credentials are minted anew, and that `relay.db` can be deleted once nobody needs v0.3.
 
 Then update the hub and all nodes together. The order does not matter: a machine that is behind works on alone and says why.
 
 ## Carried over from v0.3 {#carried-over}
 
-- Retention keeps current state values, so every job leaves a key of up to about 5 kB for ever. Settle this before the release.
 - Publishing to crates.io waits until rust-sdk PR #1489 is merged; bring relay's experience to SEP-3415 open questions 1 and 3.
 - Count how often models write patterns that miss what they meant, and compare the same multi-agent task with and without holds.
 - Deferred: guest tokens for a collaborator's agents, an event type with conditions for clients that keep their own cursors, a helper that turns diffs into holds, holds that last only while a command runs, watches on SPECial sections, and a bridge to an issue tracker.

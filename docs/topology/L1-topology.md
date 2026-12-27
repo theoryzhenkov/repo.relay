@@ -74,9 +74,12 @@ A plain state write made offline can replace a newer-looking value, or lose to o
 | version-refusal | MUST | On a mismatch the node and the hub each log an error that names both releases, as far as the other side reveals its own, and says which side to update. |
 | version-old-node | MUST | A v0.3 node gets the hub's refusal as an error in the form v0.3 logs. |
 | version-alone | MUST | A refused node works on alone, keeps its unsent entries, and goes on trying, so it recovers without a restart once the other side is updated. |
-| version-store | MUST | A release opens the store of the minor release before it, keeps its sessions, holds, state, messages, and watches, and first copies the old store next to it. |
+| version-store | MUST | The store's file name carries the version of its format: `relay-<n>.db`. A release opens only the file of its own format, creates it if there is none, and never reads, changes, or deletes another. |
+| version-token | MUST | A new store accepts the mesh token already in the state directory. |
 
-The sync version changes only when the exchange itself does, so most updates need no coordination. When it changes, all machines of a mesh are updated together. An operator reads the log, but an agent sees only results, so the reason is in them too:
+The sync version changes only when the exchange itself does, so most updates need no coordination. When it changes, all machines of a mesh are updated together. relay converts no data between formats: a release with a new one starts empty, and the previous release still finds its own file. What was only in the old store is gone from view, including sessions, so agents join again, and the node credentials a hub had minted, so the operator mints new ones. The mesh token carries over because clients read it from its file.
+
+An operator reads the log, but an agent sees only results, so the reason is in them too:
 
 ```json
 {"complete": false,
@@ -87,7 +90,7 @@ The sync version changes only when the exchange itself does, so most updates nee
 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
-| retention-prune | MUST | Every store prunes change log entries and messages older than `retention.window`, and sessions silent for longer than it; their holds and watches end with them. Current state values stay. |
+| retention-prune | MUST | Every store prunes change log entries and messages older than `retention.window`, and sessions silent for longer than it; their holds and watches end with them. Current state values stay until a session deletes them. |
 
 Stores remember for the same window that a value ended, so that an older entry arriving late does not bring it back. The node a session joined through records its end. Other stores drop a session when they have not heard of it for the window; if its node was only cut off, it sends the session again.
 
@@ -99,4 +102,4 @@ Stores remember for the same window that a value ended, so that an older entry a
 | config-shipped | MUST | relay ships one default configuration file, and the binary embeds that same file as its fallback, so default values have exactly one source. |
 | config-override | MUST | An operator's configuration file overrides keys of the default, and unknown keys are rejected at startup. |
 
-The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `limits.refs`, `limits.meta_bytes`, `holds.pattern_max_bytes`, `holds.pattern_max_dfa_bytes`, `holds.pattern_max_product_states`, `holds.context_max_bytes`, `events.check_interval`, `jobs.output_tail_bytes`, `jobs.publish_interval`, `jobs.publish_timeout`, `jobs.publish_retry`, `jobs.kill_grace`, `retention.window`, `node.reconnect_backoff_max`, `sync.max_clock_skew`, `sync.max_silence`, and `sync.batch_bytes`. Their values live only in the shipped file, `config/relay.default.toml`.
+The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `limits.refs`, `limits.meta_bytes`, `holds.pattern_max_bytes`, `holds.pattern_max_dfa_bytes`, `holds.pattern_max_product_states`, `holds.context_max_bytes`, `events.check_interval`, `jobs.output_tail_bytes`, `jobs.publish_interval`, `jobs.publish_timeout`, `jobs.publish_retry`, `jobs.kill_grace`, `jobs.keep`, `jobs.keep_bytes`, `retention.window`, `node.reconnect_backoff_max`, `sync.max_clock_skew`, `sync.max_silence`, and `sync.batch_bytes`. Their values live only in the shipped file, `config/relay.default.toml`.
