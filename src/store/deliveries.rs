@@ -23,7 +23,7 @@ pub struct Delivery {
     /// RFC 3339 time the delivery was queued.
     #[serde(skip)]
     pub at: String,
-    pub watch_id: String,
+    pub watch: String,
     pub collection: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
@@ -47,7 +47,7 @@ impl Delivery {
             seq: row.get(0)?,
             id: row.get(1)?,
             at: iso(row.get(2)?),
-            watch_id: row.get(3)?,
+            watch: row.get(3)?,
             collection: row.get(4)?,
             key: row.get(5)?,
             change: row.get(6)?,
@@ -223,7 +223,7 @@ impl Tx<'_> {
                 watch.session,
                 watch.id,
                 watch.definition(),
-                watch.selector.collection.name(),
+                watch.collection.name(),
                 entry.map(|entry| &entry.key),
                 entry.map(|entry| &entry.id),
                 entry.map(|entry| &entry.actor),

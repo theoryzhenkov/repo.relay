@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{Entry, Error, Result, Scope, Store, Tx, holds::own_handle, watches::Watch, within};
 use crate::{pattern::Pattern, rev};
@@ -98,6 +99,10 @@ struct Page {
     entries: Vec<Entry>,
     pos: i64,
     more: bool,
+}
+
+fn is_content(content: &Value) -> bool {
+    content.as_str().is_some_and(|text| !text.trim().is_empty())
 }
 
 /// Creates a node credential. It names its scope so that the node can keep to
@@ -368,7 +373,7 @@ impl Tx<'_> {
             ("watch", "create") => {
                 let watch = Watch::from_entry(entry.clone())
                     .map_err(|_| Error::Refused("malformed watch".into()))?;
-                self.compile(&watch.selector.pattern)?;
+                self.check_watch(&watch.selector.where_)?;
                 for read in &watch.read {
                     self.stored(read)?;
                 }
@@ -389,7 +394,7 @@ impl Tx<'_> {
                 self.require_holdable(&entry.key, &pattern, &scope.write, "the node's credential")
             }
             ("state", "" | "delete") => self.require_node_write(scope, "key", entry),
-            ("inbox", "") if entry.data["thread"].is_string() => {
+            ("inbox", "") if is_content(&entry.data["content"]) => {
                 let known = self.with_id(&entry.id)?;
                 let is_theirs = |it: &Entry| it.collection != "inbox" || it.actor != entry.actor;
                 if entry.id.is_empty() || known.iter().any(is_theirs) {

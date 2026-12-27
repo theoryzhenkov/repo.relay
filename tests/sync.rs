@@ -57,7 +57,9 @@ async fn a_cut_off_node_works_alone_and_catches_up_later() {
 
     a.cut(true);
     a.settle_cut().await;
-    let read = a.ok("me", "state_observe", json!({"key": "k"})).await;
+    let read = a
+        .ok("me", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
     assert_eq!(
         (&read["values"][0]["value"], &read["complete"]),
         (&json!(1), &json!(false))
@@ -77,9 +79,9 @@ async fn a_cut_off_node_works_alone_and_catches_up_later() {
     assert_eq!(a.current(), b.current());
     assert_eq!(a.current(), hub.current());
     let inbox = b
-        .ok("me", "message_observe", json!({"handle": "file:a"}))
+        .ok("me", "message_observe", json!({"where": {"key": "file:a"}}))
         .await;
-    assert_eq!(inbox["messages"][0]["summary"], "offline");
+    assert_eq!(inbox["messages"][0]["content"], "offline");
     assert_eq!(inbox["complete"], true);
 }
 
@@ -116,7 +118,7 @@ async fn of_two_overlapping_takes_at_once_one_sees_the_other() {
             (&from_a["complete"], &from_b["complete"]),
             (&json!(true), &json!(true))
         );
-        let seen = |taken: &Value| taken["collisions"].as_array().unwrap().len();
+        let seen = |taken: &Value| taken["neighbours"].as_array().unwrap().len();
         assert!(seen(&from_a) + seen(&from_b) >= 1, "{from_a} {from_b}");
     }
 }
@@ -397,7 +399,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
     let take = json!({"take": [{"pattern": "file:a", "context": "c"}]});
     narrow.refused("me", "hold_set", take).await;
     narrow
-        .refused("me", "state_observe", json!({"key": "secret"}))
+        .refused("me", "state_observe", json!({"where": {"key": "secret"}}))
         .await;
     assert_eq!(narrow.value("me", "open/a").await, 1);
     let foreign: Vec<_> = narrow
@@ -439,7 +441,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         Entry {
             collection: "inbox".into(),
             id: theirs["id"].as_str().unwrap().into(),
-            data: json!({"thread": "t", "kind": "message", "body": ""}),
+            data: json!({"content": "forged"}),
             ..state_entry(&me, "open/b", json!(2), stamp(9))
         },
     ];
@@ -459,6 +461,49 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         reply.refused
     );
     assert_eq!(hub.current(), before);
+}
+
+// spec: docs/subscriptions/L1-subscriptions#where-fields
+#[tokio::test]
+async fn the_hub_refuses_a_watch_whose_conditions_it_would_not_take() {
+    let hub = Mesh::new();
+    let node = Member::wide(&hub);
+    let me = node.join("me").await;
+    node.sync();
+    let watch = |conditions: Value, n: u64| Entry {
+        collection: "watch".into(),
+        data: json!({
+            "action": "create",
+            "selector": {"where": conditions, "mode": "stream", "once": false},
+            "read": [[".*"]],
+        }),
+        ..state_entry(
+            &me,
+            &format!("w{n}"),
+            json!(0),
+            rev::next("", 1_800_000_000_900 + n, "0000000f"),
+        )
+    };
+    let entries = vec![
+        watch(json!({"collection": "state", "key": "k", "kind": "x"}), 1),
+        watch(json!({"collection": "state"}), 2),
+        watch(json!({"key": "k"}), 3),
+        watch(json!({"collection": "state", "key": {"matches": "("}}), 4),
+        watch(json!({"collection": "state", "key": {"in": []}}), 5),
+        watch(json!({"collection": "state", "key": "k"}), 6),
+    ];
+    let request = Request {
+        entries,
+        ..node.store.outgoing().unwrap()
+    };
+    let credential = Some(node.wire.credential.as_str());
+    let reply = hub.store.serve(credential, &request).unwrap();
+    assert_eq!(
+        (reply.taken, reply.refused.len()),
+        (6, 5),
+        "{:?}",
+        reply.refused
+    );
 }
 
 fn ask(entry: Entry, expected_rev: &str) -> Option<Cas> {
@@ -650,12 +695,13 @@ async fn a_revoked_node_works_on_alone_and_its_sessions_end_elsewhere() {
     lost.set("me", "k", json!("written before")).await;
     other.settle().await;
     let holders = async |node: &Member| {
-        let args = json!({"pattern": "file:a"});
+        let args = json!({"where": {"key": {"matches": "file:a"}}});
         let held = node.ok("me", "hold_observe", args).await;
         held["holds"].as_array().unwrap().len()
     };
     assert_eq!(holders(&other).await, 1);
-    let watch = json!({"collection": "hold", "pattern": "file:a", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "hold", "key": {"matches": "file:a"}}, "mode": "stream"});
     other.watch("me", watch).await;
 
     let revoked = hub.store.revoke(Some(&hub.token), &lost.wire.id).unwrap();
@@ -758,7 +804,8 @@ async fn secrets_and_queues_stay_at_their_node() {
     let hub = Mesh::new();
     let (a, b) = (Member::wide(&hub), Member::wide(&hub));
     let joined = a.ok("connection-a", "join", json!({})).await;
-    let watch = json!({"collection": "state", "pattern": ".*", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": ".*"}}, "mode": "stream"});
     a.watch("connection-a", watch).await;
     b.join("me").await;
     b.set("me", "k", json!(1)).await;
@@ -781,7 +828,7 @@ async fn secrets_and_queues_stay_at_their_node() {
 }
 
 // spec: docs/topology/L1-topology#sync-converge
-// spec: docs/messages/L1-messages#result-targets
+// spec: docs/messages/L1-messages#result-holders
 #[tokio::test]
 async fn a_message_to_a_watcher_on_another_node_is_watched() {
     let hub = Mesh::new();
@@ -793,16 +840,16 @@ async fn a_message_to_a_watcher_on_another_node_is_watched() {
         a.hold(me, handle).await;
         a.watch(
             me,
-            json!({"collection": "inbox", "pattern": ".*", "mode": "stream"}),
+            json!({"where": {"collection": "inbox", "key": {"matches": ".*"}}, "mode": "stream"}),
         )
         .await;
     }
     a.sync();
     b.join("me").await;
     b.sync();
-    let status = |sent: Value| sent["targets"][0]["status"].clone();
-    assert_eq!(status(b.send("me", "@w", "hello").await), "watched");
-    assert_eq!(status(b.send("me", "@n", "hello").await), "stored");
+    let watching = |sent: Value| sent["targets"][0]["holders"][0]["watching"].clone();
+    assert_eq!(watching(b.send("me", "@w", "hello").await), true);
+    assert_eq!(watching(b.send("me", "@n", "hello").await), false);
 }
 
 // spec: docs/topology/L1-topology#sync-last-seen
@@ -818,7 +865,7 @@ async fn a_session_stays_known_everywhere_while_its_node_hears_it() {
     a.hold("me", "file:a").await;
     b.join("me").await;
     let holds = async || {
-        let listed = b.ok("me", "hold_observe", json!({"session": session}));
+        let listed = b.ok("me", "hold_observe", json!({"where": {"holder": session}}));
         listed.await["holds"].as_array().unwrap().len()
     };
     let day = async |active: bool| {
@@ -937,7 +984,9 @@ async fn an_entry_larger_than_a_batch_crosses_real_connections() {
     let (on_a, on_b) = (a.joined("a").await, b.joined("b").await);
     let read = async |key: &str| {
         for _ in 0..200 {
-            let read = on_b.ok("state_observe", json!({"key": key})).await;
+            let read = on_b
+                .ok("state_observe", json!({"where": {"key": key}}))
+                .await;
             if read["complete"] == true && read["values"][0]["value"].is_string() {
                 return read["values"][0]["value"].as_str().unwrap().len();
             }
@@ -1014,7 +1063,9 @@ async fn step(
             node.ok("me", "state_set", delete).await;
         }
         3 | 4 => {
-            let read = node.ok("me", "state_observe", json!({"key": "cas"})).await;
+            let read = node
+                .ok("me", "state_observe", json!({"where": {"key": "cas"}}))
+                .await;
             let rev = read["values"][0]["id"].as_str().unwrap_or("").to_owned();
             let result = node
                 .call("me", "state_set", cas("cas", json!(n), &rev))
@@ -1041,11 +1092,15 @@ async fn step(
             // convergence is checked for these holds.
             node.hold("me", "broken").await;
             let held = node
-                .ok("me", "hold_observe", json!({"pattern": "broken"}))
+                .ok(
+                    "me",
+                    "hold_observe",
+                    json!({"where": {"key": {"matches": "broken"}}}),
+                )
                 .await;
             let holders = held["holds"].as_array().unwrap().iter();
-            for holder in holders.filter(|hold| hold["session"] != *session) {
-                let target = json!({"session": holder["session"], "pattern": "broken"});
+            for holder in holders.filter(|hold| hold["holder"] != *session) {
+                let target = json!({"holder": holder["holder"], "pattern": "broken"});
                 node.ok("me", "hold_set", json!({"break": [target]})).await;
             }
         }
@@ -1112,7 +1167,7 @@ async fn history(seed: u64) {
         for (session, pattern) in &expected.holds {
             let found = held
                 .iter()
-                .any(|hold| hold["session"] == **session && hold["pattern"] == **pattern);
+                .any(|hold| hold["holder"] == **session && hold["pattern"] == **pattern);
             assert!(found, "seed {seed}: hold {pattern} of {session} is lost");
         }
         assert_eq!(
@@ -1195,7 +1250,9 @@ async fn refs_and_meta_reach_nodes_that_cannot_see_what_is_referred_to() {
     });
     let written = a.ok("me", "state_set", write).await;
     b.settle().await;
-    let read = b.ok("me", "state_observe", json!({"key": "open"})).await;
+    let read = b
+        .ok("me", "state_observe", json!({"where": {"key": "open"}}))
+        .await;
     let value = &read["values"][0];
     assert_eq!(value["id"], written["id"]);
     assert_eq!(value["refs"], json!([hidden]));

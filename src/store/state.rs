@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Entry, Error, Meta, Result, Session, Tx};
+use super::{Collection, Entry, Error, Meta, Result, Session, Tx, Where};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -75,31 +75,9 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub fn state_observe(
-        &mut self,
-        me: &Session,
-        key: Option<&str>,
-        prefix: Option<&str>,
-    ) -> Result<Value> {
-        let entries = match (key, prefix) {
-            (Some(key), None) => {
-                self.require_read(&me.scope, "state", key)?;
-                self.state(key)?.into_iter().collect()
-            }
-            (None, Some(prefix)) => {
-                let mut readable = Vec::new();
-                for entry in self.current("state")? {
-                    if entry.key.starts_with(prefix)
-                        && self.may_read(&me.scope, "state", &entry.key)?
-                    {
-                        readable.push(entry);
-                    }
-                }
-                readable
-            }
-            _ => return Err(Error::Refused("give either `key` or `prefix`".into())),
-        };
-        let values: Vec<_> = entries
+    pub fn state_observe(&mut self, me: &Session, conditions: &Where) -> Result<Value> {
+        let values: Vec<_> = self
+            .select(me, Collection::State, conditions)?
             .iter()
             .map(|entry| {
                 json!({

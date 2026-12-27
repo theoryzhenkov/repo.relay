@@ -34,9 +34,13 @@ async fn only_join_creates_a_session() {
 async fn join_records_what_it_is_told_and_updates_an_existing_session() {
     let mesh = Mesh::new();
     let first = mesh
-        .ok("nora", "join", json!({"summary": "parser", "status": "??"}))
+        .ok(
+            "nora",
+            "join",
+            json!({"summary": "lexer", "meta": {"pane": "1"}}),
+        )
         .await;
-    let again = json!({"credential": first["credential"], "status": "idle"});
+    let again = json!({"credential": first["credential"], "summary": "parser"});
     let again = mesh.ok("nora", "join", again).await;
     assert_eq!(again["session"], first["session"]);
 
@@ -44,14 +48,39 @@ async fn join_records_what_it_is_told_and_updates_an_existing_session() {
     let sessions = sessions["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0]["summary"], "parser");
-    assert_eq!(sessions[0]["status"], "idle");
+    assert_eq!(sessions[0]["meta"], json!({"pane": "1"}));
+    let fields = sessions[0].as_object().unwrap().keys();
+    let mut fields: Vec<_> = fields.map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        [
+            "active",
+            "actor",
+            "host",
+            "id",
+            "joined_at",
+            "last_seen",
+            "meta",
+            "refs",
+            "session",
+            "summary",
+            "time"
+        ]
+    );
+    assert_eq!(sessions[0]["id"], again["id"]);
+    assert_ne!(again["id"], first["id"]);
     let host = hostname::get().unwrap().to_string_lossy().into_owned();
     assert_eq!(sessions[0]["host"], json!(host));
 
     let head = mesh.head();
-    let unchanged = json!({"credential": first["credential"], "status": "idle"});
+    let unchanged = json!({"credential": first["credential"], "summary": "parser"});
     let resumed = mesh.ok("nora", "join", unchanged).await;
     assert_eq!(resumed["session"], first["session"]);
+    assert_eq!(resumed["id"], again["id"]);
+    for field in ["status", "session"] {
+        mesh.refused("nora", "join", json!({field: "x"})).await;
+    }
     assert_eq!(mesh.head(), head);
 }
 
@@ -75,7 +104,7 @@ async fn leaving_ends_the_session_its_holds_and_its_watches() {
     mesh.hold("nora", "a").await;
     mesh.watch(
         "nora",
-        json!({"collection": "state", "pattern": ".*", "mode": "stream"}),
+        json!({"where": {"collection": "state", "key": {"matches": ".*"}}, "mode": "stream"}),
     )
     .await;
     mesh.join("milo").await;
@@ -87,7 +116,7 @@ async fn leaving_ends_the_session_its_holds_and_its_watches() {
     let sessions = mesh.ok("milo", "session_observe", json!({})).await;
     assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
     let holds = mesh
-        .ok("milo", "hold_observe", json!({"session": nora}))
+        .ok("milo", "hold_observe", json!({"where": {"holder": nora}}))
         .await;
     assert_eq!(holds["holds"], json!([]));
     let ended: Vec<_> = mesh
@@ -107,18 +136,23 @@ async fn silence_only_marks_a_session_inactive() {
     mesh.join("milo").await;
     let nora_now = async || {
         let session = mesh
-            .ok("milo", "session_observe", json!({"session": nora}))
+            .ok("milo", "session_observe", json!({"where": {"key": nora}}))
             .await;
         session["sessions"][0].clone()
     };
+    let holds = async || {
+        let held = json!({"where": {"holder": nora}});
+        mesh.ok("milo", "hold_observe", held).await["holds"].clone()
+    };
     let before = nora_now().await;
+    let held = holds().await;
     mesh.pass(15 * MINUTE);
     assert_eq!(nora_now().await["active"], true);
     mesh.pass(1);
     let silent = nora_now().await;
     assert_eq!(silent["active"], false);
     assert_eq!(silent["last_seen"], before["last_seen"]);
-    assert_eq!(silent["holds"], before["holds"]);
+    assert_eq!(holds().await, held);
 
     // Even a refused request is a sign of life.
     mesh.refused("nora", "hold_set", json!({"release": ["("]}))
@@ -129,7 +163,8 @@ async fn silence_only_marks_a_session_inactive() {
 
     // What it watches still queues for it, such as the end of a job.
     let inbox = format!("session:{nora}");
-    let watch = json!({"collection": "inbox", "pattern": inbox, "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "inbox", "key": {"matches": inbox}}, "mode": "stream"});
     mesh.watch("nora", watch).await;
     mesh.pass(DAY);
     assert_eq!(nora_now().await["active"], false);
@@ -148,7 +183,7 @@ async fn only_the_connection_decides_who_acts() {
     let milo = mesh.join("milo").await;
     let start = mesh.head();
     for field in ["agent_id", "actor", "from", "sender", "session"] {
-        let mut send = json!({"to": ["a"], "kind": "message", "summary": "s", "body": ""});
+        let mut send = json!({"targets": ["a"], "content": "s"});
         send[field] = json!(nora);
         mesh.refused("milo", "message_send", send).await;
         let mut set = json!({"key": "k", "value": 1, "summary": "s"});
@@ -179,7 +214,7 @@ async fn secrets_are_neither_listed_nor_logged_nor_stored() {
     mesh.hold(connection, "a").await;
 
     let mut seen = json!(mesh.log(0)).to_string();
-    let session = json!({"session": joined["session"]});
+    let session = json!({"where": {"key": joined["session"]}});
     for (tool, args) in [
         ("session_observe", json!({})),
         ("session_observe", session),
@@ -234,7 +269,8 @@ async fn a_credential_resumes_the_session_on_a_new_connection() {
     let mesh = Mesh::new();
     let joined = mesh.ok("before", "join", json!({})).await;
     mesh.hold("before", "a").await;
-    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "k"}}, "mode": "stream"});
     mesh.watch("before", watch).await;
     mesh.join("milo").await;
     mesh.set("milo", "k", json!(1)).await;
@@ -243,7 +279,7 @@ async fn a_credential_resumes_the_session_on_a_new_connection() {
     let resumed = mesh.ok("after", "join", resume).await;
     assert_eq!(resumed["session"], joined["session"]);
     assert_eq!(resumed["_deliveries"][0]["key"], "k");
-    let holds = json!({"session": joined["session"], "pattern": "a"});
+    let holds = json!({"where": {"holder": joined["session"], "key": {"matches": "a"}}});
     let holds = mesh.ok("after", "hold_observe", holds).await;
     assert_eq!(holds["holds"].as_array().unwrap().len(), 1);
 }
@@ -293,24 +329,28 @@ async fn a_scoped_session_reaches_only_what_its_token_lists() {
 
     mesh.set("bot", "review/2", json!(1)).await;
     mesh.send("bot", "@milo", "done").await;
-    mesh.ok("bot", "state_observe", json!({"key": "review/1"}))
+    mesh.ok(
+        "bot",
+        "state_observe",
+        json!({"where": {"key": "review/1"}}),
+    )
+    .await;
+    mesh.ok("bot", "message_observe", json!({"where": {"key": "@bot"}}))
         .await;
-    mesh.ok("bot", "message_observe", json!({"handle": "@bot"}))
-        .await;
-    let all = mesh.ok("bot", "state_observe", json!({"prefix": ""})).await;
+    let all = mesh.ok("bot", "state_observe", json!({})).await;
     assert_eq!(all["values"].as_array().unwrap().len(), 2);
 
     for (tool, args) in [
-        ("state_observe", json!({"key": "secret"})),
+        ("state_observe", json!({"where": {"key": "secret"}})),
         (
             "state_set",
             json!({"key": "secret", "value": 1, "summary": "s"}),
         ),
-        ("message_observe", json!({"handle": "@nora"})),
-        ("message_observe", json!({"thread": sent["thread"]})),
+        ("message_observe", json!({"where": {"key": "@nora"}})),
+        ("message_observe", json!({"conversation": sent["id"]})),
         (
             "message_send",
-            json!({"to": ["@nora"], "kind": "message", "summary": "s", "body": ""}),
+            json!({"targets": ["@nora"], "content": "s"}),
         ),
     ] {
         mesh.refused("bot", tool, args).await;
@@ -377,14 +417,16 @@ async fn retention_prunes_the_log_and_silent_sessions_but_not_state() {
     mesh.deliveries("milo").await;
     mesh.pass(11 * DAY);
 
-    let value = mesh.ok("milo", "state_observe", json!({"key": "k"})).await;
+    let value = mesh
+        .ok("milo", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
     assert_eq!(value["values"][0]["value"], "kept");
-    let inbox = json!({"handle": "@nora"});
+    let inbox = json!({"where": {"key": "@nora"}});
     let inbox = mesh.ok("milo", "message_observe", inbox).await;
     assert_eq!(inbox["messages"], json!([]));
     mesh.refused("nora", "watch_observe", json!({})).await;
     let holds = mesh
-        .ok("milo", "hold_observe", json!({"session": nora}))
+        .ok("milo", "hold_observe", json!({"where": {"holder": nora}}))
         .await;
     assert_eq!(holds["holds"], json!([]));
     assert!(
@@ -393,7 +435,7 @@ async fn retention_prunes_the_log_and_silent_sessions_but_not_state() {
             .all(|entry| entry["pos"].as_i64() > Some(before))
     );
 
-    let watch = json!({"collection": "state", "pattern": "x", "mode": "stream", "since": 0});
+    let watch = json!({"where": {"collection": "state", "key": {"matches": "x"}}, "mode": "stream", "since": 0});
     let created = mesh
         .ok("milo", "watch_set", json!({"create": [watch]}))
         .await;
@@ -405,7 +447,8 @@ async fn retention_prunes_the_log_and_silent_sessions_but_not_state() {
 async fn everything_survives_reopening_the_store() {
     let mesh = Mesh::new();
     mesh.join("nora").await;
-    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "k"}}, "mode": "stream"});
     mesh.watch("nora", watch).await;
     mesh.join("milo").await;
     mesh.set("milo", "k", json!(1)).await;
@@ -544,7 +587,11 @@ async fn a_revoked_token_and_all_it_minted_end_at_once() {
             .await;
     }
     let holds = mesh
-        .ok("other", "hold_observe", json!({"pattern": "file:a"}))
+        .ok(
+            "other",
+            "hold_observe",
+            json!({"where": {"key": {"matches": "file:a"}}}),
+        )
         .await;
     assert_eq!(holds["holds"], json!([]));
     let sessions = mesh.ok("other", "session_observe", json!({})).await;

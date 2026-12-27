@@ -33,7 +33,8 @@ async fn check_revision(revision: &'static str) {
     assert_eq!(initialized.send().await.unwrap().status(), 202);
 
     nora.ok("join", json!({})).await;
-    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "k"}}, "mode": "stream"});
     nora.ok("watch_set", json!({"create": [watch]})).await;
     let milo = speaking(&node, "milo", revision);
     milo.ok("join", json!({})).await;

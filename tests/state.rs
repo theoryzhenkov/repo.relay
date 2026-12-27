@@ -11,7 +11,9 @@ async fn a_value_carries_the_revision_of_the_write_that_made_it() {
     mesh.join("milo").await;
     mesh.set("milo", "k", json!(1)).await;
     let rev = mesh.set("milo", "k", json!({"a": 2})).await;
-    let read = mesh.ok("milo", "state_observe", json!({"key": "k"})).await;
+    let read = mesh
+        .ok("milo", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
     assert_eq!(read["values"][0]["value"], json!({"a": 2}));
     assert_eq!(read["values"][0]["id"], json!(rev));
 
@@ -19,7 +21,9 @@ async fn a_value_carries_the_revision_of_the_write_that_made_it() {
     let delete = json!({"key": "k", "delete": true, "summary": "done with it"});
     let deleted = mesh.ok("milo", "state_set", delete).await;
     assert!(deleted["id"].as_str().unwrap() > rev.as_str());
-    let read = mesh.ok("milo", "state_observe", json!({"key": "k"})).await;
+    let read = mesh
+        .ok("milo", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
     assert_eq!(read["values"], json!([]));
     let log = mesh.log(start);
     assert_eq!(log.len(), 1);
@@ -41,7 +45,9 @@ async fn a_conditional_write_changes_nothing_unless_the_revision_matches() {
     assert_eq!(mesh.head(), start);
     mesh.ok("milo", "state_set", write(2, rev)).await;
     mesh.refused("milo", "state_set", write(3, rev)).await;
-    let read = mesh.ok("milo", "state_observe", json!({"key": "k"})).await;
+    let read = mesh
+        .ok("milo", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
     assert_eq!(read["values"][0]["value"], 2);
 
     // A deleted key does not exist.
@@ -51,9 +57,8 @@ async fn a_conditional_write_changes_nothing_unless_the_revision_matches() {
 }
 
 // spec: docs/state/L1-state#state-summary
-// spec: docs/messages/L1-messages#msg-summary
 #[tokio::test]
-async fn writes_and_messages_need_a_one_line_summary_within_the_limit() {
+async fn a_state_write_needs_a_one_line_summary_within_the_limit() {
     let mesh = Mesh::new();
     mesh.join("milo").await;
     for (summary, accepted) in [
@@ -64,15 +69,12 @@ async fn writes_and_messages_need_a_one_line_summary_within_the_limit() {
         (json!(null), false),
     ] {
         let state = json!({"key": "k", "value": 1, "summary": summary});
-        let message = json!({"to": ["a"], "kind": "message", "summary": summary, "body": ""});
-        for (tool, args) in [("state_set", state), ("message_send", message)] {
-            let result = mesh.call("milo", tool, args).await;
-            assert_eq!(
-                result.get("error").is_none(),
-                accepted,
-                "{summary} {result}"
-            );
-        }
+        let result = mesh.call("milo", "state_set", state).await;
+        assert_eq!(
+            result.get("error").is_none(),
+            accepted,
+            "{summary} {result}"
+        );
     }
     let long = json!({"key": "k", "value": 1, "summary": "s".repeat(201)});
     let error = mesh.refused("milo", "state_set", long).await;
@@ -87,11 +89,12 @@ async fn every_kind_of_write_appends_one_numbered_entry() {
     let mesh = Mesh::new();
     let milo = mesh.join("milo").await;
     let start = mesh.head();
-    mesh.ok("milo", "join", json!({"status": "busy"})).await;
+    mesh.ok("milo", "join", json!({"summary": "busy"})).await;
     mesh.hold("milo", "a").await;
     mesh.set("milo", "k", json!(1)).await;
     mesh.send("milo", "@nora", "hello").await;
-    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "k"}}, "mode": "stream"});
     let watch = mesh.watch("milo", watch).await;
 
     let log = mesh.log(start);
@@ -136,12 +139,18 @@ async fn every_change_is_read_back_with_the_same_fields() {
     let state = mesh.ok("nora", "state_set", state).await;
     let take = json!({"take": [note(json!({"pattern": "a", "context": "c"}))]});
     let take = mesh.ok("nora", "hold_set", take).await;
-    let send = json!({"to": ["@a", "@b"], "kind": "message", "summary": "s", "body": ""});
+    let send = json!({"targets": ["@a", "@b"], "content": "s"});
     let sent = mesh.ok("nora", "message_send", note(send)).await;
 
-    let values = mesh.ok("nora", "state_observe", json!({"key": "k"})).await;
-    let holds = mesh.ok("nora", "hold_observe", json!({"pattern": "a"}));
-    let inbox = mesh.ok("nora", "message_observe", json!({"handle": "@b"}));
+    let values = mesh
+        .ok("nora", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
+    let holds = mesh.ok(
+        "nora",
+        "hold_observe",
+        json!({"where": {"key": {"matches": "a"}}}),
+    );
+    let inbox = mesh.ok("nora", "message_observe", json!({"where": {"key": "@b"}}));
     for (read, id) in [
         (&values["values"][0], &state["id"]),
         (&holds.await["holds"][0], &take["taken"][0]["id"]),
@@ -168,7 +177,7 @@ async fn a_request_cannot_set_what_relay_sets() {
     for field in ["id", "actor", "time"] {
         let mut state = json!({"key": "k", "value": 1, "summary": "s"});
         let mut take = json!({"pattern": "a", "context": "c"});
-        let mut send = json!({"to": ["a"], "kind": "message", "summary": "s", "body": ""});
+        let mut send = json!({"targets": ["a"], "content": "s"});
         for args in [&mut state, &mut take, &mut send] {
             args[field] = json!("mine");
         }
@@ -212,8 +221,7 @@ async fn refs_name_only_changes_the_session_can_see() {
     assert_eq!(error(&hidden).await, error("no such id").await);
     let take = json!({"take": [{"pattern": "a", "context": "c", "refs": [hidden]}]});
     mesh.refused("nora", "hold_set", take).await;
-    let send =
-        json!({"to": ["a"], "kind": "message", "summary": "s", "body": "", "refs": [hidden]});
+    let send = json!({"targets": ["a"], "content": "s", "refs": [hidden]});
     mesh.refused("nora", "message_send", send).await;
     assert_eq!(mesh.head(), start);
 }
@@ -239,11 +247,12 @@ async fn a_ref_brings_nobody_into_the_conversation() {
     let mesh = Mesh::new();
     mesh.join("nora").await;
     mesh.hold("nora", "@nora").await;
-    let watch = json!({"collection": "inbox", "pattern": "@nora", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "inbox", "key": {"matches": "@nora"}}, "mode": "stream"});
     mesh.watch("nora", watch).await;
     let asked = mesh.send("nora", "@milo", "ready?").await;
     mesh.join("milo").await;
-    let send = json!({"to": ["@iris"], "kind": "message", "summary": "s", "body": "", "refs": [asked["id"]]});
+    let send = json!({"targets": ["@iris"], "content": "s", "refs": [asked["id"]]});
     let sent = mesh.ok("milo", "message_send", send).await;
     assert_eq!(sent["targets"].as_array().unwrap().len(), 1);
     assert!(mesh.deliveries("nora").await.is_empty());
@@ -257,7 +266,7 @@ async fn meta_belongs_to_what_it_was_given_with() {
     let mesh = Mesh::new();
     let nora = mesh.join("nora").await;
     let meta = async || {
-        let read = mesh.ok("nora", "session_observe", json!({"session": nora}));
+        let read = mesh.ok("nora", "session_observe", json!({"where": {"key": nora}}));
         read.await["sessions"][0]["meta"].clone()
     };
     assert_eq!(meta().await, json!({}));
@@ -269,7 +278,9 @@ async fn meta_belongs_to_what_it_was_given_with() {
     mesh.ok("nora", "join", json!({"summary": "busy"})).await;
     assert_eq!(meta().await, pane);
     mesh.set("nora", "k", json!(1)).await;
-    let read = mesh.ok("nora", "state_observe", json!({"key": "k"})).await;
+    let read = mesh
+        .ok("nora", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
     assert_eq!(read["values"][0]["meta"], json!({}));
     mesh.ok("nora", "join", json!({"meta": {"pane": "dx/4"}}))
         .await;
@@ -279,8 +290,7 @@ async fn meta_belongs_to_what_it_was_given_with() {
         let meta = json!({"n": value});
         let state = json!({"key": "k", "value": 1, "summary": "s", "meta": meta});
         let take = json!({"take": [{"pattern": "a", "context": "c", "meta": meta}]});
-        let send =
-            json!({"to": ["a"], "kind": "message", "summary": "s", "body": "", "meta": meta});
+        let send = json!({"targets": ["a"], "content": "s", "meta": meta});
         for (tool, args) in [
             ("state_set", state),
             ("hold_set", take),
@@ -300,7 +310,8 @@ async fn meta_belongs_to_what_it_was_given_with() {
 async fn an_entry_records_what_its_actor_had_been_handed() {
     let mesh = Mesh::new();
     mesh.join("nora").await;
-    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "k"}}, "mode": "stream"});
     mesh.watch("nora", watch).await;
     mesh.join("milo").await;
     let start = mesh.head();

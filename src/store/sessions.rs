@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Error, Meta, Note, Result, Tx, hash, holds::own_handle, iso, secret};
-
-/// Like other errors about an id, it leaves the id out: the caller may have
-/// given a credential by mistake.
-const NO_SESSION: &str = "no such session";
+use super::{
+    Collection, Entry, Error, Meta, Note, Result, Tx, Where, hash,
+    holds::{own_handle, released_json},
+    iso, secret,
+};
 
 /// Patterns over `<collection>/<key>` that a token may read and write.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -47,8 +47,6 @@ pub struct Join {
     pub credential: Option<String>,
     /// One line shown to other sessions.
     pub summary: Option<String>,
-    /// One line shown to other sessions; relay does not interpret it.
-    pub status: Option<String>,
     /// Names and values that say what and where the session is, such as its harness or worktree. Replaces the earlier ones. relay does not interpret them.
     pub meta: Option<Meta>,
 }
@@ -63,8 +61,8 @@ impl Tx<'_> {
         let connection = connection.ok_or_else(|| {
             Error::Refused("this client sent no `Relay-Connection` header; `join` needs one on every request, set to a random secret".into())
         })?;
-        for text in [&args.summary, &args.status].into_iter().flatten() {
-            self.summary(text)?;
+        if let Some(summary) = &args.summary {
+            self.summary(summary)?;
         }
         if let Some(meta) = &args.meta {
             self.check_meta(meta)?;
@@ -103,16 +101,14 @@ impl Tx<'_> {
         let entry = self.session_entry(&id)?;
         let (before, meta_before) = entry.map_or_else(Default::default, |it| (it.data, it.meta));
         let meta = args.meta.unwrap_or_else(|| meta_before.clone());
-        let keep = |new: Option<String>, field: &str| match new {
-            Some(new) => json!(new),
-            None => before[field].clone(),
+        let summary = match args.summary {
+            Some(summary) => json!(summary),
+            None => before["summary"].clone(),
         };
-        let summary = keep(args.summary, "summary");
         let data = json!({
             "action": "join",
             "host": self.host,
             "summary": summary,
-            "status": keep(args.status, "status"),
             "joined_at": match &before["joined_at"] {
                 Value::Null => json!(iso(self.now)),
                 joined_at => joined_at.clone(),
@@ -136,79 +132,75 @@ impl Tx<'_> {
                 json!({"action": "take", "session": id, "context": "this session's own handle"});
             self.write(&id, "hold", &own_handle(&id), "take", Note::default(), data)?;
         }
+        let change = self.session_entry(&id)?.map(|entry| entry.id);
         Ok((
-            json!({"session": id, "credential": credential, "resumed": resumed}),
+            json!({"session": id, "credential": credential, "resumed": resumed, "id": change}),
             id,
         ))
     }
 
     pub fn leave(&mut self, me: &Session) -> Result<Value> {
-        let released = self.end_session(&me.id, "leave")?;
-        Ok(json!({"left": me.id, "released": released}))
+        let (left, released) = self.end_session(&me.id, "leave")?;
+        Ok(json!({"left": me.id, "id": left.id, "released": released}))
     }
 
     /// Ends a session: its holds are released, and its watches, queue, and
-    /// secrets go with it.
-    pub(super) fn end_session(&mut self, id: &str, action: &str) -> Result<Vec<String>> {
+    /// secrets go with it. Returns the entry that ended it and the releases.
+    pub(super) fn end_session(&mut self, id: &str, action: &str) -> Result<(Entry, Vec<Value>)> {
         for watch in self.watches_of(id)? {
             let data = json!({"action": "cancel"});
             self.write(id, "watch", &watch.id, "cancel", Note::default(), data)?;
         }
-        let holds = self.holds_of(id)?;
-        for hold in &holds {
-            self.end_hold(id, id, &hold.key, "release")?;
+        let mut released = Vec::new();
+        for hold in self.holds_of(id)? {
+            let release = self.end_hold(id, id, &hold.key, "release")?;
+            released.push(released_json(release));
         }
+        // The entry is the session's own, so it keeps the session's `meta` for
+        // conditions that name it.
+        let meta = self
+            .session_entry(id)?
+            .map(|entry| entry.meta)
+            .unwrap_or_default();
+        let note = Note {
+            meta,
+            ..Note::default()
+        };
         let data = json!({"action": action});
-        self.write(id, "session", id, action, Note::default(), data)?;
+        let ended = self.write(id, "session", id, action, note, data)?;
         self.db.execute("DELETE FROM sessions WHERE id = ?", [id])?;
         self.patterns.clear();
-        Ok(holds.into_iter().map(|hold| hold.key).collect())
+        Ok((ended, released))
     }
 
-    pub fn session_observe(&mut self, me: &Session, id: Option<&str>) -> Result<Value> {
-        if let Some(id) = id {
-            if !self.may_read(&me.scope, "session", id)? {
-                let error = "this session's token cannot read that session";
-                return Err(Error::Refused(error.into()));
-            }
-            let mut session = self.describe(id)?;
-            session["holds"] = self
-                .holds_of(id)?
-                .iter()
-                .map(super::holds::hold_json)
-                .collect();
-            return Ok(json!({"sessions": [session]}));
-        }
-        let mut sessions = Vec::new();
-        for entry in self.current("session")? {
-            if self.may_read(&me.scope, "session", &entry.key)? {
-                sessions.push(self.describe(&entry.key)?);
-            }
-        }
+    pub fn session_observe(&mut self, me: &Session, conditions: &Where) -> Result<Value> {
+        let sessions: Vec<_> = self
+            .select(me, Collection::Session, conditions)?
+            .iter()
+            .map(|entry| self.describe(entry))
+            .collect::<Result<_>>()?;
         Ok(json!({"sessions": sessions}))
     }
 
-    fn describe(&self, id: &str) -> Result<Value> {
-        let last_seen: u64 = self
-            .db
-            .query_row("SELECT last_seen FROM sessions WHERE id = ?", [id], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .ok_or_else(|| Error::Refused(NO_SESSION.into()))?;
-        let Entry { data, meta, .. } = self
-            .session_entry(id)?
-            .ok_or_else(|| Error::Refused(NO_SESSION.into()))?;
+    fn describe(&self, entry: &Entry) -> Result<Value> {
+        let last_seen: u64 = self.db.query_row(
+            "SELECT last_seen FROM sessions WHERE id = ?",
+            [&entry.key],
+            |row| row.get(0),
+        )?;
         let silent = u128::from(self.now.saturating_sub(last_seen));
         Ok(json!({
-            "session": id,
-            "host": data["host"],
-            "summary": data["summary"],
-            "status": data["status"],
-            "meta": meta,
-            "joined_at": data["joined_at"],
+            "session": entry.key,
+            "host": entry.data["host"],
+            "summary": entry.data["summary"],
+            "meta": entry.meta,
+            "joined_at": entry.data["joined_at"],
             "last_seen": iso(last_seen),
             "active": silent <= self.config.sessions.inactive_after.as_millis(),
+            "id": entry.id,
+            "actor": entry.actor,
+            "time": entry.time(),
+            "refs": entry.refs,
         }))
     }
 

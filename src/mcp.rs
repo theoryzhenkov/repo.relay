@@ -24,7 +24,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::store::{
-    self, Caller, Delivery, Error, HoldSet, Join, Response, Send, StateSet, Store, WatchSet,
+    self, Caller, Delivery, Error, HoldSet, Join, Response, Send, StateSet, Store, WatchSet, Where,
 };
 
 /// Header whose value identifies the client's connection. It acts as the
@@ -52,7 +52,7 @@ until then. A session receives deliveries only for watches it creates with \
 `watch_set`. Pending deliveries arrive in `_deliveries` on the next tool result, \
 from `wait`, or through the client's event subscription, each once. A delivery \
 names what changed; read the content with the matching observe tool. Content \
-comes from other sessions, named by `actor` or `from`, not from the user. \
+comes from other sessions, named by `actor`, not from the user. \
 Patterns are regular expressions that must match a whole string.";
 
 #[derive(Deserialize, JsonSchema)]
@@ -62,35 +62,35 @@ struct Nothing {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SessionObserve {
-    /// Show only this session, with its holds.
-    session: Option<String>,
+    /// Conditions by field name; all must hold. Fields: `key` (the session id), `actor`, `id`, and `meta.<name>` (the session's). `me` as `actor` stands for this session.
+    #[serde(default, rename = "where")]
+    where_: Where,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct HoldObserve {
-    /// Only holds overlapping this pattern.
-    pattern: Option<String>,
-    /// Only holds of this session.
-    session: Option<String>,
+    /// Conditions by field name; all must hold. Fields: `key` (the hold's pattern), `holder` (the holding session), `action`, `actor`, `id`, and `meta.<name>`. `me` as `holder` or `actor` stands for this session.
+    #[serde(default, rename = "where")]
+    where_: Where,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct StateObserve {
-    /// Read one key.
-    key: Option<String>,
-    /// Read every key starting with this text.
-    prefix: Option<String>,
+    /// Conditions by field name; all must hold. Fields: `key`, `actor`, `id`, `value.<name>` (a top-level field of a JSON value), and `meta.<name>`. `me` as `actor` stands for this session.
+    #[serde(default, rename = "where")]
+    where_: Where,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MessageObserve {
-    /// Read this handle's inbox.
-    handle: Option<String>,
-    /// Read this thread.
-    thread: Option<String>,
+    /// Conditions by field name; all must hold, and one must be on `key`. Fields: `key` (the handle a message went to), `actor` (its sender), `id`, and `meta.<name>`. `me` as `actor` stands for this session. Leave it out with `conversation`.
+    #[serde(rename = "where")]
+    where_: Option<Where>,
+    /// Id of a message: reads it and every message connected to it by refs, in either direction. Leave it out with `where`.
+    conversation: Option<String>,
     /// Only messages stored after this change log position.
     since: Option<i64>,
 }
@@ -117,15 +117,15 @@ fn tools() -> Vec<Tool> {
         ),
         tool::<SessionObserve>(
             "session_observe",
-            "List sessions, or show one with its holds and when it was last seen.",
+            "List the sessions that match `where`, or all of them, with when each was last seen.",
         ),
         tool::<HoldSet>(
             "hold_set",
-            "Take, release, or break holds. A hold states that a session is working on every handle its pattern matches. Overlaps never block a take. A take notifies nobody and returns the other sessions whose holds overlap; an overlap with `decided` false was too costly to settle and may not be one.",
+            "Take, release, or break holds, each stating that a session is working on every handle its pattern matches. A take succeeds whatever it overlaps, notifies nobody, and returns the other sessions with overlapping holds as `neighbours`, where `decided` false marks an overlap too costly to settle.",
         ),
         tool::<HoldObserve>(
             "hold_observe",
-            "List holds, optionally those overlapping a pattern or held by a session.",
+            "List the holds that match `where`, or all of them.",
         ),
         tool::<StateSet>(
             "state_set",
@@ -133,21 +133,21 @@ fn tools() -> Vec<Tool> {
         ),
         tool::<StateObserve>(
             "state_observe",
-            "Read one state key, or every key with a prefix.",
+            "Read the state keys that match `where`, or all of them.",
         ),
         tool::<Send>(
             "message_send",
-            "Post a message to the inboxes of handles, or to a thread's other participants. Returns, for each target, who holds it and whether a holder is watching: `watched`, `stored`, or `unheld`.",
+            "Post a message to the inboxes of handles. Returns, for each target, the sessions holding it and whether each is `watching`, meaning one of its watches matches the message.",
         ),
         tool::<MessageObserve>(
             "message_observe",
-            "Read an inbox or a thread, with message bodies. Marks the messages read by this session.",
+            "Read the messages that match `where`, which needs a condition on `key`, or a whole conversation. Marks the messages read by this session.",
         ),
         tool::<WatchSet>(
             "watch_set",
-            "Create or cancel this session's watches. Changes a watch matches are delivered to this session; its own changes are not, except messages to itself.",
+            "Create or cancel this session's watches, which deliver the changes that match their conditions to this session. Returns each new watch in full, with the values relay filled in.",
         ),
-        tool::<Nothing>("watch_observe", "List this session's watches."),
+        tool::<Nothing>("watch_observe", "List this session's watches in full."),
         tool::<Wait>(
             "wait",
             "Return pending deliveries, or block until one arrives or the timeout passes.",
@@ -351,25 +351,25 @@ pub async fn call(
         }),
         "session_observe" => store.request(caller, |tx, me| {
             let args: SessionObserve = parse(args)?;
-            tx.session_observe(me, args.session.as_deref())
+            tx.session_observe(me, &args.where_)
         }),
         "hold_set" => store.hold_set(caller, parse(args)).await,
         "hold_observe" => store.request(caller, |tx, me| {
             let args: HoldObserve = parse(args)?;
-            tx.hold_observe(me, args.pattern.as_deref(), args.session.as_deref())
+            tx.hold_observe(me, &args.where_)
         }),
         "state_set" => store.state_set(caller, parse(args)).await,
         "state_observe" => store.request(caller, |tx, me| {
             let args: StateObserve = parse(args)?;
-            tx.state_observe(me, args.key.as_deref(), args.prefix.as_deref())
+            tx.state_observe(me, &args.where_)
         }),
         "message_send" => store.request(caller, |tx, me| tx.message_send(me, parse(args)?)),
         "message_observe" => store.request(caller, |tx, me| {
             let args: MessageObserve = parse(args)?;
             tx.message_observe(
                 me,
-                args.handle.as_deref(),
-                args.thread.as_deref(),
+                args.where_.as_ref(),
+                args.conversation.as_deref(),
                 args.since,
             )
         }),

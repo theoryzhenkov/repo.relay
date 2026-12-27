@@ -53,6 +53,34 @@ async fn the_node_offers_twelve_tools_that_prescribe_nothing() {
     }
 }
 
+// spec: docs/subscriptions/L1-subscriptions#watch-default-actor
+#[tokio::test]
+async fn the_schema_of_where_describes_operators_fields_and_defaults() {
+    let node = TestNode::start().await;
+    let listed = node.client("nora").rpc("tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let schema = |name: &str| {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        tool["inputSchema"].to_string()
+    };
+    for (tool, fields) in [
+        ("session_observe", &["`key`"][..]),
+        ("hold_observe", &["`holder`", "`action`"]),
+        ("state_observe", &["`value.<name>`"]),
+        ("message_observe", &["`key`"]),
+        ("watch_set", &["`collection`", "`holder`", "`value.<name>`"]),
+    ] {
+        let schema = schema(tool);
+        for text in [r#"{\"not\": value}"#, r#"{\"matches\": pattern}"#, "`me`"]
+            .iter()
+            .chain(fields)
+        {
+            assert!(schema.contains(text), "{tool}: {text}: {schema}");
+        }
+    }
+    assert!(schema("watch_set").contains(r#"\"actor\": {\"not\": \"me\"}"#));
+}
+
 // spec: docs/interface/L1-interface#tools-pos
 // spec: docs/state/L1-state#state-read-pos
 #[tokio::test]
@@ -62,8 +90,8 @@ async fn every_read_returns_the_position_it_reflects() {
     for (tool, args) in [
         ("session_observe", json!({})),
         ("hold_observe", json!({})),
-        ("state_observe", json!({"prefix": ""})),
-        ("message_observe", json!({"handle": "a"})),
+        ("state_observe", json!({})),
+        ("message_observe", json!({"where": {"key": "a"}})),
         ("watch_observe", json!({})),
         ("wait", json!({"timeout_ms": 0})),
     ] {
@@ -97,7 +125,8 @@ async fn a_request_can_leave_deliveries_for_another_channel() {
     let node = TestNode::start().await;
     let nora = node.joined("nora").await;
     let milo = node.joined("milo").await;
-    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "k"}}, "mode": "stream"});
     nora.ok("watch_set", json!({"create": [watch]})).await;
     let set = json!({"key": "k", "value": 1, "summary": "news"});
     milo.ok("state_set", set).await;
@@ -108,7 +137,7 @@ async fn a_request_can_leave_deliveries_for_another_channel() {
         let response: Value = request.send().await.unwrap().json().await.unwrap();
         response["result"]["structuredContent"].clone()
     };
-    let kept = keeping("state_observe", json!({"key": "k"})).await;
+    let kept = keeping("state_observe", json!({"where": {"key": "k"}})).await;
     assert_eq!(kept["values"][0]["value"], 1, "{kept}");
     assert_eq!(kept.get("_deliveries"), None);
     let waited = keeping("wait", json!({"timeout_ms": 0})).await;
@@ -131,7 +160,8 @@ async fn an_unusable_cursor_is_answered_with_truncated_and_a_fresh_one() {
     let node = TestNode::start().await;
     let nora = node.joined("nora").await;
     let milo = node.joined("milo").await;
-    let watch = json!({"collection": "state", "pattern": "k", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "k"}}, "mode": "stream"});
     nora.ok("watch_set", json!({"create": [watch]})).await;
     for cursor in ["999", "garbage"] {
         let page = poll(&nora, json!(cursor)).await;
@@ -275,30 +305,26 @@ async fn the_cli_acts_as_its_session_and_prints_deliveries_to_stderr() {
     run(nora, &["hold", "take", "@nora", "--context", "my name"]);
     run(
         nora,
-        &[
-            "watch", "add", "inbox", "@nora", "--mode", "stream", "--where", "kind=ask",
-        ],
+        &["watch", "add", "inbox", "@nora", "--where", "meta.kind=ask"],
     );
     let ask = [
         "send",
         "--to",
         "@nora",
-        "--kind",
-        "ask",
-        "--summary",
-        "review?",
-        "the body",
+        "--meta",
+        "kind=ask",
+        "review?\nthe body",
     ];
     let (sent, _) = run(milo, &ask);
-    assert_eq!(sent["targets"][0]["status"], "watched");
+    assert_eq!(sent["targets"][0]["holders"][0]["watching"], true);
 
-    let (holds, stderr) = run(nora, &["hold", "list", "--pattern", "@.*"]);
+    let (holds, stderr) = run(nora, &["hold", "list", "--where", "key~=@.*"]);
     assert_eq!(holds["holds"].as_array().unwrap().len(), 1);
     assert_eq!(holds.get("_deliveries"), None);
     let delivery: Value = serde_json::from_str(stderr.trim()).unwrap();
     assert_eq!(delivery["summary"], "review?");
     let (inbox, stderr) = run(nora, &["messages", "--handle", "@nora"]);
-    assert_eq!(inbox["messages"][0]["body"], "the body");
+    assert_eq!(inbox["messages"][0]["content"], "review?\nthe body");
     assert_eq!(stderr, "");
 
     run(
@@ -352,7 +378,7 @@ async fn the_cli_acts_as_its_session_and_prints_deliveries_to_stderr() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_cli_lists_sessions_and_shows_one_with_its_holds() {
+async fn the_cli_lists_all_sessions_or_one() {
     let node = TestNode::start().await;
     let run = |session: Option<&str>, args: &[&str]| {
         let (ok, output, stderr) = relay(&node, session, args);
@@ -368,9 +394,8 @@ async fn the_cli_lists_sessions_and_shows_one_with_its_holds() {
     let listed: Vec<_> = all["sessions"].as_array().unwrap().iter().map(id).collect();
     assert_eq!(listed, [id(&nora), id(&milo)]);
     let one = run(Some(secret), &["sessions", &id(&milo)]);
+    assert_eq!(one["sessions"].as_array().unwrap().len(), 1, "{one}");
     assert_eq!(one["sessions"][0]["summary"], "milo", "{one}");
-    let own = format!("session:{}", id(&milo));
-    assert_eq!(one["sessions"][0]["holds"][0]["pattern"], json!(own));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -392,34 +417,132 @@ async fn the_cli_releases_breaks_and_cancels() {
     run(&nora, &["hold", "take", "a", "--context", "c"]);
     run(&nora, &["hold", "take", "b", "--context", "c"]);
     let released = run(&nora, &["hold", "release", "a"]);
-    assert_eq!(released["released"], json!(["a"]));
+    assert_eq!(released["released"][0]["pattern"], "a");
     let broken = run(&milo, &["hold", "break", &nora_id, "b"]);
-    assert_eq!(broken["broken"][0]["pattern"], "b");
-    let left = run(&milo, &["hold", "list", "--holder", &nora_id]);
+    assert_eq!(broken["broken"][0]["hold"]["pattern"], "b");
+    let left = run(
+        &milo,
+        &["hold", "list", "--where", &format!("holder={nora_id}")],
+    );
     assert_eq!(left["holds"].as_array().unwrap().len(), 1, "{left}");
 
     run(&nora, &["state", "set", "k/1", "text", "--summary", "s"]);
-    let listed = run(&milo, &["state", "list", "k/"]);
+    let listed = run(&milo, &["state", "list", "--where", "key~=k/.*"]);
     assert_eq!(listed["values"][0]["value"], "text");
     run(&nora, &["state", "delete", "k/1", "--summary", "s"]);
-    let listed = run(&milo, &["state", "list", "k/"]);
+    let listed = run(&milo, &["state", "list", "--where", "key~=k/.*"]);
     assert_eq!(listed["values"], json!([]));
 
     let watch = ["watch", "add", "state", "k", "--mode", "stream"];
-    let created = run(&nora, &watch)["created"][0].clone();
+    let created = run(&nora, &watch)["created"][0]["watch"].clone();
     let watches = run(&nora, &["watch", "list"]);
     assert_eq!(watches["watches"].as_array().unwrap().len(), 1, "{watches}");
     let canceled = run(&nora, &["watch", "cancel", created.as_str().unwrap()]);
     assert_eq!(canceled["canceled"], json!([created]));
 
     let to = format!("session:{nora_id}");
-    let ask = ["--kind", "ask", "--summary", "s", "question"];
-    let sent = run(&milo, &[&["send", "--to", &to][..], &ask].concat());
-    let thread = sent["thread"].as_str().unwrap();
-    let reply = ["--kind", "reply", "--summary", "s", "answer"];
-    run(&nora, &[&["send", "--thread", thread][..], &reply].concat());
-    let read = run(&milo, &["messages", "--thread", thread]);
-    assert_eq!(read["messages"][1]["body"], "answer", "{read}");
+    let sent = run(&milo, &["send", "--to", &to, "question"]);
+    let id = sent["id"].as_str().unwrap();
+    run(&nora, &["send", "--to", &to, "--ref", id, "answer"]);
+    let read = run(&milo, &["messages", "--conversation", id]);
+    assert_eq!(read["messages"][1]["content"], "answer", "{read}");
+}
+
+// spec: docs/interface/L1-interface#cli-where
+#[tokio::test(flavor = "multi_thread")]
+async fn every_reading_command_takes_where_options() {
+    let node = TestNode::start().await;
+    let run = |session: Option<&str>, args: &[&str]| {
+        let (ok, output, stderr) = relay(&node, session, args);
+        assert!(ok, "{args:?}: {stderr}");
+        output
+    };
+    let joined = run(None, &["join", "--summary", "s", "--meta", "n=3"]);
+    let nora = Some(joined["credential"].as_str().unwrap());
+    let id = joined["session"].as_str().unwrap();
+    for (key, value) in [("a", "{\"n\":1,\"t\":\"x\"}"), ("2", "{\"n\":2}")] {
+        run(nora, &["state", "set", key, value, "--summary", "s"]);
+    }
+    let found = |args: &[&str], list: &str, field: &str| -> Vec<Value> {
+        let output = run(nora, args);
+        let items = output[list].as_array().unwrap().iter();
+        items.map(|item| item[field].clone()).collect()
+    };
+    for (conditions, keys) in [
+        (&["value.n=1"][..], &["a"][..]),
+        (&["value.t=x"], &["a"]),
+        (&["value.n!=1"], &["2"]),
+        (&["value.t~=x|y"], &["a"]),
+        // A key is text, even one that looks like a number.
+        (&["key=2"], &["2"]),
+        (&["key~=a|2", "value.n=2"], &["2"]),
+    ] {
+        let mut args = vec!["state", "list"];
+        for condition in conditions {
+            args.extend(["--where", condition]);
+        }
+        assert_eq!(found(&args, "values", "key"), keys, "{conditions:?}");
+    }
+    let own = format!("session:{id}");
+    for (args, list, field, expected) in [
+        (
+            &["sessions", "--where", "meta.n~=3"][..],
+            "sessions",
+            "session",
+            json!([id]),
+        ),
+        (
+            &["sessions", "--where", "actor!=me"],
+            "sessions",
+            "session",
+            json!([]),
+        ),
+        (&["sessions", id], "sessions", "session", json!([id])),
+        (
+            &["hold", "list", "--where", "holder=me"],
+            "holds",
+            "pattern",
+            json!([own]),
+        ),
+    ] {
+        assert_eq!(json!(found(args, list, field)), expected, "{args:?}");
+    }
+    run(nora, &["send", "--to", &own, "--meta", "t=x", "hello"]);
+    for (conditions, count) in [("meta.t=x", 1), ("meta.t!=x", 0)] {
+        let args = ["messages", "--handle", &own, "--where", conditions];
+        assert_eq!(found(&args, "messages", "content").len(), count);
+    }
+    let watch = run(
+        nora,
+        &[
+            "watch",
+            "add",
+            "state",
+            "k.*",
+            "--where",
+            "value.n!=1",
+            "--mode",
+            "state",
+            "--once",
+        ],
+    );
+    assert_eq!(
+        watch["created"][0]["where"],
+        json!({
+            "collection": "state", "key": {"matches": "k.*"},
+            "value.n": {"not": 1}, "actor": {"not": "me"},
+        })
+    );
+    let keyed = ["watch", "add", "hold", "--where", "key=a"];
+    assert_eq!(run(nora, &keyed)["created"][0]["where"]["key"], "a");
+    for args in [
+        &["state", "list", "--where", "key"][..],
+        &["state", "list", "--where", "key=a", "--where", "key=b"],
+        &["messages", "--handle", "a", "--where", "key=b"],
+        &["messages"],
+    ] {
+        assert!(!relay(&node, nora, args).0, "{args:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -437,7 +560,7 @@ async fn errors_never_repeat_a_credential() {
     for (session, args) in [
         (Some(unknown.as_str()), &["sessions"][..]),
         (Some(unknown.as_str()), &["join"]),
-        (Some(nora), &["sessions", nora]),
+        (Some(nora), &["state", "get", "k", "--where", nora]),
         (Some(scoped), &["sessions", scoped]),
         (Some(nora), &["hold", "break", nora, "a"]),
         (Some(nora), &["watch", "cancel", nora]),

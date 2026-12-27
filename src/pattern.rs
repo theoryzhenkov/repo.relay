@@ -9,6 +9,7 @@ use regex_automata::{
     nfa::thompson,
     util::primitives::StateID,
 };
+use regex_syntax::hir::literal::Extractor;
 
 use crate::config::Holds;
 
@@ -27,6 +28,17 @@ impl Found {
     pub fn possible(&self) -> bool {
         *self != Self::Nothing
     }
+}
+
+/// Bytes that every string the pattern matches starts with, as far as
+/// literal extraction can tell.
+pub fn literal_prefix(source: &str) -> Vec<u8> {
+    let prefixes = regex_syntax::parse(source).map(|hir| Extractor::new().extract(&hir));
+    let common = prefixes.ok().and_then(|prefixes| {
+        let common = prefixes.longest_common_prefix();
+        common.map(<[u8]>::to_vec)
+    });
+    common.unwrap_or_default()
 }
 
 /// One or more patterns; a string matches when any of them matches all of it.

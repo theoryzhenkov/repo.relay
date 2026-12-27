@@ -402,10 +402,11 @@ impl Publisher {
     async fn tell_owner(&mut self, end: &Outcome, output: &str) -> Result<()> {
         let summary = self.summary(Some(end));
         let (command, cwd) = (&self.start.job["command"], &self.start.job["cwd"]);
-        let body = format!("{summary}\ncommand: {command}\ncwd: {cwd}\nend of output:\n{output}");
+        let content =
+            format!("{summary}\ncommand: {command}\ncwd: {cwd}\nend of output:\n{output}");
         let message = json!({
-            "to": [format!("session:{}", self.session().await?)], "kind": "message",
-            "summary": summary, "body": body, "refs": self.ended.as_slice(),
+            "targets": [format!("session:{}", self.session().await?)],
+            "content": content, "refs": self.ended.as_slice(),
         });
         self.client.tool("message_send", message).await?;
         Ok(())

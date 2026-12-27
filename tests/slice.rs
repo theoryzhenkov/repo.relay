@@ -14,7 +14,7 @@ async fn a_watched_message_is_pushed_without_its_body() {
     let watch = nora
         .ok(
             "watch_set",
-            json!({"create": [{"collection": "inbox", "pattern": "@nora", "mode": "stream"}]}),
+            json!({"create": [{"where": {"collection": "inbox", "key": {"matches": "@nora"}}, "mode": "stream"}]}),
         )
         .await;
     nora.ok(
@@ -30,15 +30,15 @@ async fn a_watched_message_is_pushed_without_its_body() {
     let sent = milo
         .ok(
             "message_send",
-            json!({"to": ["@nora"], "kind": "ask", "summary": "review?", "body": "long secret body"}),
+            json!({"targets": ["@nora"], "content": "review?\nlong secret body"}),
         )
         .await;
-    assert_eq!(sent["targets"][0]["status"], "watched", "{sent}");
+    assert_eq!(sent["targets"][0]["holders"][0]["watching"], true, "{sent}");
 
     let event = frames.next("notifications/events/event").await;
     let from = milo.ok("session_observe", json!({})).await;
     assert_eq!(event["name"], "relay.delivery", "{event}");
-    assert_eq!(event["data"]["watch_id"], watch["created"][0]);
+    assert_eq!(event["data"]["watch"], watch["created"][0]["watch"]);
     assert_eq!(event["data"]["key"], "@nora");
     assert_eq!(event["data"]["summary"], "review?");
     assert_eq!(event["data"]["actor"], from["sessions"][1]["session"]);

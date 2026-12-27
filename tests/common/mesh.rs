@@ -115,7 +115,7 @@ impl Mesh {
     }
 
     pub async fn value(&self, connection: &str, key: &str) -> Value {
-        let read = self.ok(connection, "state_observe", json!({"key": key}));
+        let read = self.ok(connection, "state_observe", json!({"where": {"key": key}}));
         read.await["values"][0]["value"].clone()
     }
 
@@ -172,7 +172,7 @@ impl Mesh {
         let created = self
             .ok(connection, "watch_set", json!({"create": [watch]}))
             .await;
-        created["created"][0].as_str().unwrap().to_owned()
+        created["created"][0]["watch"].as_str().unwrap().to_owned()
     }
 
     pub async fn set(&self, connection: &str, key: &str, value: Value) -> String {
@@ -181,8 +181,8 @@ impl Mesh {
         written["id"].as_str().unwrap().to_owned()
     }
 
-    pub async fn send(&self, connection: &str, to: &str, summary: &str) -> Value {
-        let send = json!({"to": [to], "kind": "message", "summary": summary, "body": "body"});
+    pub async fn send(&self, connection: &str, to: &str, content: &str) -> Value {
+        let send = json!({"targets": [to], "content": content});
         self.ok(connection, "message_send", send).await
     }
 

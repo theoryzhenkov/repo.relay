@@ -11,7 +11,7 @@ async fn a_handle_is_any_string_up_to_the_limit() {
     for handle in ["@nora", "path:/a b/ü\n?", "(", &"h".repeat(200)] {
         mesh.send("milo", handle, "hi").await;
     }
-    let long = json!({"to": ["h".repeat(201)], "kind": "message", "summary": "hi", "body": ""});
+    let long = json!({"targets": ["h".repeat(201)], "content": "hi"});
     let error = mesh.refused("milo", "message_send", long).await;
     assert!(error.contains("limits.handle_bytes"), "{error}");
 }
@@ -24,9 +24,9 @@ async fn a_handle_nobody_ever_held_receives_messages() {
     mesh.send("milo", "@future", "for later").await;
     mesh.join("nora").await;
     mesh.hold("nora", "@future").await;
-    let inbox = json!({"handle": "@future"});
+    let inbox = json!({"where": {"key": "@future"}});
     let inbox = mesh.ok("nora", "message_observe", inbox).await;
-    assert_eq!(inbox["messages"][0]["summary"], "for later");
+    assert_eq!(inbox["messages"][0]["content"], "for later");
 }
 
 // spec: docs/handles/L1-handles#handle-session
@@ -41,14 +41,14 @@ async fn a_session_holds_its_own_handle_until_it_ends() {
         .ok("nora", "hold_set", json!({"release": [".*"]}))
         .await;
     assert_eq!(released["released"], json!([]));
-    let break_own = json!({"break": [{"session": nora, "pattern": own}]});
+    let break_own = json!({"break": [{"holder": nora, "pattern": own}]});
     mesh.refused("milo", "hold_set", break_own).await;
     let sent = mesh.send("milo", &own, "still there?").await;
-    assert_eq!(sent["targets"][0]["holders"], json!([nora]));
+    assert_eq!(sent["targets"][0]["holders"][0]["session"], json!(nora));
 
     mesh.ok("nora", "leave", json!({})).await;
     let sent = mesh.send("milo", &own, "gone?").await;
-    assert_eq!(sent["targets"][0]["status"], "unheld");
+    assert_eq!(sent["targets"][0]["holders"], json!([]));
 }
 
 // spec: docs/handles/L1-handles#hold-context
@@ -70,7 +70,7 @@ async fn a_hold_needs_a_context_within_the_limit() {
 }
 
 // spec: docs/handles/L1-handles#hold-take
-// spec: docs/handles/L1-handles#hold-collisions
+// spec: docs/handles/L1-handles#hold-neighbours
 // spec: docs/handles/L1-handles#hold-complete
 #[tokio::test]
 async fn a_take_succeeds_and_returns_who_overlaps() {
@@ -87,10 +87,10 @@ async fn a_take_succeeds_and_returns_who_overlaps() {
 
     let taken = mesh.hold("milo", "path:.*/main\\.rs").await;
     assert_eq!(taken["complete"], true);
-    let collisions = taken["collisions"].as_array().unwrap();
-    let from_nora = collisions
+    let neighbours = taken["neighbours"].as_array().unwrap();
+    let from_nora = neighbours
         .iter()
-        .find(|collision| collision["session"] == json!(nora))
+        .find(|neighbour| neighbour["session"] == json!(nora))
         .unwrap();
     assert_eq!(from_nora["summary"], "rewriting the parser");
     assert_eq!(
@@ -108,7 +108,7 @@ async fn a_take_succeeds_and_returns_who_overlaps() {
     assert!(example.starts_with("path:src/") && example.ends_with("/main.rs"));
 
     let free = mesh.hold("milo", "path:tests/a").await;
-    assert_eq!(free["collisions"], json!([]));
+    assert_eq!(free["neighbours"], json!([]));
 }
 
 // spec: docs/handles/L1-handles#pattern-work
@@ -119,13 +119,13 @@ async fn an_overlap_too_costly_to_settle_is_reported_as_undecided() {
     mesh.hold("nora", "(a{3000})*a").await;
     mesh.join("milo").await;
     let taken = mesh.hold("milo", "(a{2999})*").await;
-    let hold = &taken["collisions"][0]["holds"][0];
+    let hold = &taken["neighbours"][0]["holds"][0];
     assert_eq!(hold["pattern"], "(a{3000})*a");
     assert_eq!(hold["decided"], false);
     assert_eq!(hold.get("example"), None);
 }
 
-// spec: docs/handles/L1-handles#hold-collisions
+// spec: docs/handles/L1-handles#hold-neighbours
 #[tokio::test]
 async fn an_example_longer_than_a_handle_is_left_out() {
     let mesh = Mesh::new();
@@ -134,7 +134,7 @@ async fn an_example_longer_than_a_handle_is_left_out() {
     mesh.join("milo").await;
     for (pattern, has_example) in [("a+", true), ("b+", false)] {
         let taken = mesh.hold("milo", pattern).await;
-        let hold = &taken["collisions"][0]["holds"][0];
+        let hold = &taken["neighbours"][0]["holds"][0];
         assert_eq!(hold["decided"], true);
         assert_eq!(hold.get("example").is_some(), has_example, "{pattern}");
     }
@@ -146,18 +146,18 @@ async fn taking_again_replaces_the_context_and_checks_again() {
     let mesh = Mesh::new();
     mesh.join("milo").await;
     mesh.join("nora").await;
-    assert_eq!(mesh.hold("milo", "a").await["collisions"], json!([]));
+    assert_eq!(mesh.hold("milo", "a").await["neighbours"], json!([]));
     mesh.hold("nora", "a").await;
     let again = json!({"take": [{"pattern": "a", "context": "second"}]});
     let again = mesh.ok("milo", "hold_set", again).await;
-    assert_eq!(again["taken"][0]["collisions"].as_array().unwrap().len(), 1);
+    assert_eq!(again["taken"][0]["neighbours"].as_array().unwrap().len(), 1);
 
     let milo = mesh.join("milo").await;
     let holds = mesh
         .ok(
             "milo",
             "hold_observe",
-            json!({"session": milo, "pattern": "a"}),
+            json!({"where": {"holder": milo, "key": {"matches": "a"}}}),
         )
         .await;
     assert_eq!(holds["holds"].as_array().unwrap().len(), 1);
@@ -194,9 +194,15 @@ async fn a_release_ends_the_callers_overlapping_holds_only() {
     let released = mesh
         .ok("milo", "hold_set", json!({"release": ["a/.*"]}))
         .await;
-    assert_eq!(released["released"], json!(["a/1", "a/[0-9]"]));
+    let released = released["released"].as_array().unwrap();
+    let patterns: Vec<_> = released.iter().map(|hold| &hold["pattern"]).collect();
+    assert_eq!(patterns, ["a/1", "a/[0-9]"]);
     let left = mesh
-        .ok("milo", "hold_observe", json!({"pattern": "a/1|b"}))
+        .ok(
+            "milo",
+            "hold_observe",
+            json!({"where": {"key": {"matches": "a/1|b"}}}),
+        )
         .await;
     assert_eq!(left["holds"].as_array().unwrap().len(), 2);
 }
@@ -208,16 +214,21 @@ async fn breaking_ends_the_named_hold_and_returns_its_context() {
     let nora = mesh.join("nora").await;
     mesh.hold("nora", "a").await;
     mesh.join_scoped("reader", &[".*"], &["hold/b"]).await;
-    let break_ = json!({"break": [{"session": nora, "pattern": "a"}]});
+    let break_ = json!({"break": [{"holder": nora, "pattern": "a"}]});
     mesh.refused("reader", "hold_set", break_.clone()).await;
 
     mesh.join("milo").await;
-    let wrong = json!({"break": [{"session": nora, "pattern": "a|b"}]});
+    let wrong = json!({"break": [{"holder": nora, "pattern": "a|b"}]});
     mesh.refused("milo", "hold_set", wrong).await;
     let broken = mesh.ok("milo", "hold_set", break_).await;
-    assert_eq!(broken["broken"][0]["context"], "testing");
+    assert_eq!(broken["broken"][0]["hold"]["context"], "testing");
+    assert_eq!(broken["broken"][0]["hold"]["holder"], json!(nora));
     let left = mesh
-        .ok("milo", "hold_observe", json!({"pattern": "a"}))
+        .ok(
+            "milo",
+            "hold_observe",
+            json!({"where": {"key": {"matches": "a"}}}),
+        )
         .await;
     assert_eq!(left["holds"], json!([]));
 }
@@ -233,7 +244,11 @@ async fn a_hold_outlives_the_retention_window_while_its_session_lives() {
         mesh.deliveries("nora").await;
     }
     let holds = mesh
-        .ok("nora", "hold_observe", json!({"pattern": "a"}))
+        .ok(
+            "nora",
+            "hold_observe",
+            json!({"where": {"key": {"matches": "a"}}}),
+        )
         .await;
     assert_eq!(holds["holds"].as_array().unwrap().len(), 1);
 }
@@ -248,7 +263,7 @@ async fn takes_releases_and_breaks_are_logged_with_their_actor() {
     mesh.hold("nora", "a").await;
     mesh.hold("nora", "b").await;
     mesh.ok("nora", "hold_set", json!({"release": ["a"]})).await;
-    let break_ = json!({"break": [{"session": nora, "pattern": "b"}]});
+    let break_ = json!({"break": [{"holder": nora, "pattern": "b"}]});
     mesh.ok("milo", "hold_set", break_).await;
 
     let log: Vec<_> = mesh
@@ -280,4 +295,28 @@ async fn a_hold_cannot_be_given_to_another_session() {
     mesh.refused("milo", "hold_set", transfer).await;
     let take_for = json!({"take": [{"pattern": "a", "context": "c", "session": nora}]});
     mesh.refused("milo", "hold_set", take_for).await;
+}
+
+// spec: docs/state/L1-state#change-id-shown
+#[tokio::test]
+async fn releases_breaks_and_leaving_name_their_changes() {
+    let mesh = Mesh::new();
+    let nora = mesh.join("nora").await;
+    mesh.join("milo").await;
+    let taken = mesh.hold("nora", "a").await;
+    mesh.hold("nora", "b").await;
+    mesh.hold("nora", "c").await;
+    let start = mesh.head();
+    let released = mesh.ok("nora", "hold_set", json!({"release": ["a"]})).await;
+    let break_ = json!({"break": [{"holder": nora, "pattern": "b"}]});
+    let broken = mesh.ok("milo", "hold_set", break_).await;
+    let left = mesh.ok("nora", "leave", json!({})).await;
+    let logged: Vec<_> = mesh.log(start).iter().map(|e| e["id"].clone()).collect();
+    assert_eq!(released["released"][0]["id"], logged[0]);
+    assert_eq!(broken["broken"][0]["id"], logged[1]);
+    assert_ne!(broken["broken"][0]["hold"]["id"], logged[1]);
+    assert!(taken["id"].is_string());
+    // Leaving releases the other holds, and ends the session last.
+    assert_eq!(left["released"][0]["id"], logged[2]);
+    assert_eq!(left["id"], *logged.last().unwrap());
 }

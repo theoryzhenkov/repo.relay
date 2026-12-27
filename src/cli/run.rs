@@ -393,7 +393,8 @@ async fn kill(target: Target, id: &str, patience: Duration) -> Result<()> {
     };
     let me = client.own_session(client.credential()?).await?;
     let key = format!("jobs/{me}/{id}");
-    let read = client.tool("state_observe", json!({"key": key})).await?;
+    let read = json!({"where": {"key": key}});
+    let read = client.tool("state_observe", read).await?;
     let entry = &read["values"][0];
     let job = &entry["value"];
     if job.is_null() {

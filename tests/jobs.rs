@@ -92,8 +92,9 @@ impl Agent {
     }
 
     async fn jobs(&self) -> Vec<Value> {
-        let prefix = json!({"prefix": format!("jobs/{}/", self.session)});
-        let read = self.observer.ok("state_observe", prefix).await;
+        let mine = json!({"matches": format!("jobs/{}/.*", self.session)});
+        let mine = json!({"where": {"key": mine}});
+        let read = self.observer.ok("state_observe", mine).await;
         let values = read["values"].as_array().unwrap().iter();
         values.map(|entry| entry["value"].clone()).collect()
     }
@@ -110,7 +111,8 @@ impl Agent {
 
     async fn watch_inbox(&self) {
         let inbox = format!("session:{}", self.session);
-        let watch = json!({"collection": "inbox", "pattern": inbox, "mode": "stream"});
+        let watch =
+            json!({"where": {"collection": "inbox", "key": {"matches": inbox}}, "mode": "stream"});
         self.client
             .ok("watch_set", json!({"create": [watch]}))
             .await;
@@ -167,7 +169,8 @@ async fn a_command_behaves_as_if_run_directly_and_is_published() {
     let node = TestNode::start().await;
     let nora = Agent::join(&node).await;
     nora.watch_inbox().await;
-    let watch = json!({"collection": "state", "pattern": "jobs/.*", "mode": "stream"});
+    let watch =
+        json!({"where": {"collection": "state", "key": {"matches": "jobs/.*"}}, "mode": "stream"});
     nora.client
         .ok("watch_set", json!({"create": [watch]}))
         .await;
@@ -399,11 +402,17 @@ async fn the_end_of_a_background_job_reaches_a_waiting_session() {
     let delivery: Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(delivery["summary"], format!("job {id} exited with 4"));
 
-    let inbox = json!({"handle": format!("session:{}", nora.session)});
+    let inbox = json!({"where": {"key": format!("session:{}", nora.session)}});
     let messages = nora.client.ok("message_observe", inbox).await;
     let messages = messages["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1);
-    assert!(messages[0]["body"].as_str().unwrap().ends_with("hello\n"));
+    let content = messages[0]["content"].as_str().unwrap();
+    assert!(content.starts_with(&format!("job {id} exited with 4\n")));
+    assert!(content.ends_with("hello\n"));
+    // It refers to the job's published end.
+    let key = json!({"where": {"key": format!("jobs/{}/{id}", nora.session)}});
+    let ended = nora.observer.ok("state_observe", key).await;
+    assert_eq!(messages[0]["refs"], json!([ended["values"][0]["id"]]));
     assert_eq!(nora.job("exited").await["exit_code"], 4);
 
     // Through an open Events stream.

@@ -4,7 +4,7 @@ use common::mesh::{DAY, Mesh};
 use serde_json::{Value, json};
 
 fn state(pattern: &str, mode: &str) -> Value {
-    json!({"collection": "state", "pattern": pattern, "mode": mode})
+    json!({"where": {"collection": "state", "key": {"matches": pattern}}, "mode": mode})
 }
 
 // spec: docs/subscriptions/L1-subscriptions#watch-owner
@@ -25,21 +25,22 @@ async fn a_watch_is_its_creators_until_cancelled_or_used_up() {
     mesh.set("milo", "k", json!(2)).await;
     let left = mesh.deliveries("nora").await;
     assert_eq!(left.len(), 1);
-    assert_eq!(left[0]["watch_id"], json!(watch));
+    assert_eq!(left[0]["watch"], json!(watch));
     mesh.ok("nora", "watch_set", json!({"cancel": [watch]}))
         .await;
     mesh.set("milo", "k", json!(3)).await;
     assert!(mesh.deliveries("nora").await.is_empty());
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-selector
+// spec: docs/subscriptions/L1-subscriptions#watch-where
 #[tokio::test]
-async fn a_selector_combines_a_collection_a_pattern_and_equal_fields() {
+async fn a_watch_names_one_collection_and_says_something_about_its_key() {
     let mesh = Mesh::new();
     mesh.join("nora").await;
     mesh.join("milo").await;
     let mut watch = state("task/.*", "stream");
-    watch["where"] = json!({"status": "done", "tries": 2});
+    watch["where"]["value.status"] = json!("done");
+    watch["where"]["value.tries"] = json!(2);
     mesh.watch("nora", watch).await;
     for (key, value) in [
         ("task/1", json!({"status": "done", "tries": 1})),
@@ -57,11 +58,71 @@ async fn a_selector_combines_a_collection_a_pattern_and_equal_fields() {
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0]["key"], "task/3");
 
-    let unknown = json!({"create": [{"collection": "watch", "pattern": "a", "mode": "stream"}]});
-    mesh.refused("nora", "watch_set", unknown).await;
+    for conditions in [
+        json!({"key": "a"}),
+        json!({"collection": "state"}),
+        json!({"collection": "watch", "key": "a"}),
+        json!({"collection": {"not": "state"}, "key": "a"}),
+        json!({"collection": {"matches": "state|hold"}, "key": "a"}),
+    ] {
+        let create = json!({"create": [{"where": conditions}]});
+        let error = mesh.refused("nora", "watch_set", create).await;
+        assert!(
+            error.contains("`collection`") || error.contains("`key`"),
+            "{error}"
+        );
+    }
+    for field in ["collection", "pattern", "urgency"] {
+        let mut watch = state("a", "stream");
+        watch[field] = json!("state");
+        mesh.refused("nora", "watch_set", json!({"create": [watch]}))
+            .await;
+    }
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-match
+// spec: docs/subscriptions/L1-subscriptions#watch-default-actor
+// spec: docs/subscriptions/L1-subscriptions#watch-default-mode
+// spec: docs/subscriptions/L1-subscriptions#watch-returned
+#[tokio::test]
+async fn a_watch_is_returned_in_full_and_can_be_sent_back() {
+    let mesh = Mesh::new();
+    mesh.join("nora").await;
+    let not_me = json!({"not": "me"});
+    let mut asked = Vec::new();
+    for collection in ["session", "hold", "state", "inbox"] {
+        asked.push(json!({"where": {"collection": collection, "key": "k"}}));
+    }
+    asked.push(json!({"where": {"collection": "state", "key": "k", "actor": "me"}, "mode": "state", "once": true}));
+    let created = mesh.ok("nora", "watch_set", json!({"create": asked})).await;
+    let created = created["created"].as_array().unwrap().clone();
+    let observed = mesh.ok("nora", "watch_observe", json!({})).await;
+    assert_eq!(observed["watches"], json!(created));
+
+    for (watch, actor) in created.iter().zip([
+        Some(&not_me),
+        Some(&not_me),
+        Some(&not_me),
+        None,
+        Some(&json!("me")),
+    ]) {
+        assert_eq!(watch["where"].get("actor"), actor, "{watch}");
+        let mut again = watch.clone();
+        let id = again.as_object_mut().unwrap().remove("watch").unwrap();
+        assert!(id.is_string());
+        let resent = mesh
+            .ok("nora", "watch_set", json!({"create": [again]}))
+            .await;
+        let mut resent = resent["created"][0].clone();
+        resent.as_object_mut().unwrap().remove("watch");
+        assert_eq!(resent, again);
+    }
+    assert_eq!(
+        created[0],
+        json!({"watch": created[0]["watch"], "where": {"collection": "session", "key": "k", "actor": not_me}, "mode": "stream", "once": false})
+    );
+}
+
+// spec: docs/subscriptions/L1-subscriptions#where-pattern
 #[tokio::test]
 async fn hold_watches_match_overlapping_patterns_and_others_whole_keys() {
     let mesh = Mesh::new();
@@ -71,7 +132,7 @@ async fn hold_watches_match_overlapping_patterns_and_others_whole_keys() {
     mesh.set("milo", "kk", json!(1)).await;
     assert!(mesh.deliveries("nora").await.is_empty());
 
-    let watch = json!({"collection": "hold", "pattern": "path:src/.*", "mode": "stream"});
+    let watch = json!({"where": {"collection": "hold", "key": {"matches": "path:src/.*"}}, "mode": "stream"});
     mesh.watch("nora", watch).await;
     mesh.hold("milo", "path:.*/main").await;
     mesh.hold("milo", "path:docs/.*").await;
@@ -104,7 +165,7 @@ async fn the_modes_deliver_all_the_latest_or_what_holds() {
     mesh.watch("every", state(".*", "stream")).await;
     mesh.watch("latest", state(".*", "state")).await;
     let mut condition = state(".*", "condition");
-    condition["where"] = done.clone();
+    condition["where"]["value.status"] = json!("done");
     let created = mesh
         .ok("done", "watch_set", json!({"create": [condition]}))
         .await;
@@ -132,7 +193,9 @@ async fn since_replays_what_was_stored_after_the_position() {
     mesh.join("nora").await;
     mesh.join("milo").await;
     mesh.set("milo", "k", json!(1)).await;
-    let read = mesh.ok("nora", "state_observe", json!({"key": "k"})).await;
+    let read = mesh
+        .ok("nora", "state_observe", json!({"where": {"key": "k"}}))
+        .await;
     mesh.set("milo", "k", json!(2)).await;
     mesh.set("milo", "k", json!(3)).await;
     for (mode, count) in [("stream", 2), ("state", 1)] {
@@ -145,21 +208,46 @@ async fn since_replays_what_was_stored_after_the_position() {
     }
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-own
+// spec: docs/subscriptions/L1-subscriptions#watch-no-hidden
+// spec: docs/subscriptions/L1-subscriptions#watch-default-actor
 #[tokio::test]
-async fn own_changes_are_left_out_except_messages_to_oneself() {
+async fn own_changes_are_left_out_only_by_a_condition_the_watch_shows() {
     let mesh = Mesh::new();
     mesh.join("nora").await;
-    mesh.hold("nora", "@nora").await;
+    mesh.join("milo").await;
     mesh.watch("nora", state(".*", "stream")).await;
-    let inbox = json!({"collection": "inbox", "pattern": ".*", "mode": "stream"});
+    let inbox = json!({"where": {"collection": "inbox", "key": {"matches": ".*"}}});
     mesh.watch("nora", inbox).await;
     mesh.set("nora", "k", json!(1)).await;
-    mesh.send("nora", "@milo", "to someone else").await;
-    let sent = mesh.send("nora", "@nora", "note to self").await;
+    // A message to anyone matches an inbox watch without a condition on `actor`.
+    let sent = mesh.send("nora", "@milo", "to someone else").await;
     let deliveries = sent["_deliveries"].as_array().unwrap();
     assert_eq!(deliveries.len(), 1);
-    assert_eq!(deliveries[0]["summary"], "note to self");
+    assert_eq!(deliveries[0]["summary"], "to someone else");
+
+    let mut mine = state("k", "stream");
+    mine["where"]["actor"] = json!("me");
+    let mine = mesh.watch("nora", mine).await;
+    mesh.set("milo", "k", json!(2)).await;
+    assert_eq!(mesh.summaries("nora").await, ["set 2"]);
+    let written = mesh
+        .ok(
+            "nora",
+            "state_set",
+            json!({"key": "k", "value": 3, "summary": "s"}),
+        )
+        .await;
+    let deliveries = written["_deliveries"].as_array().unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0]["watch"], json!(mine));
+    assert_eq!(deliveries[0]["change"], written["id"]);
+
+    let mut all = state("all", "stream");
+    all["where"]["actor"] = json!({"matches": ".*"});
+    let all = mesh.watch("nora", all).await;
+    let set = json!({"key": "all", "value": 1, "summary": "s"});
+    let written = mesh.ok("nora", "state_set", set).await;
+    assert_eq!(written["_deliveries"][0]["watch"], json!(all));
 }
 
 // spec: docs/subscriptions/L1-subscriptions#watch-scope
@@ -230,7 +318,7 @@ async fn unread_deliveries_past_retention_become_a_gap_or_the_current_value() {
     assert_eq!(deliveries.len(), 2, "{deliveries:?}");
     let (current, gaps): (Vec<_>, Vec<_>) = deliveries
         .iter()
-        .partition(|delivery| delivery["watch_id"] == json!(latest));
+        .partition(|delivery| delivery["watch"] == json!(latest));
     assert_eq!(current[0]["summary"], "set 2");
     assert_eq!(gaps[0]["gap"], 2);
     assert_eq!((gaps[0].get("key"), gaps[0].get("change")), (None, None));

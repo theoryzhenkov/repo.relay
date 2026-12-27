@@ -4,6 +4,7 @@
 //! [`Tx::apply`] stores it, updates current values, and queues deliveries, all
 //! in the transaction of the request that caused it.
 
+mod conditions;
 mod deliveries;
 mod holds;
 mod messages;
@@ -30,9 +31,10 @@ use uuid::Uuid;
 
 use crate::{config::Config, link::Upstream, pattern::Pattern, rev};
 
+pub use conditions::{Condition, Where};
 pub use deliveries::{Batch, Delivery};
 pub use holds::{Break, HoldSet, Take};
-pub use messages::{Kind, Send};
+pub use messages::Send;
 pub use sessions::{Join, Scope, Session};
 pub use state::StateSet;
 pub use sync::{Absorbed, Cas, Reply, Request, Verdict, credential_scope};
@@ -490,6 +492,13 @@ impl Tx<'_> {
             ],
         )?;
         entry.pos = self.db.last_insert_rowid();
+        let mut referring = self
+            .db
+            .prepare_cached("INSERT OR IGNORE INTO refs (ref, pos) VALUES (?, ?)")?;
+        for id in &entry.refs {
+            referring.execute(params![id, entry.pos])?;
+        }
+        drop(referring);
         self.db
             .execute("UPDATE meta SET rev = max(rev, ?)", [&entry.rev])?;
         let is_current = self.update_current(&entry)?;

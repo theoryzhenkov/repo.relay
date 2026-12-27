@@ -42,43 +42,44 @@ pub enum Command {
     Join {
         #[arg(long)]
         summary: Option<String>,
-        #[arg(long)]
-        status: Option<String>,
         /// Name and value that say what the session is, as <name>=<value>; repeatable.
         #[arg(long, value_parser = pair)]
         meta: Vec<(String, String)>,
     },
     /// End the session.
     Leave,
-    /// List sessions, or show one with its holds.
-    Sessions { id: Option<String> },
+    /// List sessions.
+    Sessions {
+        /// Show only this session.
+        id: Option<String>,
+        #[command(flatten)]
+        filter: Filter,
+    },
     /// Take, release, break, or list holds.
     #[command(subcommand)]
     Hold(Hold),
     /// Read or write state keys.
     #[command(subcommand)]
     State(State),
-    /// Send a message to handles or to a thread.
+    /// Send a message to handles.
     Send {
-        #[arg(long, required_unless_present = "thread")]
+        /// Handle whose inbox gets the message; repeatable.
+        #[arg(long, required = true)]
         to: Vec<String>,
-        #[arg(long, conflicts_with = "to")]
-        thread: Option<String>,
-        /// message, ask, or reply
-        #[arg(long)]
-        kind: String,
-        #[arg(long)]
-        summary: String,
         #[command(flatten)]
         note: Note,
-        body: String,
+        content: String,
     },
-    /// Read an inbox or a thread.
+    /// Read inboxes or a conversation.
     Messages {
-        #[arg(long, required_unless_present = "thread")]
+        /// Read this handle's inbox.
+        #[arg(long)]
         handle: Option<String>,
-        #[arg(long, conflicts_with = "handle")]
-        thread: Option<String>,
+        /// Read this message and every message connected to it by refs.
+        #[arg(long)]
+        conversation: Option<String>,
+        #[command(flatten)]
+        filter: Filter,
         #[arg(long)]
         since: Option<i64>,
     },
@@ -120,12 +121,7 @@ pub enum Hold {
         holder: String,
         pattern: String,
     },
-    List {
-        #[arg(long)]
-        pattern: Option<String>,
-        #[arg(long)]
-        holder: Option<String>,
-    },
+    List(Filter),
 }
 
 #[derive(Subcommand)]
@@ -133,9 +129,7 @@ pub enum State {
     Get {
         key: String,
     },
-    List {
-        prefix: String,
-    },
+    List(Filter),
     /// Write a key. A value that parses as JSON is stored as JSON, any other as text.
     Set {
         key: String,
@@ -171,6 +165,61 @@ pub struct Note {
     meta: Vec<(String, String)>,
 }
 
+#[derive(Args)]
+pub struct Filter {
+    /// Condition as <field>=<value>, <field>!=<value>, or <field>~=<pattern>; repeatable.
+    #[arg(long = "where", value_parser = condition)]
+    where_: Vec<(String, Value)>,
+}
+
+/// One `--where` option as the field and condition of a `where`.
+fn condition(text: &str) -> Result<(String, Value), &'static str> {
+    let (name, text) = text
+        .split_once('=')
+        .ok_or("expected <field>=<value>, <field>!=<value>, or <field>~=<pattern>")?;
+    let (name, operator) = match (name.strip_suffix('!'), name.strip_suffix('~')) {
+        (Some(name), _) => (name, Some("not")),
+        (_, Some(name)) => (name, Some("matches")),
+        _ => (name, None),
+    };
+    // These fields are strings, even one that looks like JSON.
+    let is_text = matches!(name, "key" | "actor" | "holder" | "id" | "action");
+    let value = match is_text || operator == Some("matches") {
+        true => json!(text),
+        false => value(text),
+    };
+    let condition = match operator {
+        Some(operator) => json!({operator: value}),
+        None => value,
+    };
+    Ok((name.to_owned(), condition))
+}
+
+/// The `where` of the options and positional arguments, if there is any.
+fn conditions(
+    filter: Filter,
+    positional: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Result<Option<Value>> {
+    let positional = positional.into_iter();
+    let positional = positional.map(|(name, condition)| (name.to_owned(), condition));
+    let mut conditions = Map::new();
+    for (name, condition) in positional.chain(filter.where_) {
+        if conditions.insert(name.clone(), condition).is_some() {
+            anyhow::bail!("`{name}` has more than one condition");
+        }
+    }
+    Ok((!conditions.is_empty()).then_some(Value::Object(conditions)))
+}
+
+/// The arguments of a tool that reads what matches a `where`.
+fn reading(filter: Filter, key: Option<String>) -> Result<Value> {
+    let key = key.map(|key| ("key", json!(key)));
+    Ok(match conditions(filter, key)? {
+        Some(conditions) => json!({"where": conditions}),
+        None => json!({}),
+    })
+}
+
 fn pair(text: &str) -> Result<(String, String), &'static str> {
     let (name, value) = text.split_once('=').ok_or("expected <name>=<value>")?;
     Ok((name.to_owned(), value.to_owned()))
@@ -185,13 +234,13 @@ pub enum Watch {
     Add {
         /// session, hold, state, or inbox
         collection: String,
-        pattern: String,
-        /// stream, state, or condition
+        /// Regular expression the key must match.
+        pattern: Option<String>,
+        /// stream (the default), state, or condition
         #[arg(long)]
-        mode: String,
-        /// Field the entry must have, as <name>=<value>; repeatable.
-        #[arg(long = "where", value_parser = field)]
-        where_: Vec<(String, Value)>,
+        mode: Option<String>,
+        #[command(flatten)]
+        filter: Filter,
         #[arg(long)]
         once: bool,
         #[arg(long)]
@@ -226,11 +275,6 @@ pub enum Token {
 
 fn value(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| json!(text))
-}
-
-fn field(text: &str) -> Result<(String, Value), String> {
-    let (name, text) = text.split_once('=').ok_or("expected <name>=<value>")?;
-    Ok((name.to_owned(), value(text)))
 }
 
 impl Command {
@@ -269,11 +313,12 @@ impl Command {
                     .await?
             }
             Self::Jobs { job } => {
-                let read = client.tool("state_observe", json!({"prefix": "jobs/"}));
+                let jobs = json!({"where": {"key": {"matches": "jobs/.*"}}});
+                let read = client.tool("state_observe", jobs);
                 run::jobs(read.await?, job.as_deref())?
             }
             session => {
-                let (tool, args) = session.tool();
+                let (tool, args) = session.tool()?;
                 client.tool(tool, args).await?
             }
         };
@@ -281,21 +326,20 @@ impl Command {
         Ok(())
     }
 
-    fn tool(self) -> (&'static str, Value) {
-        match self {
+    fn tool(self) -> Result<(&'static str, Value)> {
+        Ok(match self {
             Self::Join {
                 summary,
-                status,
                 meta: pairs,
             } => {
-                let mut args = json!({"summary": summary, "status": status});
+                let mut args = json!({"summary": summary});
                 if !pairs.is_empty() {
                     args["meta"] = json!(meta(pairs));
                 }
                 ("join", args)
             }
             Self::Leave => ("leave", json!({})),
-            Self::Sessions { id } => ("session_observe", json!({"session": id})),
+            Self::Sessions { id, filter } => ("session_observe", reading(filter, id)?),
             Self::Hold(Hold::Take {
                 pattern,
                 context,
@@ -310,14 +354,11 @@ impl Command {
             Self::Hold(Hold::Release { pattern }) => ("hold_set", json!({"release": [pattern]})),
             Self::Hold(Hold::Break { holder, pattern }) => (
                 "hold_set",
-                json!({"break": [{"session": holder, "pattern": pattern}]}),
+                json!({"break": [{"holder": holder, "pattern": pattern}]}),
             ),
-            Self::Hold(Hold::List { pattern, holder }) => (
-                "hold_observe",
-                json!({"pattern": pattern, "session": holder}),
-            ),
-            Self::State(State::Get { key }) => ("state_observe", json!({"key": key})),
-            Self::State(State::List { prefix }) => ("state_observe", json!({"prefix": prefix})),
+            Self::Hold(Hold::List(filter)) => ("hold_observe", reading(filter, None)?),
+            Self::State(State::Get { key }) => ("state_observe", json!({"where": {"key": key}})),
+            Self::State(State::List(filter)) => ("state_observe", reading(filter, None)?),
             Self::State(State::Set {
                 key,
                 value: text,
@@ -338,51 +379,49 @@ impl Command {
                     "refs": write.note.refs, "meta": meta(write.note.meta),
                 }),
             ),
-            Self::Send {
-                to,
-                thread,
-                kind,
-                summary,
-                note,
-                body,
-            } => (
+            Self::Send { to, note, content } => (
                 "message_send",
                 json!({
-                    "to": to, "thread": thread, "kind": kind,
-                    "summary": summary, "body": body,
+                    "targets": to, "content": content,
                     "refs": note.refs, "meta": meta(note.meta),
                 }),
             ),
             Self::Messages {
                 handle,
-                thread,
+                conversation,
+                filter,
                 since,
-            } => (
-                "message_observe",
-                json!({"handle": handle, "thread": thread, "since": since}),
-            ),
+            } => {
+                let mut args = reading(filter, handle)?;
+                args["conversation"] = json!(conversation);
+                args["since"] = json!(since);
+                ("message_observe", args)
+            }
             Self::Watch(Watch::Add {
                 collection,
                 pattern,
                 mode,
-                where_,
+                filter,
                 once,
                 since,
-            }) => (
-                "watch_set",
-                json!({"create": [{
-                    "collection": collection, "pattern": pattern, "mode": mode,
-                    "where": where_.into_iter().collect::<Map<_, _>>(),
-                    "once": once, "since": since,
-                }]}),
-            ),
+            }) => {
+                let key = pattern.map(|pattern| ("key", json!({"matches": pattern})));
+                let positional = [("collection", json!(collection))].into_iter().chain(key);
+                let mut watch = json!({
+                    "where": conditions(filter, positional)?, "once": once, "since": since,
+                });
+                if let Some(mode) = mode {
+                    watch["mode"] = json!(mode);
+                }
+                ("watch_set", json!({"create": [watch]}))
+            }
             Self::Watch(Watch::Cancel { id }) => ("watch_set", json!({"cancel": [id]})),
             Self::Watch(Watch::List) => ("watch_observe", json!({})),
             Self::Wait { timeout } => ("wait", json!({"timeout_ms": timeout.as_millis() as u64})),
             Self::Jobs { .. } | Self::Token(_) | Self::Log { .. } | Self::Gc => {
                 unreachable!("these do more than call a tool")
             }
-        }
+        })
     }
 }
 

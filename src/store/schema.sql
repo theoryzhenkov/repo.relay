@@ -42,8 +42,16 @@ CREATE TABLE IF NOT EXISTS log (
   data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS log_key ON log (collection, key, pos);
-CREATE INDEX IF NOT EXISTS log_thread ON log (json_extract(data, '$.thread')) WHERE collection = 'inbox';
 CREATE INDEX IF NOT EXISTS log_id ON log (id);
+
+-- Which log entries name a change in their refs. A referring entry can be here
+-- before the one it names. Rows go with their log entries.
+CREATE TABLE IF NOT EXISTS refs (
+  ref TEXT NOT NULL,
+  pos INTEGER NOT NULL REFERENCES log (pos) ON DELETE CASCADE,
+  PRIMARY KEY (ref, pos)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS refs_pos ON refs (pos);
 
 -- The entry with the highest revision for each state key, session, hold, and
 -- watch. One that ended its value stays for the retention window, so that an

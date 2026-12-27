@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Entry, Error, Meta, Note, Result, Session, Tx, within};
+use super::{Collection, Entry, Error, Meta, Note, Result, Session, Tx, Where, within};
 use crate::pattern::{Found, Pattern};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -40,17 +40,22 @@ pub struct Take {
 #[serde(deny_unknown_fields)]
 pub struct Break {
     /// Session whose hold ends.
-    pub session: String,
+    pub holder: String,
     /// The hold's exact pattern.
     pub pattern: String,
 }
 
 pub(super) fn hold_json(hold: &Entry) -> Value {
     json!({
-        "session": hold.data["session"], "pattern": hold.key,
+        "holder": hold.data["session"], "pattern": hold.key,
         "context": hold.data["context"], "id": hold.id, "actor": hold.actor,
         "time": hold.time(), "refs": hold.refs, "meta": hold.meta,
     })
+}
+
+/// How a reply names a hold that a release ended.
+pub(super) fn released_json(release: Entry) -> Value {
+    json!({"id": release.id, "pattern": release.key})
 }
 
 /// The handle every session holds for as long as it exists.
@@ -66,8 +71,8 @@ impl Tx<'_> {
             for hold in self.holds_of(&me.id)? {
                 // A session's own handle is held for as long as it exists.
                 if hold.key != own_handle(&me.id) && self.overlap(&pattern, &hold.key)?.possible() {
-                    self.end_hold(&me.id, &me.id, &hold.key, "release")?;
-                    released.push(hold.key);
+                    let release = self.end_hold(&me.id, &me.id, &hold.key, "release")?;
+                    released.push(released_json(release));
                 }
             }
         }
@@ -86,14 +91,14 @@ impl Tx<'_> {
         let mut taken = Vec::new();
         for Take { pattern, .. } in take {
             let compiled = self.compile(pattern)?;
-            let collisions = self.collisions(me, &compiled)?;
+            let neighbours = self.neighbours(me, &compiled)?;
             let own = self.holds_of(&me.id)?;
             let id = own
                 .iter()
                 .find(|hold| hold.key == *pattern)
                 .map(|hold| &hold.id);
             taken.push(json!({
-                "pattern": pattern, "id": id, "collisions": collisions, "complete": complete,
+                "pattern": pattern, "id": id, "neighbours": neighbours, "complete": complete,
             }));
         }
         Ok(json!(taken))
@@ -114,12 +119,12 @@ impl Tx<'_> {
     }
 
     fn break_hold(&mut self, me: &Session, target: &Break) -> Result<Value> {
-        if target.session == me.id {
+        if target.holder == me.id {
             return Err(Error::Refused(
                 "that hold is this session's own; release it instead".into(),
             ));
         }
-        if target.pattern == own_handle(&target.session) {
+        if target.pattern == own_handle(&target.holder) {
             return Err(Error::Refused(
                 "a session's own handle cannot be broken".into(),
             ));
@@ -127,7 +132,7 @@ impl Tx<'_> {
         let pattern = self.compile(&target.pattern)?;
         self.require_hold_scope(me, &target.pattern, &pattern)?;
         let hold = self
-            .holds_of(&target.session)?
+            .holds_of(&target.holder)?
             .into_iter()
             .find(|hold| hold.key == target.pattern)
             .ok_or_else(|| {
@@ -136,8 +141,8 @@ impl Tx<'_> {
                     target.pattern
                 ))
             })?;
-        self.end_hold(&me.id, &target.session, &target.pattern, "break")?;
-        Ok(hold_json(&hold))
+        let broken = self.end_hold(&me.id, &target.holder, &target.pattern, "break")?;
+        Ok(json!({"id": broken.id, "hold": hold_json(&hold)}))
     }
 
     pub(super) fn end_hold(
@@ -146,10 +151,9 @@ impl Tx<'_> {
         holder: &str,
         pattern: &str,
         action: &str,
-    ) -> Result<()> {
+    ) -> Result<Entry> {
         let data = json!({"action": action, "session": holder});
-        self.write(actor, "hold", pattern, action, Note::default(), data)?;
-        Ok(())
+        self.write(actor, "hold", pattern, action, Note::default(), data)
     }
 
     pub(super) fn holds_of(&self, session: &str) -> Result<Vec<Entry>> {
@@ -220,8 +224,8 @@ impl Tx<'_> {
     }
 
     /// Other sessions with holds that overlap `pattern`.
-    fn collisions(&mut self, me: &Session, pattern: &Pattern) -> Result<Vec<Value>> {
-        let mut collisions = Vec::new();
+    fn neighbours(&mut self, me: &Session, pattern: &Pattern) -> Result<Vec<Value>> {
+        let mut neighbours = Vec::new();
         for session in self.all_holders()? {
             if session == me.id {
                 continue;
@@ -246,35 +250,19 @@ impl Tx<'_> {
                 handles.push(hold.key);
             }
             if !overlaps.is_empty() {
-                collisions.push(json!({
+                neighbours.push(json!({
                     "session": session, "handles": handles,
                     "summary": self.session_data(&session)?["summary"],
                     "last_seen": self.last_seen(&session)?, "holds": overlaps,
                 }));
             }
         }
-        Ok(collisions)
+        Ok(neighbours)
     }
 
-    pub fn hold_observe(
-        &mut self,
-        me: &Session,
-        pattern: Option<&str>,
-        session: Option<&str>,
-    ) -> Result<Value> {
-        let pattern = pattern.map(|source| self.compile(source)).transpose()?;
-        let mut holds = Vec::new();
-        for hold in self.current("hold")? {
-            let wanted = session.is_none_or(|session| hold.data["session"] == session)
-                && match &pattern {
-                    Some(pattern) => self.overlap(pattern, &hold.key)?.possible(),
-                    None => true,
-                };
-            if wanted && self.may_read(&me.scope, "hold", &hold.key)? {
-                holds.push(hold_json(&hold));
-            }
-        }
-        Ok(json!({"holds": holds}))
+    pub fn hold_observe(&mut self, me: &Session, conditions: &Where) -> Result<Value> {
+        let holds = self.select(me, Collection::Hold, conditions)?;
+        Ok(json!({"holds": holds.iter().map(hold_json).collect::<Vec<_>>()}))
     }
 
     /// Sessions holding a pattern that matches `handle`.
