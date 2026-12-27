@@ -224,7 +224,7 @@ fn check(
         let Value::Object(data) = json!(delivery) else {
             unreachable!("a delivery serializes to an object")
         };
-        let mut event = EventOccurrence::new(delivery.id, "relay.delivery", delivery.at, data);
+        let mut event = EventOccurrence::new(delivery.id, "relay.delivery", delivery.time, data);
         event.cursor = Some(delivery.seq.to_string());
         checked.events.push(event);
     }
@@ -410,7 +410,7 @@ fn result(response: Response) -> CallToolResult {
             .map(|delivery| {
                 let mut item = json!(delivery);
                 item["id"] = json!(delivery.id);
-                item["at"] = json!(delivery.at);
+                item["time"] = json!(delivery.time);
                 item
             })
             .collect();

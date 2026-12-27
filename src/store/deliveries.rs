@@ -22,7 +22,7 @@ pub struct Delivery {
     pub id: String,
     /// RFC 3339 time the delivery was queued.
     #[serde(skip)]
-    pub at: String,
+    pub time: String,
     pub watch: String,
     pub collection: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,7 +46,7 @@ impl Delivery {
         Ok(Self {
             seq: row.get(0)?,
             id: row.get(1)?,
-            at: iso(row.get(2)?),
+            time: iso(row.get(2)?),
             watch: row.get(3)?,
             collection: row.get(4)?,
             key: row.get(5)?,

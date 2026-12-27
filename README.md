@@ -269,7 +269,7 @@ v0.4 keeps its database in a new file, `relay-4.db`, and starts empty. It does n
 | `rev` in results, `taken_at` | `id`, `time` |
 | `pattern`, `prefix`, `handle`, `session`, and `key` arguments of the `_observe` tools | Conditions in `where` |
 | Watch `collection` and `pattern`, `where` on fields | All in `where`; state fields are `value.<field>` |
-| `watch_id` in deliveries | `watch` |
+| `watch_id`, `at` in deliveries | `watch`, `time` |
 | Own changes are never delivered | `"actor": {"not": "me"}`, filled in and shown in the reply |
 
 From v0.2, follow this table too, and remove the old adapters, hooks, and plugins from your harnesses. The v0.3 README has [the table for that step](https://github.com/theoryzhenkov/repo.relay/blob/v0.3.0/README.md#upgrade-from-v02).

@@ -618,8 +618,9 @@ async fn a_node_that_comes_back_gets_the_job_and_its_end() {
     let _node = TestNode::start_again(stopped).await;
     assert_eq!(nora.job("exited").await["exit_code"], 6);
     let waited = nora.client.ok("wait", json!({"timeout_ms": 10_000})).await;
-    let summary = &waited["_deliveries"][0]["summary"];
-    assert_eq!(summary, &json!(format!("job {id} exited with 6")));
+    let delivery = &waited["_deliveries"][0];
+    assert_eq!(delivery["summary"], format!("job {id} exited with 6"));
+    assert!(delivery["time"].is_string() && delivery.get("at").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
