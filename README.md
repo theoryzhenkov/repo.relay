@@ -11,7 +11,8 @@ relay records facts and delivers them. It starts no agents, assigns no work, run
 ## Install
 
 ```sh
-brew install theoryzhenkov/tap/relay                                          # macOS, Linux
+brew tap theoryzhenkov/tap && brew trust --formula theoryzhenkov/tap/relay    # macOS, Linux
+brew install theoryzhenkov/tap/relay
 cargo install --git https://github.com/theoryzhenkov/repo.relay --locked      # from source
 nix profile install github:theoryzhenkov/repo.relay                           # Nix
 ```
