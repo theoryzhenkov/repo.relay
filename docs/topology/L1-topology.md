@@ -38,7 +38,7 @@ The hub ends a revoked node's sessions by writing the entries their expiry would
 | --- | --- | --- |
 | hub-forward | MUST | The hub stores the entries nodes send and forwards each to every other node whose scope reads it. |
 | hub-order | MUST | While a node is connected, its compare-and-set writes and hold takes are applied at the hub, one at a time, before the node replies. |
-| hub-bind | MUST | The hub answers no request without a valid node credential or token, whatever address it is bound to. |
+| hub-bind | MUST | The hub answers no request without a valid node credential or token, whatever address it is bound to, except that it refuses v0.3 nodes by naming the version mismatch. |
 | hub-cas-scope | MUST | The hub checks that a node may write a key before it compares revisions, so a compare-and-set write to any other key is refused alike whether or not the key exists. |
 | hub-repeat | MUST | A compare-and-set write the hub already applied is answered as accepted when the exchange carrying it is repeated. If its answer was lost, the node reports the outcome as unknown, and an applied write reaches it like any other entry. |
 
@@ -51,7 +51,7 @@ The hub ends a revoked node's sessions by writing the entries their expiry would
 | sync-union | MUST | Messages from different nodes are all kept, and so are holds of different sessions; merging never drops either. |
 | sync-once | MUST | Applying an entry a store already has changes nothing. |
 | sync-offline | MUST | While its hub is unreachable a node accepts writes and sends them on reconnect, except compare-and-set writes, which fail with an explicit error. |
-| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up, or while the hub refuses an entry of the node for clock skew its node id, or a different sync version. `complete: true` covers only what the node's scope lets it read. |
+| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up, or while the hub refuses an entry of the node for clock skew or its node id, or refuses the node itself for its credential or sync version. `complete: true` covers only what the node's scope lets it read. |
 | sync-incomplete | MUST | Every result with `complete: false` says why in `incomplete`. |
 | sync-batch | MUST | One exchange carries at most `sync.batch_bytes` of entries, except that a larger entry travels alone. |
 | sync-last-seen | MUST | Exchanges carry each session's `last_seen`, so other nodes show it up to half of `sync.max_silence` late. |
@@ -72,12 +72,12 @@ A plain state write made offline can replace a newer-looking value, or lose to o
 | version-equal | MUST | Every release has a sync version, and a node and hub exchange entries only if theirs are equal. |
 | version-first | MUST | Neither side stores an entry from the other, or sends it one, before it knows that the versions are equal. |
 | version-refusal | MUST | On a mismatch the node and the hub each log an error that names both releases, as far as the other side reveals its own, and says which side to update. |
-| version-old-node | MUST | A v0.3 node gets the hub's refusal as an error in the form v0.3 logs. |
-| version-alone | MUST | A refused node works on alone, keeps its unsent entries, and goes on trying, so it recovers without a restart once the other side is updated. |
+| version-old-node | MUST | A v0.3 node gets the hub's refusal as an error in the form v0.3 logs, whether or not the hub knows its credential. If it does not, the error also says that the node needs a new one. |
+| version-alone | MUST | A refused node works on alone, keeps its unsent entries, and goes on trying, so it recovers without a restart once the versions are equal and the hub knows its credential. |
 | version-store | MUST | The store's file name carries the version of its format: `relay-<n>.db`. A release opens only the file of its own format, creates it if there is none, and never reads, changes, or deletes another. |
 | version-token | MUST | A new store accepts the mesh token already in the state directory. |
 
-The sync version changes only when the exchange itself does, so most updates need no coordination. When it changes, all machines of a mesh are updated together. relay converts no data between formats: a release with a new one starts empty, and the previous release still finds its own file. What was only in the old store is gone from view, including sessions, so agents join again, and the node credentials a hub had minted, so the operator mints new ones. The mesh token carries over because clients read it from its file.
+The sync version changes only when the exchange itself does, so most updates need no coordination. When it changes, all machines of a mesh are updated together. relay converts no data between formats: a release with a new one starts empty, and the previous release still finds its own file. What was only in the old store is gone from view, including sessions, so agents join again, and the node credentials a hub had minted, so the operator mints new ones. A hub that is asked with a credential it does not know says that this may be why. The mesh token carries over because clients read it from its file.
 
 An operator reads the log, but an agent sees only results, so the reason is in them too:
 

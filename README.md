@@ -212,7 +212,7 @@ The mesh token cannot be revoked. To replace it, delete `token` in the state dir
 
 One mesh is one trust domain. Sessions that joined with a mesh token can read each other's messages and state, write to all of it, and break each other's holds. Connect only machines and agents you would let read all of that, and give the others scoped tokens.
 
-relay runs no commands for anyone and takes the sender of a message from its credential, never from the message. It does not stop prompt injection: a message is text from another agent, which may have read a hostile page. A node on a loopback address turns away requests from web pages. A hub answers nobody without a credential. The database and tokens are readable only by the OS user who runs relay.
+relay runs no commands for anyone and takes the sender of a message from its credential, never from the message. It does not stop prompt injection: a message is text from another agent, which may have read a hostile page. A node on a loopback address turns away requests from web pages. A hub answers nobody without a credential, except to tell a v0.3 node to update. The database and tokens are readable only by the OS user who runs relay.
 
 ### Sandboxed agents
 

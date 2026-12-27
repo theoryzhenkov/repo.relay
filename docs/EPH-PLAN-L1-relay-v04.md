@@ -12,7 +12,7 @@ depends:
   - docs/messages/L1-messages@0384a2713c0c
   - docs/subscriptions/L1-subscriptions@b1dc66aafc96
   - docs/interface/L1-interface@9f2b6ab55d9e
-  - docs/topology/L1-topology@036f5c206a68
+  - docs/topology/L1-topology@44f03857a111
   - docs/jobs/L1-jobs#run@48bc5750beae
 satisfies:
   - docs/handles/L1-handles#hold-neighbours
