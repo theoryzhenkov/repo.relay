@@ -3,7 +3,7 @@ scope: L1
 type: RFC
 lifecycle: ephemeral
 status: draft
-summary: "Proposed v0.4 interface: one id and checked refs on every change, messages reduced to targets, refs and content, one `where` for reads and watches, neighbours instead of collisions, and session metadata."
+summary: "Proposed v0.4 interface: one id and checked refs on every change, messages reduced to targets, refs and content, one `where` for reads and watches, neighbours instead of collisions, client metadata, and a clear refusal between versions."
 depends:
   - docs/L0-relay#boundary@c9445b3b6e5b
   - docs/sessions/L1-sessions#joining@58c64b278141
@@ -12,6 +12,8 @@ depends:
   - docs/messages/L1-messages@7c338d1be97a
   - docs/subscriptions/L1-subscriptions#watches@9ba013dea244
   - docs/interface/L1-interface#tools@d19097d02d4b
+  - docs/topology/L1-topology#nodes@eef02187c5ee
+  - docs/topology/L1-topology#sync@f18f6f3f0b79
 ---
 
 # relay v0.4: fewer concepts
@@ -24,22 +26,37 @@ v0.3 has several ways to say the same thing: threads and causes, kinds and cause
 | --- | --- | --- |
 | change-id | MUST | Every change has an `id`. The entries of one message share an id; the id of any other change is its revision. |
 | change-id-shown | MUST | Writes, reads, and deliveries return the id of every change they report. |
-| change-fields | MUST | Every change is returned with its `id`, `actor`, `time`, and `refs`, under those names. |
+| change-fields | MUST | Every change is returned with its `id`, `actor`, `time`, `refs`, and `meta`, under those names. |
 | change-set-by-relay | MUST | relay sets `id`, `actor`, and `time`; a request that supplies one is rejected. |
 | refs-optional | MUST | Messages, state writes, and hold takes accept `refs`, a list of at most `limits.refs` ids, empty by default. |
 | refs-checked | MUST | A write is rejected if a ref is not the id of a change that this node stores and the session may read. The error is the same in both cases. |
 | refs-sync | MUST | Entries that arrive from another node are accepted whatever their refs. |
 | refs-no-routing | MUST | refs never affect who receives a change. |
 
+The limits are `limits.refs`, 8, and `limits.meta_bytes`, 1024.
+
 `refs` holds the ids of the messages or changes that this one responds to. It replaces `cause`, which took any text, so no tool could rely on it. A ref can only name a change that already exists, so refs form a directed acyclic graph. relay records the links and does not say what they mean.
 
 A ref can point at something a store no longer has, because retention pruned it, or does not have yet, because it is still syncing. Whoever draws the graph has to allow for both.
+
+## Metadata {#metadata}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| meta-where | MUST | `join`, messages, state writes, and hold takes accept `meta`, a map of names to strings of at most `limits.meta_bytes` bytes in total, empty by default. |
+| meta-opaque | MUST | relay stores, syncs, and returns `meta` and never acts on it, except to evaluate conditions that name it. |
+| meta-session | MUST | A session's `meta` ends with the session. Joining again with `meta` replaces it, and without `meta` keeps it. |
+| meta-separate | MUST | relay never copies a session's `meta` to its changes. |
+
+A session's `meta` says where and what it is: its harness, model, worktree, or terminal pane. A change's `meta` holds what varies from one change to the next, such as the commit. Readers find the rest through `actor`.
+
+A client can fill in both from the user's own script. relay cannot, because it runs no commands and does not know the agent's directory. The values are the writer's claim, unlike `actor` and `time`, and every node that may read the change gets a copy, so secrets do not belong there.
 
 ## Messages {#messages}
 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
-| msg-fields | MUST | A message is `targets`, `refs`, and `content`; it has no thread, kind, or summary. |
+| msg-fields | MUST | A message is `targets`, `refs`, `content`, and `meta`; it has no thread, kind, or summary. |
 | msg-targets-required | MUST | Every message names one or more handles in `targets`, and goes to those handles only. |
 | msg-first-line | MUST | `content` is not blank. A delivery shows its first non-blank line, cut to `limits.summary_bytes`. |
 | msg-conversation | MUST | `message_observe` with `conversation: <id>` returns every message connected to that one by refs between messages, in either direction, that the session may read. |
@@ -57,7 +74,7 @@ The holder list replaces `watched`, `stored`, and `unheld`. An empty list means 
 | where-operators | MUST | A condition is a value the field must equal, `{"not": <value>}`, or `{"matches": <pattern>}`. |
 | where-pattern | MUST | `matches` uses the pattern language and limits of holds, and must match the whole string. On a hold's `key` it holds when the two patterns overlap. |
 | where-absent | MUST | A field that is absent fails equality and `matches`, and satisfies `not`. |
-| where-fields | MUST | Conditions apply to `collection`, which takes only a plain value; to `key`, `actor`, and `id`; to `holder` and `action` on holds; to `value.<field>` for top-level fields of a JSON state value; and to `meta.<field>` on sessions. An unknown field is rejected. |
+| where-fields | MUST | Conditions apply to `collection`, which takes only a plain value; to `key`, `actor`, and `id`; to `holder` and `action` on holds; to `value.<field>` for top-level fields of a JSON state value; and to `meta.<field>` everywhere. An unknown field is rejected. |
 | where-me | MUST | In `actor` and `holder`, `me` stands for the calling session. |
 | where-reads | MUST | `session_observe`, `hold_observe`, `state_observe`, and `message_observe` take the same `where`, without `collection`, and relay adds no conditions to it. |
 
@@ -96,18 +113,33 @@ In v0.3 a session's own changes were left out by a rule that the agent could not
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | join-summary | MUST | `join` takes one free-text `summary`; there is no `status`. |
-| join-meta | MUST | `join` accepts `meta`, a map of names to strings of at most `limits.meta_bytes` bytes in total. Joining again with `meta` replaces it. |
-| meta-opaque | MUST | relay stores, syncs, and returns `meta` and never acts on it. |
-| meta-ends | MUST | `meta` ends with its session. |
 | hold-neighbours | MUST | A take returns `neighbours`, with the content that `collisions` has in v0.3. |
-
-`meta` says where and what a session is: its harness, model, worktree, or terminal pane. A client can fill it in from the user's own script. relay cannot, because it runs no commands and does not know the agent's directory. The values are the session's claim, unlike `actor` and `time`, and every node that may read the session gets a copy, so secrets do not belong there.
 
 An overlap is not a conflict. Two sessions that each hold `cpu:astra` for 30% of the machine are neighbours, and only their contexts say whether they fit together. relay still computes overlaps, because comparing patterns by eye is unreliable, and returns them with the take, because two sessions that look first and take afterwards can miss each other.
 
+## Versions in a mesh {#versions}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| version-equal | MUST | Every release has a sync version, and a node and hub exchange entries only if theirs are equal. |
+| version-first | MUST | Neither side stores an entry from the other, or sends it one, before it knows that the versions are equal. |
+| version-refusal | MUST | On a mismatch the node and the hub each log an error that names both releases, as far as the other side reveals its own, and says which side to update. |
+| version-old-node | MUST | A v0.3 node gets the hub's refusal as an error in the form v0.3 logs. |
+| version-alone | MUST | A refused node works on alone, keeps its unsent entries, and goes on trying, so it recovers without a restart once the other side is updated. |
+| incomplete-reason | MUST | Every result with `complete: false` says why in `incomplete`, whether the cause is the version, an unreachable hub, a revoked credential, or a refused entry. |
+
+An operator reads the log, but an agent sees only results. In v0.3 it learned that something was missing and not what, so a machine left behind by an update looked like one that was briefly offline. A mismatch now reads like this in every reply:
+
+```json
+{"complete": false,
+ "incomplete": "version mismatch: this node runs relay 0.4.0, its hub 0.3 or older; update relay on the hub"}
+```
+
+Patch releases keep the sync version, so machines need the same one only when the exchange itself changes.
+
 ## Unchanged {#unchanged}
 
-Holds never block and nobody is told about a take. State keeps its keys, its one-line summary, `expected_rev`, and deletion. Watch modes, `since`, the delivery queue, tokens, `relay run`, and sync stay as they are.
+Holds never block and nobody is told about a take. State keeps its keys, its one-line summary, `expected_rev`, and deletion. Watch modes, `since`, the delivery queue, tokens, and `relay run` stay as they are, and so does sync between equal versions.
 
 ## What it replaces {#replaces}
 
@@ -121,6 +153,7 @@ Holds never block and nobody is told about a take. State keeps its keys, its one
 | `watched`, `stored`, `unheld` | `holders`, each with `watching` |
 | `collisions` | `neighbours` |
 | Session `summary` and `status` | `summary` |
+| `complete: false` without a reason | `incomplete` gives the reason |
 | Watch `collection` and `pattern` | Conditions in `where` |
 | The rule against hearing one's own changes | `"actor": {"not": "me"}`, shown in the reply |
 | `prefix`, `handle`, `session`, and `pattern` on reads | `where` |
@@ -132,14 +165,7 @@ Two things are lost. An agent can no longer filter its inbox for questions, and 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | compat-store | MUST | A v0.4 node opens a v0.3 store and keeps its sessions, holds, state, messages, and watches. |
-| compat-mesh | MUST | A v0.4 hub refuses a v0.3 node, and a v0.4 node a v0.3 hub, with an error that names both versions. |
 
-Old messages keep their text, with the summary as first line. A message's cause becomes its ref; one in a thread without a cause gets a ref to the message before it, so that the thread stays one conversation. Old watches become a `where`. The machines of one mesh have to be updated together.
+Old messages keep their text, with the summary as first line. A message's cause becomes its ref; one in a thread without a cause gets a ref to the message before it, so that the thread stays one conversation. Old watches become a `where`. The machines of one mesh have to be updated together; until then they refuse each other as described [above](#versions).
 
 The coordination docs and skill in `playbook/` and any script that calls `relay send` or `relay watch` need changes.
-
-## Open questions {#open}
-
-1. Should other changes carry `meta` too, for example the commit a message was sent from? It can be added later without breaking anything, so this RFC leaves it out.
-2. Are 8 refs and 1024 bytes of `meta` good limits?
-3. Is refusing mixed versions acceptable, or should a v0.4 hub translate for v0.3 nodes? Translating keeps both interfaces alive, so this RFC refuses.
