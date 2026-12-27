@@ -2,7 +2,7 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
-## [0.4.0] - Unreleased
+## [0.4.0] - 2026-12-27
 
 Fewer concepts: every change has the same fields, and everything that reads or watches takes the same conditions. The tools and the exchange between node and hub changed, so update all machines of a mesh. v0.4 starts with an empty database in a new file. The README has an [upgrade table](https://github.com/theoryzhenkov/repo.relay/blob/main/README.md#upgrade-from-v03).
 

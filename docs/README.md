@@ -5,7 +5,7 @@ summary: "Spec root for relay, a coordination engine for coding agents: domains 
 
 # relay specification
 
-relay lets coding agents coordinate through sessions, holds, versioned state, messages, and watches over one change log, served to any harness as an MCP server with the Events extension. It records facts and routes them; agents and the tools that run them make the decisions. [The v0.4 plan](EPH-PLAN-L1-relay-v04.md) lists what the released v0.3 does not do yet.
+relay lets coding agents coordinate through sessions, holds, versioned state, messages, and watches over one change log, served to any harness as an MCP server with the Events extension. It records facts and routes them; agents and the tools that run them make the decisions.
 
 | Domain | Start at | Covers |
 | --- | --- | --- |
