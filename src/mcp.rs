@@ -398,7 +398,10 @@ fn result(response: Response) -> CallToolResult {
     });
     if let Some(pos) = response.pos {
         body["pos"] = json!(pos);
-        body["complete"] = json!(response.complete);
+        body["complete"] = json!(response.incomplete.is_none());
+        if let Some(why) = response.incomplete {
+            body["incomplete"] = json!(why);
+        }
     }
     if !response.deliveries.is_empty() {
         body["_deliveries"] = response

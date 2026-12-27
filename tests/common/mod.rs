@@ -11,6 +11,7 @@ use futures_util::StreamExt;
 use relay::{
     config::Config,
     node::{Hub, HubAddress, Node},
+    version::Version,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -35,7 +36,16 @@ impl TestNode {
         Self::start_on("127.0.0.1:0", dir, hub).await
     }
 
+    /// A node behind a hub that names this version to it.
+    pub async fn start_speaking(dir: TempDir, hub: HubAddress, version: Version) -> Self {
+        Self::serve("127.0.0.1:0", dir, Some(hub), version).await
+    }
+
     async fn start_on(address: &str, dir: TempDir, hub: Option<HubAddress>) -> Self {
+        Self::serve(address, dir, hub, Version::current()).await
+    }
+
+    async fn serve(address: &str, dir: TempDir, hub: Option<HubAddress>, version: Version) -> Self {
         let node = Node::bind(
             address.parse().unwrap(),
             dir.path(),
@@ -43,7 +53,8 @@ impl TestNode {
             hub,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .speaking(version);
         let url = format!("http://{}", node.address().unwrap());
         let token = std::fs::read_to_string(relay::node::token_path(dir.path())).unwrap();
         let task = tokio::spawn(async move { node.serve().await.unwrap() });
@@ -108,10 +119,15 @@ impl TestHub {
     }
 
     pub async fn start_in(dir: TempDir, address: &str) -> Self {
+        Self::start_speaking(dir, address, Version::current()).await
+    }
+
+    pub async fn start_speaking(dir: TempDir, address: &str, version: Version) -> Self {
         let config = Config::load(None).unwrap();
         let hub = Hub::bind(address.parse().unwrap(), dir.path(), config)
             .await
-            .unwrap();
+            .unwrap()
+            .speaking(version);
         let url = format!("http://{}", hub.address().unwrap());
         let token = std::fs::read_to_string(relay::node::token_path(dir.path())).unwrap();
         let task = tokio::spawn(async move { hub.serve().await.unwrap() });

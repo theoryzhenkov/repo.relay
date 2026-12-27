@@ -127,9 +127,10 @@ pub fn credential_scope(credential: &str) -> Option<Scope> {
 }
 
 impl Store {
-    /// Refuses a credential the hub did not issue or has revoked.
-    pub fn authenticate(&self, credential: Option<&str>) -> Result<()> {
-        self.transact(|tx| tx.node(credential).map(|_| ()))
+    /// The id of the node credential. Refuses one the hub did not issue or
+    /// has revoked.
+    pub fn authenticate(&self, credential: Option<&str>) -> Result<String> {
+        self.transact(|tx| Ok(tx.node(credential)?.0))
     }
 
     /// Answers a node, waiting up to `patience` for something to tell it.

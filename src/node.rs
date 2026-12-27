@@ -2,17 +2,21 @@
 //! the hub that connects nodes.
 
 use std::{
+    collections::HashMap,
     net::SocketAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::{Path as UrlPath, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -26,6 +30,7 @@ use crate::{
     link::{HttpHub, Link, Upstream},
     mcp,
     store::{self, Scope, Store, system_clock},
+    version::{self, RELEASE, RELEASE_HEADER, Version},
 };
 
 pub struct Node {
@@ -42,7 +47,8 @@ pub struct HubAddress {
 
 pub struct Hub {
     listener: TcpListener,
-    router: Router,
+    store: Arc<Store>,
+    version: Version,
 }
 
 /// Where the node keeps a mesh token for the operator's CLI.
@@ -78,9 +84,18 @@ impl Node {
         }
         Ok(Self {
             listener,
-            router,
+            router: router.layer(middleware::map_response(name_release)),
             link,
         })
+    }
+
+    /// Lets a test run a node with a sync version of another release.
+    #[doc(hidden)]
+    pub fn speaking(mut self, version: Version) -> Self {
+        if let Some(link) = &mut self.link {
+            link.hub_mut().version = version;
+        }
+        self
     }
 
     pub fn address(&self) -> Result<SocketAddr> {
@@ -103,11 +118,18 @@ impl Hub {
     /// Every route needs a node credential or a token, whatever the address.
     pub async fn bind(address: SocketAddr, state_dir: &Path, config: Config) -> Result<Self> {
         let (listener, store) = open(address, state_dir, config).await?;
-        let router = operator_routes()
-            .route("/api/node", post(mint_node))
-            .route("/api/sync", post(sync))
-            .with_state(Arc::new(store));
-        Ok(Self { listener, router })
+        Ok(Self {
+            listener,
+            store: Arc::new(store),
+            version: Version::current(),
+        })
+    }
+
+    /// Lets a test run a hub with a sync version of another release.
+    #[doc(hidden)]
+    pub fn speaking(mut self, version: Version) -> Self {
+        self.version = version;
+        self
     }
 
     pub fn address(&self) -> Result<SocketAddr> {
@@ -115,7 +137,12 @@ impl Hub {
     }
 
     pub async fn serve(self) -> Result<()> {
-        Ok(axum::serve(self.listener, self.router).await?)
+        let router = operator_routes()
+            .route("/api/node", post(mint_node))
+            .with_state(self.store.clone())
+            .merge(exchange_routes(self.store, self.version))
+            .layer(middleware::map_response(name_release));
+        Ok(axum::serve(self.listener, router).await?)
     }
 }
 
@@ -149,6 +176,153 @@ fn operator_routes() -> Router<Arc<Store>> {
         .route("/api/token/{id}", delete(revoke))
         .route("/api/log", get(log))
         .route("/api/gc", post(gc))
+}
+
+/// Names the release on every answer, unless the exchange already has.
+async fn name_release(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .entry(RELEASE_HEADER)
+        .or_insert(HeaderValue::from_static(RELEASE));
+    response
+}
+
+/// The hub's side of the exchange with its nodes.
+struct Exchange {
+    store: Arc<Store>,
+    version: Version,
+    /// What each refused node credential was last logged with.
+    refused: Mutex<HashMap<String, Option<Version>>>,
+    /// Whether a v0.3 node with an unknown credential has been logged.
+    told_of_unknown: AtomicBool,
+}
+
+fn exchange_routes(store: Arc<Store>, version: Version) -> Router {
+    let exchange = Arc::new(Exchange {
+        store,
+        version,
+        refused: Mutex::default(),
+        told_of_unknown: AtomicBool::new(false),
+    });
+    let named = middleware::map_response_with_state(exchange.clone(), name_version);
+    Router::new()
+        .route("/api/exchange", get(greet).post(take_exchange))
+        .route_layer(named)
+        // Only v0.3 nodes ask here, and are refused.
+        .route("/api/sync", post(refuse_old_node))
+        .with_state(exchange)
+}
+
+async fn name_version(State(exchange): State<Arc<Exchange>>, mut response: Response) -> Response {
+    exchange.version.name_in(response.headers_mut());
+    response
+}
+
+impl Exchange {
+    /// Whether a node of this version may exchange entries. Logs a refusal once
+    /// per node and version, until the node has been fine again.
+    fn admits(&self, node: &str, theirs: Option<&Version>) -> bool {
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        if version::can_exchange(theirs, Some(&self.version)) {
+            refused.remove(node);
+            return true;
+        }
+        let theirs_now = theirs.cloned();
+        if refused.insert(node.to_owned(), theirs_now.clone()) != Some(theirs_now) {
+            let line = version::logged_by_hub(Some(node), theirs, &self.version);
+            tracing::error!("{line}");
+        }
+        false
+    }
+
+    fn refusal(&self, theirs: Option<&Version>) -> Response {
+        refused(version::told_to_node(theirs, Some(&self.version)))
+    }
+}
+
+fn refused(error: String) -> Response {
+    (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response()
+}
+
+/// Tells a node the hub's version before it sends anything.
+async fn greet(State(exchange): State<Arc<Exchange>>, headers: HeaderMap) -> Response {
+    match exchange.store.authenticate(mcp::bearer(&headers)) {
+        Ok(node) => {
+            if let Some(theirs) = Version::named(&headers) {
+                exchange.admits(&node, Some(&theirs));
+            }
+            let Version { sync, release } = &exchange.version;
+            Json(json!({"sync_version": sync, "release": release})).into_response()
+        }
+        Err(error) => answer(Err(error)),
+    }
+}
+
+/// The body of a node's request. Its size has no limit of its own, because one
+/// entry can be larger than a batch. A refusal reads it too, unparsed, or the
+/// node may never get the answer.
+async fn body_of(body: axum::body::Body) -> Option<axum::body::Bytes> {
+    axum::body::to_bytes(body, usize::MAX).await.ok()
+}
+
+/// Reads the body only once the node has shown its credential, and parses it
+/// only if the versions are equal.
+async fn take_exchange(State(exchange): State<Arc<Exchange>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let credential = mcp::bearer(&parts.headers);
+    let node = match exchange.store.authenticate(credential) {
+        Ok(node) => node,
+        Err(error) => return answer(Err(error)),
+    };
+    let theirs = Version::named(&parts.headers);
+    let admitted = exchange.admits(&node, theirs.as_ref());
+    let Some(body) = body_of(body).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !admitted {
+        return exchange.refusal(theirs.as_ref());
+    }
+    let request = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            let error = format!("invalid exchange: {error}");
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
+    };
+    let patience = exchange.store.config().sync.max_silence / 2;
+    let reply = exchange.store.answer(credential, request, patience).await;
+    answer(reply.map(|reply| json!(reply)))
+}
+
+/// A v0.3 node logs the error of an answer that is no success. It gets the
+/// version refusal even with a credential the hub does not take, because a hub
+/// that moved from v0.3 has a new store and knows none.
+async fn refuse_old_node(State(exchange): State<Arc<Exchange>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let known = match exchange.store.node_credential(mcp::bearer(&parts.headers)) {
+        Ok(known) => known,
+        Err(error) => return answer(Err(error)),
+    };
+    match &known {
+        Some((node, _)) => {
+            exchange.admits(node, None);
+        }
+        None if !exchange.told_of_unknown.swap(true, Ordering::Relaxed) => {
+            let line = version::logged_by_hub(None, None, &exchange.version);
+            tracing::error!("{line}");
+        }
+        None => {}
+    }
+    let mut error = version::told_to_node(None, Some(&exchange.version));
+    if matches!(known, Some((_, false))) {
+        body_of(body).await;
+    } else {
+        // Anyone can send this, so only so much of it is read before the answer.
+        let most = exchange.store.config().sync.batch_bytes;
+        let _ = axum::body::to_bytes(body, most).await;
+        error.push_str(", and give it a new credential from the hub");
+    }
+    refused(error)
 }
 
 /// Prepares a state directory whose name relay chose. One the operator named
@@ -283,30 +457,6 @@ async fn revoke(
     UrlPath(id): UrlPath<String>,
 ) -> Response {
     answer(store.revoke(mcp::bearer(&headers), &id))
-}
-
-/// Reads the body only once the node has shown its credential. Its size has no
-/// limit of its own, because one entry can be larger than a batch.
-async fn sync(State(store): State<Arc<Store>>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
-    let credential = mcp::bearer(&parts.headers);
-    if let Err(error) = store.authenticate(credential) {
-        return answer(Err(error));
-    }
-    let request = match axum::body::to_bytes(body, usize::MAX).await {
-        Ok(body) => serde_json::from_slice(&body),
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
-    };
-    let request = match request {
-        Ok(request) => request,
-        Err(error) => {
-            let error = format!("invalid exchange: {error}");
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
-        }
-    };
-    let patience = store.config().sync.max_silence / 2;
-    let reply = store.answer(credential, request, patience).await;
-    answer(reply.map(|reply| json!(reply)))
 }
 
 async fn gc(State(store): State<Arc<Store>>, headers: HeaderMap) -> Response {

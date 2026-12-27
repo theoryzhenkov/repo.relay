@@ -7,3 +7,4 @@ pub mod node;
 pub mod pattern;
 pub mod rev;
 pub mod store;
+pub mod version;

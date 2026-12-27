@@ -3,13 +3,19 @@
 
 use std::{collections::VecDeque, future::Future, sync::Arc, sync::RwLock, time::Duration};
 
+use reqwest::{StatusCode, header::HeaderMap};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::store::{
-    Caller, Cas, Entry, Error, HoldSet, Reply, Request, Response, Result, Scope, Session, StateSet,
-    Store, Tx, Verdict,
+use crate::{
+    store::{
+        Caller, Cas, Entry, Error, HoldSet, Reply, Request, Response, Result, Scope, Session,
+        StateSet, Store, Tx, Verdict,
+    },
+    version::{self, Version},
 };
+
+const CATCHING_UP: &str = "this node has reached its hub and is still catching up with it";
 
 /// The store's side of the link.
 pub struct Upstream {
@@ -68,10 +74,9 @@ impl Upstream {
 }
 
 impl Store {
-    /// Whether the store is its own authority or in step with its hub.
-    pub(crate) fn is_complete(&self) -> bool {
-        self.upstream()
-            .is_none_or(|upstream| upstream.trouble().is_none())
+    /// Why the store may lack what its hub has, if it is not its own authority.
+    pub(crate) fn incomplete(&self) -> Option<String> {
+        self.upstream()?.trouble()
     }
 
     /// Changes holds. Takes reach the hub before the reply, so of two sessions
@@ -81,19 +86,27 @@ impl Store {
             Ok(args) => args,
             Err(error) => return self.request(caller, |_, _| Err(error)),
         };
-        let reply = |tx: &mut Tx<'_>, me: &Session, mut result: Value, complete: bool| {
-            result["taken"] = tx.taken(me, &args.take, complete)?;
+        let reply = |tx: &mut Tx<'_>, me: &Session, mut result: Value, why: Option<String>| {
+            result["taken"] = tx.taken(me, &args.take, why.is_none())?;
+            if let Some(why) = why {
+                for taken in result["taken"].as_array_mut().into_iter().flatten() {
+                    taken["incomplete"] = json!(why);
+                }
+            }
             Ok(result)
         };
         let Some(upstream) = self.upstream().filter(|_| !args.take.is_empty()) else {
             return self.request(caller, |tx, me| {
                 let result = tx.hold_set(me, &args)?;
-                reply(tx, me, result, true)
+                reply(tx, me, result, None)
             });
         };
         let written = self.begin(caller, |tx, me| tx.hold_set(me, &args));
-        let complete = written.is_ok() && upstream.settle().await;
-        self.request(caller, |tx, me| reply(tx, me, written?, complete))
+        let why = match written {
+            Ok(_) => upstream.settle().await,
+            Err(_) => None,
+        };
+        self.request(caller, |tx, me| reply(tx, me, written?, why))
     }
 
     /// Writes state. With `expected_rev` the hub decides, if there is one.
@@ -124,14 +137,20 @@ impl Store {
 }
 
 impl Upstream {
-    /// Waits until hub and node have each other's entries. False if they
+    /// Waits until hub and node have each other's entries. Says why if they
     /// cannot now.
-    async fn settle(&self) -> bool {
-        if self.trouble().is_some() {
-            return false;
+    async fn settle(&self) -> Option<String> {
+        if let Some(trouble) = self.trouble() {
+            return Some(trouble);
         }
         let (sender, receiver) = oneshot::channel();
-        self.asks.send(Ask::Settle(sender)).is_ok() && receiver.await.is_ok()
+        if self.asks.send(Ask::Settle(sender)).is_ok() && receiver.await.is_ok() {
+            return None;
+        }
+        Some(
+            self.trouble()
+                .unwrap_or_else(|| "this node is stopping".into()),
+        )
     }
 
     async fn compare_and_set(&self, cas: Cas) -> Result<Entry> {
@@ -156,9 +175,12 @@ fn not_decided(trouble: &str) -> Error {
     ))
 }
 
-/// How a node reaches its hub.
+/// How a node reaches its hub. Errors say what went wrong, in words for the
+/// operator and for the agents whose results are incomplete because of it.
 pub trait Hub: Send + Sync + 'static {
-    /// The error says what went wrong, in words for the operator.
+    /// Makes sure the hub can be sent entries. Comes first on every connection.
+    fn greet(&self) -> impl Future<Output = std::result::Result<(), String>> + Send;
+
     fn exchange(
         &self,
         request: &Request,
@@ -169,6 +191,14 @@ pub struct HttpHub {
     client: reqwest::Client,
     url: String,
     credential: String,
+    pub(crate) version: Version,
+}
+
+/// The hub's answer to one HTTP request.
+struct Answer {
+    status: StatusCode,
+    version: Option<Version>,
+    body: Vec<u8>,
 }
 
 impl HttpHub {
@@ -176,31 +206,70 @@ impl HttpHub {
     pub fn new(url: &str, credential: String, max_silence: Duration) -> reqwest::Result<Self> {
         Ok(Self {
             client: reqwest::Client::builder().timeout(max_silence).build()?,
-            url: format!("{}/api/sync", url.trim_end_matches('/')),
+            url: format!("{}/api/exchange", url.trim_end_matches('/')),
             credential,
+            version: Version::current(),
         })
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> std::result::Result<Answer, String> {
+        let unreachable = |_| "the hub cannot be reached".to_owned();
+        let mut named = HeaderMap::new();
+        self.version.name_in(&mut named);
+        let request = request.headers(named).bearer_auth(&self.credential);
+        let response = request.send().await.map_err(unreachable)?;
+        Ok(Answer {
+            status: response.status(),
+            version: Version::named(response.headers()),
+            body: response.bytes().await.map_err(unreachable)?.into(),
+        })
+    }
+
+    /// Refuses an answer from a hub whose sync version is not this node's.
+    fn require_same(&self, hub: Option<&Version>) -> std::result::Result<(), String> {
+        let Some(hub) = hub else {
+            return Err("the hub's answer is invalid: it names no sync version".into());
+        };
+        let node = Some(&self.version);
+        match version::can_exchange(node, Some(hub)) {
+            true => Ok(()),
+            false => Err(version::told_to_node(node, Some(hub))),
+        }
     }
 }
 
+fn refusal(answer: &Answer) -> String {
+    let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+    let reason = body["error"].as_str().unwrap_or("no reason given");
+    format!("the hub answered {}: {reason}", answer.status)
+}
+
 impl Hub for HttpHub {
-    async fn exchange(&self, request: &Request) -> std::result::Result<Reply, String> {
-        let unreachable = |_| "the hub cannot be reached".to_owned();
-        let response = self
-            .client
-            .post(&self.url)
-            .bearer_auth(&self.credential)
-            .json(request)
-            .send()
-            .await
-            .map_err(unreachable)?;
-        let status = response.status();
-        let body = response.bytes().await.map_err(unreachable)?;
-        if !status.is_success() {
-            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-            let reason = body["error"].as_str().unwrap_or("no reason given");
-            return Err(format!("the hub answered {status}: {reason}"));
+    async fn greet(&self) -> std::result::Result<(), String> {
+        let answer = self.send(self.client.get(&self.url)).await?;
+        // v0.3 has no such path. No other failure may be taken for that.
+        if matches!(
+            answer.status,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            return Err(version::told_to_node(Some(&self.version), None));
         }
-        serde_json::from_slice(&body)
+        if !answer.status.is_success() {
+            return Err(refusal(&answer));
+        }
+        self.require_same(answer.version.as_ref())
+    }
+
+    async fn exchange(&self, request: &Request) -> std::result::Result<Reply, String> {
+        let answer = self.send(self.client.post(&self.url).json(request)).await?;
+        // The hub may have changed since it was greeted.
+        if answer.status.is_success() || answer.status == StatusCode::CONFLICT {
+            self.require_same(answer.version.as_ref())?;
+        }
+        if !answer.status.is_success() {
+            return Err(refusal(&answer));
+        }
+        serde_json::from_slice(&answer.body)
             .map_err(|error| format!("the hub's answer is invalid: {error}"))
     }
 }
@@ -211,6 +280,8 @@ pub struct Link<H> {
     asks: Asks,
     settles: Vec<oneshot::Sender<()>>,
     cas: VecDeque<PendingCas>,
+    /// The trouble last logged since the node was in step.
+    logged: Option<String>,
 }
 
 impl<H: Hub> Link<H> {
@@ -221,7 +292,12 @@ impl<H: Hub> Link<H> {
             asks,
             settles: Vec::new(),
             cas: VecDeque::new(),
+            logged: None,
         }
+    }
+
+    pub(crate) fn hub_mut(&mut self) -> &mut H {
+        &mut self.hub
     }
 
     /// Exchanges entries for ever, pausing longer after each failure in a row.
@@ -243,6 +319,13 @@ impl<H: Hub> Link<H> {
         let mut checked = false;
         let mut settled = false;
         let mut restarted = false;
+        if let Err(trouble) = self.hub.greet().await {
+            return trouble;
+        }
+        // Whatever kept the node from its hub no longer does.
+        if let Some(upstream) = store.upstream() {
+            upstream.set_trouble(Some(CATCHING_UP.into()));
+        }
         loop {
             // Listen before looking, so a write in between is not missed.
             let written = store.appended();
@@ -312,11 +395,12 @@ impl<H: Hub> Link<H> {
                 return trouble;
             }
             if let Some(reason) = later {
-                return reason;
+                return format!("the hub refuses entries of this node: {reason}");
             }
             if settled {
                 restarted = false;
                 in_step();
+                self.logged = None;
                 if let Some(upstream) = store.upstream()
                     && upstream.set_trouble(None)
                 {
@@ -357,10 +441,12 @@ impl<H: Hub> Link<H> {
 
     /// Lets every waiting request know that the hub is out of reach.
     fn fail(&mut self, trouble: &str) {
-        if let Some(upstream) = self.store.upstream()
-            && upstream.set_trouble(Some(trouble.to_owned()))
-        {
+        if let Some(upstream) = self.store.upstream() {
+            upstream.set_trouble(Some(trouble.to_owned()));
+        }
+        if self.logged.as_deref() != Some(trouble) {
             tracing::error!("out of step with the hub: {trouble}");
+            self.logged = Some(trouble.to_owned());
         }
         while let Ok(ask) = self.asks.0.try_recv() {
             self.accept(ask);

@@ -19,6 +19,13 @@ fn cas(key: &str, value: Value, expected_rev: &str) -> Value {
     json!({"key": key, "value": value, "summary": "cas", "expected_rev": expected_rev})
 }
 
+/// Why a node's results say they are incomplete.
+async fn why(node: &Member) -> String {
+    let listed = node.ok("me", "session_observe", json!({})).await;
+    assert_eq!(listed["complete"], false, "{listed}");
+    listed["incomplete"].as_str().unwrap().to_owned()
+}
+
 /// The hub's entries as they travel.
 fn entries_of(store: &Mesh) -> Vec<Entry> {
     let entries = store.log(0).into_iter();
@@ -64,7 +71,14 @@ async fn a_cut_off_node_works_alone_and_catches_up_later() {
         (&read["values"][0]["value"], &read["complete"]),
         (&json!(1), &json!(false))
     );
-    assert_eq!(a.hold("me", "file:a").await["complete"], false);
+    assert_eq!(read["incomplete"], "the hub cannot be reached");
+    let taken = a.hold("me", "file:a").await;
+    assert_eq!(
+        (&taken["complete"], &taken["incomplete"]),
+        (&json!(false), &json!("the hub cannot be reached"))
+    );
+    let log = a.store.log(Some(&a.token), 0).unwrap();
+    assert_eq!(log["incomplete"], "the hub cannot be reached");
     assert_eq!(a.send("me", "file:a", "offline").await["complete"], false);
     let refused = a.refused("me", "state_set", cas("k", json!(2), &rev)).await;
     assert!(refused.contains("needs the hub"), "{refused}");
@@ -83,6 +97,42 @@ async fn a_cut_off_node_works_alone_and_catches_up_later() {
         .await;
     assert_eq!(inbox["messages"][0]["content"], "offline");
     assert_eq!(inbox["complete"], true);
+    assert_eq!(inbox.get("incomplete"), None);
+    assert_eq!(a.hold("me", "file:b").await.get("incomplete"), None);
+    let log = a.store.log(Some(&a.token), 0).unwrap();
+    assert_eq!(
+        (&log["complete"], log.get("incomplete")),
+        (&json!(true), None)
+    );
+}
+
+// spec: docs/topology/L1-topology#sync-incomplete
+#[tokio::test(start_paused = true)]
+async fn a_node_says_when_it_is_still_catching_up() {
+    let hub = Mesh::new();
+    let mut a = Member::wide(&hub);
+    a.wire.stalled.store(true, Ordering::Relaxed);
+    a.join("me").await;
+    let why_now = why(&a).await;
+    assert!(why_now.contains("has not reached its hub"), "{why_now}");
+    a.connect();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let why_now = why(&a).await;
+    assert!(why_now.contains("still catching up"), "{why_now}");
+    let taken = a.hold("me", "file:a").await;
+    assert_eq!(taken["incomplete"], why_now);
+    a.wire.stalled.store(false, Ordering::Relaxed);
+    a.in_step().await;
+
+    // A result that failed because nothing could be read blames no hub.
+    a.cut(true);
+    a.settle_cut().await;
+    let failed = a.call("nobody", "session_observe", json!({})).await;
+    assert!(failed["error"].is_string(), "{failed}");
+    assert_eq!(
+        (failed.get("complete"), failed.get("incomplete")),
+        (None, None)
+    );
 }
 
 // spec: docs/topology/L1-topology#node-reconnect
@@ -236,6 +286,11 @@ async fn entries_from_a_fast_clock_wait_until_the_hub_gets_there() {
     );
     let refused = a.refused("me", "state_set", cas("j", json!(1), "")).await;
     assert!(refused.contains("max_clock_skew"), "{refused}");
+    let why = why(&a).await;
+    assert!(
+        why.contains("refuses entries") && why.contains("clock"),
+        "{why}"
+    );
 
     hub.pass(2 * MINUTE);
     a.settle().await;
@@ -719,6 +774,8 @@ async fn a_revoked_node_works_on_alone_and_its_sessions_end_elsewhere() {
         .refused("me", "state_set", cas("k", json!(1), ""))
         .await;
     assert!(refused.contains("credential was revoked"), "{refused}");
+    let reason = why(&lost).await;
+    assert!(reason.contains("credential was revoked"), "{reason}");
     lost.set("me", "k", json!("written after")).await;
     lost.hold("me", "file:b").await;
     assert_eq!(holders(&lost).await, 1);
@@ -947,14 +1004,22 @@ async fn the_hub_answers_nobody_without_a_credential_it_issued() {
     };
     let exchange = json!(Request::default());
     let scope = json!({"read": [], "write": []});
-    assert_eq!(
-        status("POST", "/api/sync", &narrow, exchange.clone()).await,
-        200
-    );
-    for bearer in ["", "guess", &edited, &hub.token] {
+    // A request that names no version is refused, but only after the credential.
+    for (method, granted) in [("POST", 409), ("GET", 200)] {
+        let path = "/api/exchange";
+        assert_eq!(
+            status(method, path, &narrow, exchange.clone()).await,
+            granted
+        );
+        for bearer in ["", "guess", &edited, &hub.token] {
+            assert_eq!(status(method, path, bearer, exchange.clone()).await, 403);
+        }
+    }
+    // The path of v0.3 only ever refuses, so it answers anyone.
+    for bearer in ["", "guess", &edited, &hub.token, &narrow] {
         assert_eq!(
             status("POST", "/api/sync", bearer, exchange.clone()).await,
-            403
+            409
         );
     }
     for bearer in ["", "guess", &narrow, &wide] {
@@ -973,6 +1038,13 @@ async fn the_hub_answers_nobody_without_a_credential_it_issued() {
         assert_eq!(status("POST", "/api/gc", bearer, json!(null)).await, 403);
     }
     assert_eq!(status("POST", "/mcp", &hub.token, json!(null)).await, 404);
+    let unknown = reqwest::Client::new()
+        .get(format!("{}/api/exchange", hub.url))
+        .bearer_auth("guess");
+    let unknown: Value = unknown.send().await.unwrap().json().await.unwrap();
+    let error = unknown["error"].as_str().unwrap();
+    assert!(error.contains("unknown node credential"), "{error}");
+    assert!(error.contains("mint a new one"), "{error}");
 }
 
 // spec: docs/topology/L1-topology#sync-batch

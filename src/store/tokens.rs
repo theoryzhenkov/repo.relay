@@ -53,6 +53,20 @@ impl Store {
         })?)
     }
 
+    /// The id of a node credential the hub issued, and whether it was revoked.
+    pub fn node_credential(&self, credential: Option<&str>) -> Result<Option<(String, bool)>> {
+        self.transact(|tx| {
+            Ok(tx
+                .db
+                .query_row(
+                    "SELECT id, revoked FROM tokens WHERE hash = ? AND kind = 'node'",
+                    [hash(credential.unwrap_or_default())],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
+    }
+
     /// The tokens and node credentials within a token's reach.
     pub fn tokens(&self, token: Option<&str>) -> Result<Value> {
         self.transact(|tx| {
@@ -96,7 +110,13 @@ impl Tx<'_> {
     /// The id and scope of a node credential.
     pub(super) fn node(&self, credential: Option<&str>) -> Result<(String, Scope)> {
         self.secret_of("kind = 'node'", credential.unwrap_or_default())?
-            .ok_or_else(|| Error::Refused("unknown node credential".into()))
+            .ok_or_else(|| {
+                Error::Refused(
+                    "unknown node credential; a hub that started with a new store, as after \
+                     an update from v0.3, knows no earlier credential, so mint a new one there"
+                        .into(),
+                )
+            })
     }
 
     fn secret_of(&self, which: &str, secret: &str) -> Result<Option<(String, Scope)>> {

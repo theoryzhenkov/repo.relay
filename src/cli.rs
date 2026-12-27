@@ -4,11 +4,14 @@ mod process;
 mod publish;
 pub mod run;
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use relay::node::token_path;
+use relay::{
+    node::token_path,
+    version::{self, RELEASE, RELEASE_HEADER},
+};
 use serde_json::{Map, Value, json};
 
 /// The node understood the call and said no; trying again will not help.
@@ -283,6 +286,7 @@ impl Command {
             target,
             state_dir,
             keep_deliveries: false,
+            other_release: OnceLock::new(),
         };
         let result = match self {
             Self::Token(Token::Mint { node, read, write }) => {
@@ -430,6 +434,8 @@ struct Client {
     state_dir: PathBuf,
     /// Leave deliveries for a client that can show them to the agent.
     keep_deliveries: bool,
+    /// The warning about a node of another release, once it has answered.
+    other_release: OnceLock<String>,
 }
 
 impl Client {
@@ -472,10 +478,24 @@ impl Client {
             .map_err(reqwest::Error::without_url)
             .with_context(|| format!("cannot reach the node at {}", self.target.url))?;
         let status = response.status();
+        self.check_release(response.headers());
         response
             .json()
             .await
             .with_context(|| format!("the node answered {status} without JSON"))
+    }
+
+    /// Warns about a node of another release, once. A client that keeps
+    /// deliveries has no stderr of its own and passes the warning on itself.
+    fn check_release(&self, headers: &reqwest::header::HeaderMap) {
+        let node = headers.get(RELEASE_HEADER);
+        let node = node.map(|node| String::from_utf8_lossy(node.as_bytes()));
+        if let Some(warning) = version::warning_about_node(node.as_deref(), RELEASE)
+            && self.other_release.set(warning.clone()).is_ok()
+            && !self.keep_deliveries
+        {
+            eprintln!("{warning}");
+        }
     }
 
     /// Calls a tool as the session, printing its pending deliveries to stderr.

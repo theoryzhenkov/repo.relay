@@ -226,13 +226,26 @@ pub struct Wire {
     pub deaf: Arc<AtomicBool>,
     /// Delivers every request twice.
     pub twice: Arc<AtomicBool>,
+    /// Keeps exchanges waiting, though the hub can be greeted.
+    pub stalled: Arc<AtomicBool>,
     /// When the node tried to reach the hub.
     pub tries: Arc<Mutex<Vec<tokio::time::Instant>>>,
 }
 
 impl Hub for Wire {
-    async fn exchange(&self, request: &Request) -> Result<Reply, String> {
+    async fn greet(&self) -> Result<(), String> {
         self.tries.lock().unwrap().push(tokio::time::Instant::now());
+        if !self.up.load(Ordering::Relaxed) {
+            return Err("the hub cannot be reached".into());
+        }
+        let known = self.hub.authenticate(Some(&self.credential));
+        known.map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    async fn exchange(&self, request: &Request) -> Result<Reply, String> {
+        while self.stalled.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         if !self.up.load(Ordering::Relaxed) {
             return Err("the hub cannot be reached".into());
         }
@@ -297,6 +310,7 @@ impl Member {
                 up: Arc::new(AtomicBool::new(true)),
                 deaf: Arc::default(),
                 twice: Arc::default(),
+                stalled: Arc::default(),
                 tries: Arc::default(),
             },
         }

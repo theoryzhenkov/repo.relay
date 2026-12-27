@@ -390,6 +390,7 @@ async fn kill(target: Target, id: &str, patience: Duration) -> Result<()> {
         target,
         state_dir: PathBuf::new(),
         keep_deliveries: false,
+        other_release: Default::default(),
     };
     let me = client.own_session(client.credential()?).await?;
     let key = format!("jobs/{me}/{id}");

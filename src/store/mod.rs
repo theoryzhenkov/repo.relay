@@ -181,8 +181,9 @@ pub struct Response {
     pub result: Result<Value>,
     /// The change log position the result reflects.
     pub pos: Option<i64>,
-    /// Whether the store had everything the hub had, as far as it may read.
-    pub complete: bool,
+    /// Why the store may not have had everything the hub had, as far as it
+    /// may read.
+    pub incomplete: Option<String>,
     pub deliveries: Vec<Delivery>,
 }
 
@@ -191,7 +192,7 @@ impl Response {
         Self {
             result: Err(error),
             pos: None,
-            complete: false,
+            incomplete: None,
             deliveries: Vec::new(),
         }
     }
@@ -309,11 +310,11 @@ impl Store {
         caller: Caller<'_>,
         work: impl FnOnce(&mut Tx<'_>) -> Result<(Result<Value>, String)>,
     ) -> Response {
-        let complete = self.is_complete();
+        let incomplete = self.incomplete();
         self.transact(|tx| {
             let (result, session) = work(tx)?;
             Ok(Response {
-                complete,
+                incomplete,
                 result,
                 deliveries: if caller.keep_deliveries {
                     Vec::new()
@@ -358,7 +359,7 @@ impl Store {
 
     /// The change log after `since`, as far as `token` may read it.
     pub fn log(&self, token: Option<&str>, since: i64) -> Result<Value> {
-        let complete = self.is_complete();
+        let incomplete = self.incomplete();
         self.transact(|tx| {
             let (_, scope) = tx.token(token)?;
             let mut entries = tx.entries("FROM log WHERE pos > ? ORDER BY pos", [since])?;
@@ -368,10 +369,14 @@ impl Store {
                     readable.push(entry.to_json());
                 }
             }
-            Ok(json!({
+            let mut log = json!({
                 "entries": readable, "pos": tx.head()?, "pruned_pos": tx.pruned_pos()?,
-                "complete": complete,
-            }))
+                "complete": incomplete.is_none(),
+            });
+            if let Some(why) = incomplete {
+                log["incomplete"] = json!(why);
+            }
+            Ok(log)
         })
     }
 

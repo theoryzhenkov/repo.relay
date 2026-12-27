@@ -266,6 +266,7 @@ async fn publish(
             },
             state_dir: PathBuf::new(),
             keep_deliveries: true,
+            other_release: Default::default(),
         },
         start,
         session: None,
@@ -274,6 +275,7 @@ async fn publish(
     };
     let mut give_up: Option<Instant> = None;
     let mut unanswered = false;
+    let mut told_release = false;
     loop {
         let end = told.borrow_and_update().clone();
         let has_ended = end.is_some();
@@ -292,6 +294,14 @@ async fn publish(
                     Some(anyhow::anyhow!("the node does not answer"))
                 }
             };
+            // Before the channel closes, which for --bg is right after this.
+            if !told_release
+                && let Some(release) = publisher.client.other_release.get()
+                && let Some(stderr) = lock(warning).as_mut()
+            {
+                let _ = writeln!(stderr, "{release}");
+                told_release = true;
+            }
             let refused = error.as_ref().is_some_and(|error| error.is::<Refused>());
             if let Some(error) = error
                 && let Some(mut stderr) = lock(warning).take()
