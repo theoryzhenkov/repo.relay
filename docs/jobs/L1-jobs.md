@@ -3,7 +3,7 @@ scope: L1
 summary: "relay run: a CLI wrapper that runs commands inside the harness shell, publishes job state as ordinary state, detaches with --bg, and fails open when the node is unreachable."
 depends:
   - docs/sessions/L1-sessions#identity@67c37dc73aa6
-  - docs/subscriptions/L1-subscriptions#watches@9ba013dea244
+  - docs/subscriptions/L1-subscriptions#watches@1ca11a916270
 ---
 
 # Jobs
@@ -27,7 +27,7 @@ depends:
 | run-fail-open | MUST | If the job cannot be published, because the node is unreachable, it refuses the write, or `RELAY_SESSION` is not set, the command runs all the same. The wrapper warns once on stderr if it knows by the time the command ends; with `--bg` the warning names the process to signal. Once an unreachable node answers, the job is published. |
 | run-optional | MUST | Nothing in relay requires `relay run`; commands run any other way are simply not visible. |
 
-Other agents read job state like any state and can watch it: "tell me when nora's build finishes" is a `condition` watch on her job's key with `status = exited`.
+Other agents read job state like any state and can watch it: "tell me when nora's build finishes" is a `condition` watch on her job's key with `value.status` equal to `exited`. A session that watches its own job adds `"actor": "me"`.
 
 A foreground command keeps the caller's process group so that terminal job control works and a harness that kills a tool call's group kills the command too. It has no group of its own, so `--kill` refuses it. `--bg` survives the end of the tool call, shell, or terminal by detaching. Its stdin is empty and its output goes only to the published tail, so a command whose whole output matters should write it to a file. Whether a sandbox lets the wrapper reach the node on localhost depends on the harness.
 

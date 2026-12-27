@@ -14,7 +14,8 @@ A session is one running agent that has joined relay. Joining is the agent's own
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | join-explicit | MUST | A session exists only after the agent calls `join`; nothing else creates sessions. |
-| join-records | MUST | `join` records the session's host and optionally a summary and status; relay interprets none of them. |
+| join-records | MUST | `join` records the session's host and optionally a one-line `summary` and [`meta`](../state/L1-state.md#metadata); relay interprets none of them. |
+| join-meta | MUST | Joining again with `meta` replaces the session's `meta`, and without it keeps it. It ends with the session. |
 | join-idempotent | MUST | Calling `join` with an existing session credential updates that session instead of creating another; if that changes nothing, no entry is written. |
 | join-no-watch | MUST | Joining creates no watches; a session receives no deliveries until it creates one. |
 | leave-ends | MUST | `leave` ends the session, releases its holds, and cancels its watches. |
@@ -22,7 +23,7 @@ A session is one running agent that has joined relay. Joining is the agent's own
 
 An open Events stream counts as requests for `last_seen`: it means the client is alive and reachable, which is what someone deciding whether to break a hold needs to know.
 
-An agent that never joins is simply absent, which is a normal state. A joined session without watches is present and addressable: messages to it are stored, and senders are told nobody is listening. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)). A session ends when it leaves or when retention prunes it after long silence.
+An agent that never joins is simply absent, which is a normal state. A joined session without watches is present and addressable: messages to it are stored, and the send result shows that it is not watching. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)). A session ends when it leaves or when retention prunes it after long silence.
 
 ## Identity {#identity}
 

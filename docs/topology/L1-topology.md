@@ -1,10 +1,10 @@
 ---
 scope: L1
-summary: "Every node keeps a full local store and works offline; the hub syncs nodes, orders compare-and-set and hold takes, and a node credential's scope bounds everything behind that node. One shipped config file holds every limit."
+summary: "Every node keeps a full local store and works offline; the hub syncs nodes, orders compare-and-set and hold takes, a node credential's scope bounds everything behind that node, and different sync versions refuse each other. One shipped config file holds every limit."
 depends:
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
-  - docs/state/L1-state#change-log@726bb90f3573
-  - docs/subscriptions/L1-subscriptions#delivery@094eede0a8c3
+  - docs/state/L1-state#change-log@99097be3e2b3
+  - docs/subscriptions/L1-subscriptions#delivery@b3c2ee6a04dd
 ---
 
 # Topology
@@ -51,7 +51,8 @@ The hub ends a revoked node's sessions by writing the entries their expiry would
 | sync-union | MUST | Messages from different nodes are all kept, and so are holds of different sessions; merging never drops either. |
 | sync-once | MUST | Applying an entry a store already has changes nothing. |
 | sync-offline | MUST | While its hub is unreachable a node accepts writes and sends them on reconnect, except compare-and-set writes, which fail with an explicit error. |
-| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up, or while the hub refuses an entry of the node for clock skew or its node id. `complete: true` covers only what the node's scope lets it read. |
+| sync-complete | MUST | Reads, takes, and send results carry `complete: false` when the node is not connected to its configured hub or has not caught up, or while the hub refuses an entry of the node for clock skew its node id, or a different sync version. `complete: true` covers only what the node's scope lets it read. |
+| sync-incomplete | MUST | Every result with `complete: false` says why in `incomplete`. |
 | sync-batch | MUST | One exchange carries at most `sync.batch_bytes` of entries, except that a larger entry travels alone. |
 | sync-last-seen | MUST | Exchanges carry each session's `last_seen`, so other nodes show it up to half of `sync.max_silence` late. |
 | sync-skew | MUST | The hub refuses entries whose revision time is more than `sync.max_clock_skew` ahead of its own clock, and the node reports the refusal. |
@@ -62,7 +63,25 @@ A node treats its hub as unreachable after `sync.max_silence` without an answer,
 
 A key deleted elsewhere can come back only through a write that a node made while disconnected and had not sent.
 
-A plain state write made offline can replace a newer-looking value, or lose to one, without either writer being told; the change log keeps both. State that must not be overwritten blindly is written with `expected_rev`, which works only while connected. Two sessions that take overlapping holds offline each see `complete: false`, and taking the pattern again after reconnecting returns the full list of collisions.
+A plain state write made offline can replace a newer-looking value, or lose to one, without either writer being told; the change log keeps both. State that must not be overwritten blindly is written with `expected_rev`, which works only while connected. Two sessions that take overlapping holds offline each see `complete: false`, and taking the pattern again after reconnecting returns the full list of neighbours.
+
+## Versions {#versions}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| version-equal | MUST | Every release has a sync version, and a node and hub exchange entries only if theirs are equal. |
+| version-first | MUST | Neither side stores an entry from the other, or sends it one, before it knows that the versions are equal. |
+| version-refusal | MUST | On a mismatch the node and the hub each log an error that names both releases, as far as the other side reveals its own, and says which side to update. |
+| version-old-node | MUST | A v0.3 node gets the hub's refusal as an error in the form v0.3 logs. |
+| version-alone | MUST | A refused node works on alone, keeps its unsent entries, and goes on trying, so it recovers without a restart once the other side is updated. |
+| version-store | MUST | A release opens the store of the minor release before it, keeps its sessions, holds, state, messages, and watches, and first copies the old store next to it. |
+
+The sync version changes only when the exchange itself does, so most updates need no coordination. When it changes, all machines of a mesh are updated together. An operator reads the log, but an agent sees only results, so the reason is in them too:
+
+```json
+{"complete": false,
+ "incomplete": "version mismatch: this node runs relay 0.4.0, its hub 0.3 or older; update relay on the hub"}
+```
 
 ## Retention {#retention}
 
@@ -80,4 +99,4 @@ Stores remember for the same window that a value ended, so that an older entry a
 | config-shipped | MUST | relay ships one default configuration file, and the binary embeds that same file as its fallback, so default values have exactly one source. |
 | config-override | MUST | An operator's configuration file overrides keys of the default, and unknown keys are rejected at startup. |
 
-The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `holds.pattern_max_bytes`, `holds.pattern_max_dfa_bytes`, `holds.pattern_max_product_states`, `holds.context_max_bytes`, `events.check_interval`, `jobs.output_tail_bytes`, `jobs.publish_interval`, `jobs.publish_timeout`, `jobs.publish_retry`, `jobs.kill_grace`, `retention.window`, `node.reconnect_backoff_max`, `sync.max_clock_skew`, `sync.max_silence`, and `sync.batch_bytes`. Their values live only in the shipped file, `config/relay.default.toml`.
+The keys are `sessions.inactive_after`, `limits.handle_bytes`, `limits.summary_bytes`, `limits.refs`, `limits.meta_bytes`, `holds.pattern_max_bytes`, `holds.pattern_max_dfa_bytes`, `holds.pattern_max_product_states`, `holds.context_max_bytes`, `events.check_interval`, `jobs.output_tail_bytes`, `jobs.publish_interval`, `jobs.publish_timeout`, `jobs.publish_retry`, `jobs.kill_grace`, `retention.window`, `node.reconnect_backoff_max`, `sync.max_clock_skew`, `sync.max_silence`, and `sync.batch_bytes`. Their values live only in the shipped file, `config/relay.default.toml`.

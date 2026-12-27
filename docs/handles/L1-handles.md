@@ -1,8 +1,8 @@
 ---
 scope: L1
-summary: "Handles and holds: any string is an address; a hold is a regex pattern with a required context; every take succeeds and returns its collisions, and the taker coordinates."
+summary: "Handles and holds: any string is an address; a hold is a regex pattern with a required context; every take succeeds and returns its neighbours, and the taker coordinates."
 depends:
-  - docs/sessions/L1-sessions#joining@58c64b278141
+  - docs/sessions/L1-sessions#joining@d50e0b22eb13
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
 ---
 
@@ -31,7 +31,7 @@ Naming is convention: `@<name>` for a chosen name, `task:<id>` for whoever works
 | pattern-overlap | MUST | Two patterns overlap when at least one string matches both, and relay decides this exactly unless the comparison reaches its limit. |
 | pattern-work | MUST | A comparison of two patterns stops at `holds.pattern_max_product_states` states and is then undecided: it counts as an overlap, and never as one pattern lying inside another. |
 
-relay decides overlap by walking both patterns' automata together; the walk yields an example string both match. The cost can reach the product of their sizes, which short patterns with large repeat counts make huge, so the walk has a limit. Ordinary patterns stay far below it, and an undecided comparison errs towards reporting a collision and refusing a scope. A literal such as `deploy:tars` covers only itself, so a hold meant to cover what lies below it says so: `deploy:tars(/.*)?`. Watch selectors and token scopes use the same patterns.
+relay decides overlap by walking both patterns' automata together; the walk yields an example string both match. The cost can reach the product of their sizes, which short patterns with large repeat counts make huge, so the walk has a limit. Ordinary patterns stay far below it, and an undecided comparison errs towards reporting a neighbour and refusing a scope. A literal such as `deploy:tars` covers only itself, so a hold meant to cover what lies below it says so: `deploy:tars(/.*)?`. [Conditions](../subscriptions/L1-subscriptions.md#conditions) and token scopes use the same patterns.
 
 ## Holds {#holds}
 
@@ -39,9 +39,9 @@ relay decides overlap by walking both patterns' automata together; the walk yiel
 | --- | --- | --- |
 | hold-context | MUST | Every hold carries a context of 1 to `holds.context_max_bytes` bytes, written by the taker, except a session's hold on its own `session:<id>` handle, whose context relay writes. |
 | hold-take | MUST | Taking a hold always succeeds. |
-| hold-collisions | MUST | A take returns `collisions`: each other session holding a pattern that overlaps a new one, with its id, handles, summary, and `last_seen`, and each overlapping hold's pattern, context, take time, whether the overlap was `decided`, and an example handle both cover. The example is left out when the overlap is undecided or the example is longer than `limits.handle_bytes`. |
-| hold-complete | MUST | The reply to a take says whether its collisions are complete, which they are only when the node was [connected and caught up](../topology/L1-topology.md#sync). Complete collisions still leave out holds outside the node's scope. |
-| hold-retake | MUST | Taking a pattern the session already holds replaces its context and returns the current collisions. |
+| hold-neighbours | MUST | A take returns `neighbours`: each other session holding a pattern that overlaps a new one, with its id, handles, summary, and `last_seen`, and each overlapping hold's pattern, context, take time, `refs`, `meta`, whether the overlap was `decided`, and an example handle both cover. The example is left out when the overlap is undecided or the example is longer than `limits.handle_bytes`. |
+| hold-complete | MUST | The reply to a take says whether its neighbours are complete, which they are only when the node was [connected and caught up](../topology/L1-topology.md#sync). Complete neighbours still leave out holds outside the node's scope. |
+| hold-retake | MUST | Taking a pattern the session already holds replaces its context, `refs`, and `meta` and returns the current neighbours. |
 | hold-no-notify | MUST | relay tells no other session about a take. |
 | hold-release | MUST | A release names a pattern and ends every hold of the caller whose pattern overlaps it. |
 | hold-break | MUST | A session with write scope can end another session's hold by naming that session and the pattern; the reply carries the broken hold's context. |
@@ -50,4 +50,6 @@ relay decides overlap by walking both patterns' automata together; the walk yiel
 | hold-no-watch | MUST | Taking a hold creates no watch. |
 | hold-no-transfer | MUST | There is no transfer operation. |
 
-The context says why the session holds the pattern, what it intends, and when it expects to release. A collision makes the taker responsible for coordinating: it reads the other holders' contexts and decides whether to message them, open a thread, wait, narrow its own hold, or go ahead. Existing holders hear from the taker, or see the collision when they look. relay enforces nothing, so a second session can hold `@nora`; it learns about the first when it takes the name and should choose another, and if it does not, messages to `@nora` reach both. A holder that goes silent keeps its holds, and its `last_seen` in the collision tells the next agent whether breaking them is reasonable.
+The context says why the session holds the pattern, what it intends, and when it expects to release. Being neighbours is not a conflict: two sessions that each hold `cpu:astra` for 30% of the machine may fit together, and only their contexts say so. The taker is responsible for finding out: it reads the other holders' contexts and decides whether to message them, wait, narrow its own hold, or go ahead. Existing holders hear from the taker, or see the overlap when they look. relay enforces nothing, so a second session can hold `@nora`; it learns about the first when it takes the name and should choose another, and if it does not, messages to `@nora` reach both. A holder that goes silent keeps its holds, and its `last_seen` among the neighbours tells the next agent whether breaking them is reasonable.
+
+relay computes overlaps itself because comparing patterns by eye is unreliable. It returns them with the take because two sessions that look first and take afterwards can miss each other.

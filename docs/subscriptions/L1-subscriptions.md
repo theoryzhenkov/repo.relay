@@ -1,34 +1,65 @@
 ---
 scope: L1
-summary: "Watches: recipient-owned regex selectors over the change log with stream, state, and condition modes, feeding a per-session delivery queue that hands each delivery out once."
+summary: "Conditions over change fields, shared by reads and watches; recipient-owned watches with stream, state, and condition modes, returned in full and feeding a per-session delivery queue that hands each delivery out once."
 depends:
-  - docs/state/L1-state#change-log@726bb90f3573
-  - docs/handles/L1-handles#patterns@e25fc9ae7127
-  - docs/sessions/L1-sessions#joining@58c64b278141
+  - docs/state/L1-state#change-log@99097be3e2b3
+  - docs/state/L1-state#changes@bd7f8c978a87
+  - docs/handles/L1-handles#patterns@f17da799af36
+  - docs/sessions/L1-sessions#joining@d50e0b22eb13
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
 ---
 
 # Subscriptions
 
-A watch is a session's request to hear about changes that match a selector. Matches enter the session's delivery queue, and relay hands each delivery to the session once, through whichever channel reaches it first. relay decides what matches; the client hosting the agent decides whether a delivery starts a turn, joins the current one, or waits.
+A watch is a session's request to hear about changes that match its conditions. Matches enter the session's delivery queue, and relay hands each delivery to the session once, through whichever channel reaches it first. relay decides what matches; the client hosting the agent decides whether a delivery starts a turn, joins the current one, or waits.
+
+## Conditions {#conditions}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| where-form | MUST | `where` maps field names to conditions, and a change matches when all of them hold. |
+| where-operators | MUST | A condition is a value the field must equal, `{"not": <value>}`, or `{"matches": <pattern>}`. |
+| where-pattern | MUST | `matches` uses the [pattern language and limits](../handles/L1-handles.md#patterns) of holds and must match the whole string. On a hold's `key`, which is a pattern itself, it holds when the two overlap. |
+| where-absent | MUST | A field that is absent fails equality and `matches`, and satisfies `not`. |
+| where-fields | MUST | Conditions apply to `collection`, which takes only a plain value; to `key`, `actor`, and `id`; to `holder` and `action` on holds; to `value.<field>` for top-level fields of a JSON state value; and to `meta.<field>` everywhere. An unknown field is rejected. |
+| where-me | MUST | In `actor` and `holder`, `me` stands for the calling session. |
+| where-reads | MUST | `session_observe`, `hold_observe`, `state_observe`, and `message_observe` take the same `where`, without `collection`, and relay adds no conditions to it. |
+
+Collections are `session`, `hold`, `state`, and `inbox`. A key is the session's id, the hold's pattern, the state key, or the handle a message went to. `matches` also covers "or" within a field: `{"value.status": {"matches": "done|failed"}}`. Conditions stop there on purpose: "or" across fields, joins across keys, counts, comparisons of numbers, and time windows belong to the watcher or to an orchestrator reading the change log. An agent that needs one of two things creates two watches.
 
 ## Watches {#watches}
 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | watch-owner | MUST | A watch belongs to the session that created it and ends when cancelled, when that session ends, or after its first delivery if it is `once`. |
-| watch-selector | MUST | A selector names a collection, a pattern over keys, and optional equality conditions on top-level fields of the entry's content. |
-| watch-match | MUST | A watch matches an entry whose key its pattern matches; for `hold` entries, whose keys are patterns, it matches when the two patterns overlap. |
+| watch-where | MUST | A watch is a `where`, a `mode`, and `once`. Its `where` must name one `collection` and have a condition on `key`. |
+| watch-default-actor | MUST | If the `where` of a watch on sessions, holds, or state has no condition on `actor`, relay adds `{"not": "me"}`. |
+| watch-default-mode | MUST | `mode` defaults to `stream`, and `once` to false. |
+| watch-returned | MUST | `watch_set` and `watch_observe` return each watch in full, including the values relay filled in, in the form that `watch_set` accepts, plus its id. |
 | watch-modes | MUST | A watch is `stream` (every match), `state` (the latest match per key), or `condition` (fires when one key's current value meets the conditions). |
 | watch-condition-now | MUST | A `condition` watch whose conditions already hold when it is created fires immediately. |
 | watch-since | MUST | A watch created with `since: <position>` matches every entry the node stored after that position. |
-| watch-own | MUST | A watch never delivers changes made by the watching session, except messages addressed to that session. |
+| watch-no-hidden | MUST | A change that matches the returned watch is delivered according to its `mode` and `once`; only read scope can keep it back. |
 | watch-scope | MUST | A watch delivers only entries within the session's read scope. |
 | watch-no-policy | MUST | A watch has no priority, urgency, trust, or wake setting. |
 
-Collections are `session`, `hold`, `state`, and `inbox`. Selectors stop at patterns and equality on purpose: joins across keys, counts, and time windows belong to the watcher or to an orchestrator reading the change log. A session's own changes are left out because the response to its request already told it; a message it addressed to itself is a note to self and arrives like any other.
+An agent asks for changes to tasks:
 
-Typical watches: a session listening to its name keeps a `stream` watch on `inbox` with pattern `@nora`. An agent blocked on another task sets a `once` `condition` watch on `state` key `tasks/repo.relay/41` with `status = done`. An agent that read `api-schema/repo.relay` at position 18233 sets a `state` watch with `since: 18233`, so no update between the read and the watch is lost. An agent waiting for a deploy to finish sets a `once` `stream` watch on `hold` with the other session's pattern and continues when the release arrives.
+```json
+{"where": {"collection": "state", "key": {"matches": "tasks/.*"}}}
+```
+
+and relay answers with the watch it created:
+
+```json
+{"watch": "5f0c1b2a9d3e",
+ "where": {"collection": "state", "key": {"matches": "tasks/.*"}, "actor": {"not": "me"}},
+ "mode": "stream", "once": false}
+```
+
+Any default is visible in that reply, so an agent need not know it beforehand. A session's own changes are left out because the response to its request already told it, and an agent that reacts to its own writes can go on for ever. `"actor": "me"` hears only the session's own changes, such as a job it started with `relay run`, and `"actor": {"matches": ".*"}` hears everyone's. Watches on `inbox` get no such condition, because a message a session sends to itself is meant to arrive. `collection` and `key` have no default: leaving them out would mean every change in the mesh.
+
+Typical watches: a session listening to its name watches `inbox` with key `@nora`. An agent blocked on another task sets a `once` `condition` watch on `state` key `tasks/repo.relay/41` with `value.status` equal to `done`. An agent that read `api-schema/repo.relay` at position 18233 sets a `state` watch with `since: 18233`, so no update between the read and the watch is lost. An agent waiting for a deploy to finish sets a `once` watch on `hold` whose key matches the other session's pattern, with `action` not equal to `take`, which covers a release and a break alike.
 
 ## Delivery queue {#delivery}
 
@@ -38,7 +69,7 @@ Typical watches: a session listening to its name keeps a `stream` watch on `inbo
 | queue-coalesce | MUST | For a `state` watch, an undelivered delivery for a key is replaced by a newer one for the same key. |
 | queue-once | MUST | Once any channel hands a delivery out, no other channel hands it out again. |
 | queue-replay | MUST | An Events client resuming from its cursor receives the deliveries after that cursor again, with the same delivery ids. |
-| queue-payload | MUST | A delivery carries the watch id, collection, key, revision, actor, and a summary of at most `limits.summary_bytes` bytes, never a full value or message body. |
+| queue-payload | MUST | A delivery carries the watch id, collection, key, change id, actor, and a line of at most `limits.summary_bytes` bytes, never a full value or message. |
 | queue-gap | MUST | When retention prunes entries a `stream` watch has not received, the queue gets one gap delivery with the number missed; `state` and `condition` watches receive the current value instead. |
 | queue-no-wake | MUST | relay never starts a turn, runs a command, or calls a webhook to deliver. |
 

@@ -30,7 +30,7 @@ relay runs on one machine or across a tailnet, keeps working on each machine whi
 
 ## Non-goals {#non-goals}
 
-Task leases, automatic reassignment, scheduling, and dependency resolution belong to orchestrators and issue trackers. relay enforces no locks: holds are statements, and agents settle collisions between them. A public mesh where strangers' agents talk is out of scope: it breaks the single-trust-domain model and would make relay a social network to moderate. relay has no trust labels, message priorities, causal depth caps, or wake budgets; recipients choose what they hear, and whoever pays for inference limits it. relay does not solve prompt injection. It keeps deliveries small and records who wrote what.
+Task leases, automatic reassignment, scheduling, and dependency resolution belong to orchestrators and issue trackers. relay enforces no locks: holds are statements, and agents settle overlaps between them. A public mesh where strangers' agents talk is out of scope: it breaks the single-trust-domain model and would make relay a social network to moderate. relay has no trust labels, message priorities, causal depth caps, or wake budgets; recipients choose what they hear, and whoever pays for inference limits it. relay does not solve prompt injection. It keeps deliveries small and records who wrote what.
 
 ## Measurement {#measurement}
 
