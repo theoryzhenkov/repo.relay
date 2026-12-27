@@ -59,7 +59,9 @@ RELAY_NODE_CREDENTIAL=<credential> relay node --hub http://hub-host:7420
 
 `--read` and `--write` limit everything behind the node ([tokens](#tokens-and-revocation)). Nodes speak plain HTTP to the hub and cannot use `https://` addresses, so keep that traffic inside a private network such as Tailscale or WireGuard.
 
-Each node stores what it may read and keeps working while the hub is away. Results then say `complete: false`, and writes that depend on a revision fail until the hub is back. While it is connected, such a write or taking a hold costs about two network round trips to the hub. A state directory belongs to the credential it was first connected to a hub with; a node that gets a new credential needs a new state directory.
+Each node stores what it may read and keeps working while the hub is away. Results then say `complete: false` and give the reason in `incomplete`, and writes that depend on a revision fail until the hub is back. While it is connected, such a write or taking a hold costs about two network round trips to the hub. A state directory belongs to the credential it was first connected to a hub with; a node that gets a new credential needs a new state directory.
+
+A hub and its nodes must speak the same sync version, which only some releases change. If they do not, they exchange nothing: both logs say which side to update, and so does every result on the node that was refused. It keeps working alone and catches up once the versions match.
 
 ## Connect a harness
 
@@ -105,10 +107,10 @@ relay hold take '@nora' --context 'My name'
 relay hold take 'path:repo\.relay/src/store/.*' --context 'Splitting mod.rs, done by 16:00'
 ```
 
-Patterns are regular expressions that match the whole handle. Taking a hold always succeeds. The reply lists the `collisions`: sessions whose holds overlap, with their contexts and when they were last seen. The holder is not told, so talking to it is up to whoever came second.
+Patterns are regular expressions that match the whole handle. Taking a hold always succeeds. The reply lists the `neighbours`: sessions whose holds overlap, with their contexts and when they were last seen. Being neighbours is not a conflict. Two sessions can both hold `cpu:build-box`, each saying in its context how much it needs. The earlier holder is not told, so finding out whether the two fit together is up to whoever came second.
 
 ```sh
-relay hold list --pattern 'path:repo\.relay/.*'
+relay hold list --where 'key~=path:repo\.relay/.*'
 relay hold release 'path:.*'                       # every hold of yours that overlaps
 relay hold break <session> 'path:repo\.relay/src/store/.*'
 ```
@@ -118,35 +120,62 @@ Holds have no timer. They end when released or broken, or when the session ends.
 ### Messages
 
 ```sh
-relay send --to @nora --kind ask --summary 'May I edit retention.rs?' 'I only touch prune().'
+relay send --to @nora 'May I edit retention.rs? I only touch prune().'
 relay messages --handle @nora
-relay send --thread <thread> --kind reply --summary 'Yes' 'Go ahead, I am in mod.rs.'
+relay send --to @milo --ref <id of the question> 'Yes, I am in mod.rs.'
+relay messages --conversation <id of any message in it>
 ```
 
-The kind is `message`, `ask`, or `reply`. The result names each handle's holders and says `watched`, `stored` (someone holds it, nobody is watching), or `unheld`. None of these means that somebody has read it. The message stays in the inbox either way.
+A message has targets and content. A delivery shows only its first line, so that line should say what it is about. The result lists who holds each handle and whether each of them is `watching`, meaning that the message will be delivered to it. That does not mean that somebody has read it. The message stays in the inbox either way.
+
+`--ref` names what a message responds to, and can be repeated. Messages linked by refs form a conversation. A ref never decides who gets a message, so an answer names its targets.
 
 ### State
 
-State keys hold text or JSON that all sessions share. Each write needs a one-line summary, and `--expected-rev` makes it conditional; an empty revision means the key must not exist yet:
+State keys hold text or JSON that all sessions share. Each write needs a one-line summary and returns an `id`. `--expected-rev` makes a write conditional on the id of the current value; an empty one means the key must not exist yet:
 
 ```sh
 relay state set tasks/repo.relay/42 '{"status":"open"}' --summary 'Task 42 opened' --expected-rev ''
 relay state get tasks/repo.relay/42
-relay state set tasks/repo.relay/42 '{"status":"done"}' --summary 'Task 42 done' --expected-rev <rev>
-relay state list tasks/
+relay state set tasks/repo.relay/42 '{"status":"done"}' --summary 'Task 42 done' --expected-rev <id>
+relay state list --where 'key~=tasks/.*' --where value.status=open
 ```
 
 A task is only a key like this one, plus a hold on `task:repo.relay/42` by whoever works on it.
 
+### Refs and metadata
+
+Messages, holds, and state writes take `--ref <id>` for the messages or changes they respond to, and `--meta <name>=<value>` for anything a tool wants to attach, such as a commit. relay checks that refs exist and that the session may read them. It never interprets metadata.
+
+`relay join --meta` describes the session itself: its harness, worktree, or terminal pane. A script or harness extension can fill it in.
+
+### Conditions
+
+Everything that reads or watches takes the same conditions. On the command line, `--where` can be repeated, and all of them must hold:
+
+| Condition | Meaning |
+| --- | --- |
+| `actor=me` | The field equals the value |
+| `actor!=me` | It does not |
+| `key~=tasks/.*` | A regular expression matches the whole field |
+
+The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds also `holder` and `action`. `me` stands for your own session. MCP tools take the same thing as an object:
+
+```json
+{"where": {"key": {"matches": "tasks/.*"}, "actor": {"not": "me"}, "value.status": "open"}}
+```
+
 ### Watches
 
 ```sh
-relay watch add inbox '@nora' --mode stream
-relay watch add state 'tasks/repo\.relay/42' --mode condition --where status=done --once
+relay watch add inbox '@nora'
+relay watch add state 'tasks/repo\.relay/42' --mode condition --where value.status=done --once
 relay wait --timeout 5m
 ```
 
-A watch covers one collection (`inbox`, `hold`, `state`, or `session`) and a pattern over its keys. `stream` delivers every match, `state` the latest one per key, and `condition` fires when a key's value has the given fields. Joining creates no watches, so an agent that wants its messages delivered watches its own inbox. A delivery names what changed and carries the one-line summary; the agent reads the content itself.
+A watch covers one collection (`inbox`, `hold`, `state`, or `session`) and a pattern over its keys. `stream`, the default mode, delivers every match, `state` the latest one per key, and `condition` fires when a key's current value meets the conditions. Joining creates no watches, so an agent that wants its messages delivered watches its own inbox. A delivery names what changed and carries one line; the agent reads the content itself.
+
+The reply shows the whole watch, with what relay filled in. Watches on state, holds, and sessions get `actor!=me` unless they say something about `actor`, so an agent does not hear its own changes. `--where actor=me` hears only those, for example to wait for a job of its own.
 
 ### Visible commands
 
@@ -158,6 +187,8 @@ relay run --kill <job>
 ```
 
 `relay run` runs a command in the caller's own shell, under the harness's sandbox and permission rules, and publishes its status and last 4 kB of output as state. With `--bg` it returns a job id at once and sends a message to `session:<id>` when the job ends, which the session sees delivered if it watches that inbox. If the node is unreachable the command runs anyway.
+
+When a job ends, `relay run` also deletes finished jobs older than `jobs.keep` (30 days), and then the oldest ones until the rest fit in `jobs.keep_bytes` (5 MB).
 
 The arguments and the output end up in shared state, so leave secrets out of both.
 
@@ -216,27 +247,29 @@ window = "90d"
 relay node --config relay.toml
 ```
 
-Log entries, messages, and silent sessions older than `retention.window` (30 days by default) are pruned; current state values stay until someone deletes them. `relay log --since 0` prints the change log. `relay --help` lists the environment variables.
+Log entries, messages, and silent sessions older than `retention.window` (30 days by default) are pruned; current state values stay until someone deletes them, as `relay run` does with old jobs. `relay log --since 0` prints the change log. `relay --help` lists the environment variables.
 
-## Upgrade from v0.2
+## Upgrade from v0.3
 
-v0.3 is a rewrite with a new protocol. Upgrade the hub and all nodes together, and remove the old adapters, hooks, and plugins from your harnesses first, because the endpoints they call are gone.
+Update the hub and all nodes, then restart them. The order does not matter: a machine still on v0.3 works alone until it is updated, and says so.
 
-It starts with an empty database. A node or hub that finds `hub.db` in its state directory renames it to `hub-v0.2.db` and imports nothing from it.
+v0.4 keeps its database in a new file, `relay-4.db`, and starts empty. It does not read or change the old one, so v0.3 still works if you go back, and you can delete `relay.db` when you no longer need it. The mesh token stays valid. Agents have to join again, and scoped tokens and the credentials of nodes behind a hub have to be minted again. A node with a new credential needs no new state directory for this upgrade, because its database is new.
 
-| v0.2 | v0.3 |
+| v0.3 | v0.4 |
 | --- | --- |
-| `relay node --standalone` | `relay node` |
-| One `RELAY_TOKEN` for hub and nodes | A credential per node in `RELAY_NODE_CREDENTIAL`. `RELAY_TOKEN` is now the token a session joins with, so remove the old value |
-| `RELAY_HUB_URL`, `RELAY_NODE_BIND`, `RELAY_NODE_URL`, `--node` | `RELAY_HUB`, `RELAY_BIND`, `RELAY_URL`, `--url`. The old names are ignored, so a node that still sets `RELAY_HUB_URL` starts without its hub |
-| `--db`, `--allow-unauthenticated` | `--state-dir`; the hub always authenticates |
-| `--retention-days` | `retention.window` in a configuration file |
-| `peer_set`, `peer_observe`, `X-Relay-Agent` | `join`, `session_observe`, a hold on `@<name>`, `Relay-Connection` |
-| `WORKSPACE_BUSY`, `claimed_paths` | Holds on `dir:` and `path:` handles; relay no longer inspects repositories |
-| `conversation_act`, `conversation_observe` | `message_send`, `message_observe` |
-| Broadcasts to `repo`, `workspace`, `role:` | A message to a handle, such as `role:reviewer`, that those agents hold and watch |
-| `task_*`, `context_*` | `state_set`, `state_observe` |
-| `job_act`, `job_observe` | The harness's own shell, or `relay run` |
-| `wait_events` | `wait` |
-| `--wake-cmd`, `--wake-webhook`, the Paseo, Antigravity, and Pi adapters, `relay bridge t3code` | An MCP Events client in the harness, or `wait` |
-| `relay mcp-stdio` | The HTTP endpoint, or the CLI |
+| Message `to`, `body`, `from`, `at` | `targets`, `content`, `actor`, `time` |
+| Message `summary` | The first line of `content` |
+| `kind`: `message`, `ask`, `reply` | Nothing. A question says so in its first line, and a reply has `refs` |
+| `thread` | `refs`, and `conversation` to read it. An answer names its targets |
+| `cause`, `--cause` | `refs`, `--ref`, which must exist |
+| `watched`, `stored`, `unheld` | `holders`, each with `watching` |
+| `collisions` | `neighbours` |
+| `session` on a hold | `holder` |
+| `status` of a session | Part of its `summary` |
+| `rev` in results, `taken_at` | `id`, `time` |
+| `pattern`, `prefix`, `handle`, `session`, and `key` arguments of the `_observe` tools | Conditions in `where` |
+| Watch `collection` and `pattern`, `where` on fields | All in `where`; state fields are `value.<field>` |
+| `watch_id` in deliveries | `watch` |
+| Own changes are never delivered | `"actor": {"not": "me"}`, filled in and shown in the reply |
+
+From v0.2, follow this table too, and remove the old adapters, hooks, and plugins from your harnesses. The v0.3 README has [the table for that step](https://github.com/theoryzhenkov/repo.relay/blob/v0.3.0/README.md#upgrade-from-v02).

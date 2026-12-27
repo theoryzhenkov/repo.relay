@@ -2,6 +2,29 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
+## [0.4.0] - Unreleased
+
+Fewer concepts: every change has the same fields, and everything that reads or watches takes the same conditions. The tools and the exchange between node and hub changed, so update all machines of a mesh. v0.4 starts with an empty database in a new file. The README has an [upgrade table](https://github.com/theoryzhenkov/repo.relay/blob/main/README.md#upgrade-from-v03).
+
+### Added
+
+- One `where` for reads and watches, with equality, `not`, and patterns over keys, actors, holders, state fields, and metadata.
+- `refs` on messages, holds, and state writes: checked links to what a change responds to. `message_observe` returns the whole conversation around a message.
+- `meta` on sessions and changes, for what clients want to attach, such as a worktree or a commit.
+- `watch_set` and `watch_observe` return each watch in full, including the defaults relay filled in.
+- A node and hub with different sync versions refuse each other and both say which side to update. Results with `complete: false` give the reason in `incomplete`.
+- The `relay` command warns when the node it talks to is another release.
+- `relay run` deletes finished jobs after `jobs.keep` or beyond `jobs.keep_bytes`.
+
+### Changed
+
+- A message is `targets`, `content`, `refs`, and `meta`. Its first line is what deliveries show. Kinds, threads, and separate summaries are gone.
+- The send result lists each target's holders and whether each is watching.
+- `collisions` are called `neighbours`.
+- A session has one `summary` and no `status`.
+- Not hearing one's own changes is a visible default of a watch that it can override.
+- The database file name carries its format version, `relay-4.db`. The mesh token in the state directory stays valid.
+
 ## [0.3.0] - 2026-12-23
 
 A rewrite with a new protocol and database. It does not work with v0.2 hubs, nodes, or adapters, and it starts empty. The README has an [upgrade table](https://github.com/theoryzhenkov/repo.relay/blob/main/README.md#upgrade-from-v02).
@@ -57,6 +80,7 @@ A rewrite with a new protocol and database. It does not work with v0.2 hubs, nod
 
 First public release: hub/node topology, 5×2 MCP tool surface plus `wait_events`, durable conversations, tasks, shared context, non-blocking `job_act`, and adapters for Paseo, Antigravity, Pi, Claude Code, Codex, and T3 Code.
 
+[0.4.0]: https://github.com/theoryzhenkov/repo.relay/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/theoryzhenkov/repo.relay/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/theoryzhenkov/repo.relay/releases/tag/v0.2.0

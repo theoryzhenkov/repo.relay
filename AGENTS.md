@@ -8,7 +8,9 @@
 
 - **relay runs nothing.** The daemon starts no process and executes no configured command. `relay run` is a client: it runs the command in the caller's own shell and only publishes the result.
 - **relay interprets nothing.** Handles, state keys, and statuses are strings. Repositories and tasks are conventions, not features.
-- **Holds never block.** Taking a hold always succeeds and returns the collisions; the taker coordinates.
+- **Holds never block.** Taking a hold always succeeds and returns the neighbours; the taker coordinates.
+- **Every change has the same fields.** `id`, `actor`, `time`, `refs`, and `meta` mean the same on messages, holds, state, and sessions, and reads and watches share one `where`.
+- **No hidden defaults.** What relay fills in for a caller is in its reply.
 - **Every change goes through one log.** Holds, messages, state, and sessions are entries in the change log, and watches and sync read from it.
 - **One binary, two roles.** `relay node` serves agents on one machine. `relay hub` connects nodes and serves no agents.
 - **No harness code here.** Harnesses connect through MCP, the MCP Events extension, or the CLI.
