@@ -64,6 +64,9 @@ pub struct Jobs {
     pub publish_retry: Duration,
     #[serde(deserialize_with = "duration")]
     pub kill_grace: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub keep: Duration,
+    pub keep_bytes: usize,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -169,6 +172,8 @@ mod tests {
             "jobs.publish_timeout",
             "jobs.publish_retry",
             "jobs.kill_grace",
+            "jobs.keep",
+            "jobs.keep_bytes",
             "retention.window",
             "node.reconnect_backoff_max",
             "sync.max_clock_skew",

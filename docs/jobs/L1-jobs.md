@@ -26,7 +26,7 @@ depends:
 | run-kill-refuse | MUST | `--kill` signals nothing and fails when the job runs in the foreground, has ended, was last written by another session, runs on another machine, or when its process id now belongs to a different process. |
 | run-fail-open | MUST | If the job cannot be published, because the node is unreachable, it refuses the write, or `RELAY_SESSION` is not set, the command runs all the same. The wrapper warns once on stderr if it knows by the time the command ends; with `--bg` the warning names the process to signal. Once an unreachable node answers, the job is published. |
 | run-prune | MUST | After publishing a job's end, `relay run` deletes finished jobs that ended longer than `jobs.keep` ago, and then the oldest finished ones until the values of the rest take at most `jobs.keep_bytes`. It considers every job its session can read and write, whichever session ran it. |
-| run-prune-running | MUST | It never deletes the job that just ended or one that may still be running. A `running` job of this machine whose wrapper is gone counts as finished. |
+| run-prune-running | MUST | It never deletes the job that just ended or one that may still be running. A `running` job counts as finished if it ran on this host since the last boot and its wrapper is gone. One from this host before its last boot is deleted only for its age, and a `running` job of another host never. |
 | run-prune-quiet | MUST | Deleting jobs does not delay the command or the message to the owning session, and a failure to delete is not reported. |
 | run-optional | MUST | Nothing in relay requires `relay run`; commands run any other way are simply not visible. |
 

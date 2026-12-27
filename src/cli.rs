@@ -1,6 +1,7 @@
 //! Client commands: the node's tools and operator endpoints, over HTTP.
 
 mod process;
+mod prune;
 mod publish;
 pub mod run;
 
@@ -186,7 +187,8 @@ fn condition(text: &str) -> Result<(String, Value), &'static str> {
         _ => (name, None),
     };
     // These fields are strings, even one that looks like JSON.
-    let is_text = matches!(name, "key" | "actor" | "holder" | "id" | "action");
+    let is_text =
+        matches!(name, "key" | "actor" | "holder" | "id" | "action") || name.starts_with("meta.");
     let value = match is_text || operator == Some("matches") {
         true => json!(text),
         false => value(text),

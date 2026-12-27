@@ -160,7 +160,8 @@ impl Tx<'_> {
     /// The collection of a watch whose conditions are acceptable.
     pub(super) fn check_watch(&mut self, conditions: &Where) -> Result<Collection> {
         let collection = conditions.collection()?;
-        self.check_where(conditions, collection, true)?;
+        self.check_fields(conditions, collection, true)?;
+        self.prepare(conditions, true)?;
         if conditions.get("key").is_none() {
             return Err(Error::Refused(
                 "`where` of a watch needs a condition on `key`".into(),
@@ -240,9 +241,11 @@ impl Tx<'_> {
     }
 
     pub(super) fn matches(&mut self, watch: &Watch, entry: &Entry) -> Result<bool> {
-        if (watch.selector.mode == Mode::Condition && !entry.sets_value())
-            || !self.satisfies(&watch.selector.where_, entry, &watch.session)?
-        {
+        if watch.selector.mode == Mode::Condition && !entry.sets_value() {
+            return Ok(false);
+        }
+        let prepared = self.prepare(&watch.selector.where_, true)?;
+        if !self.satisfies(&prepared, entry, &watch.session)? {
             return Ok(false);
         }
         let name = format!("{}/{}", entry.collection, entry.key);

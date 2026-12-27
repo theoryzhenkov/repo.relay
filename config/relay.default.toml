@@ -48,6 +48,11 @@ publish_timeout = "2s"
 publish_retry = "10m"
 # How long `relay run --kill` leaves a job to end by itself before SIGKILL.
 kill_grace = "5s"
+# When a job ends, `relay run` deletes finished jobs that ended longer ago than
+# this, and then the oldest finished ones until the values of the rest take at
+# most `keep_bytes`: about a thousand jobs with full output.
+keep = "30d"
+keep_bytes = 5242880
 
 [retention]
 # Change log entries, messages, and silent sessions older than this are pruned.

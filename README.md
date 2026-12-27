@@ -157,9 +157,9 @@ Everything that reads or watches takes the same conditions. On the command line,
 | --- | --- |
 | `actor=me` | The field equals the value |
 | `actor!=me` | It does not |
-| `key~=tasks/.*` | A regular expression matches the whole field |
+| `key~=tasks/.*` | A regular expression matches the whole field; on a hold's `key`, itself a pattern, the two overlap |
 
-The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds also `holder` and `action`. `me` stands for your own session. MCP tools take the same thing as an object:
+The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds also `holder` and `action`. All but `value.<field>` are text: in the object form below their values are strings. `me` stands for your own session. MCP tools take the same thing as an object:
 
 ```json
 {"where": {"key": {"matches": "tasks/.*"}, "actor": {"not": "me"}, "value.status": "open"}}

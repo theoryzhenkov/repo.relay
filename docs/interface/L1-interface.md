@@ -2,10 +2,10 @@
 scope: L1
 summary: "relay's interfaces: twelve MCP tools, the single relay.delivery Events type over poll and push, delivery channels, and the CLI."
 depends:
-  - docs/subscriptions/L1-subscriptions#conditions@5f0f1fe3bfdd
+  - docs/subscriptions/L1-subscriptions#conditions@fdae97fe389b
   - docs/subscriptions/L1-subscriptions#watches@1ca11a916270
   - docs/subscriptions/L1-subscriptions#delivery@b3c2ee6a04dd
-  - docs/jobs/L1-jobs#run@48bc5750beae
+  - docs/jobs/L1-jobs#run@8f7cf87d4550
 ---
 
 # Interface

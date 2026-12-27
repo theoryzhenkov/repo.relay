@@ -10,9 +10,17 @@ use std::{
     },
     process::{Command, Output, Stdio},
     ptr::null_mut,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
+use axum::{
+    Router,
+    http::{HeaderMap, Uri},
+};
 use common::{Client, TestNode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -631,4 +639,187 @@ async fn a_job_outlives_its_session() {
     let listed = milo.relay(&["jobs"]).output().unwrap();
     let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["jobs"][0]["status"], "lost");
+}
+
+/// A finished job value with this much output.
+fn done(output: usize) -> Value {
+    json!({"status": "exited", "exit_code": 0, "output": "x".repeat(output)})
+}
+
+impl Agent {
+    /// The ids of the jobs of every session, sorted.
+    async fn all_jobs(&self) -> Vec<String> {
+        let every = json!({"where": {"key": {"matches": "jobs/.*"}}});
+        let read = self.observer.ok("state_observe", every).await;
+        let values = read["values"].as_array().unwrap().iter();
+        let id = |entry: &Value| {
+            entry["key"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .into()
+        };
+        let mut ids: Vec<String> = values.map(id).collect();
+        ids.sort();
+        ids
+    }
+
+    fn limit(&self, limits: &str) {
+        let config = format!("{LIMITS}{limits}\n");
+        std::fs::write(self.dir.path().join("relay.toml"), config).unwrap();
+    }
+
+    /// Runs a job that ends at once and returns its id.
+    async fn run_job(&self) -> String {
+        let before = self.all_jobs().await;
+        assert!(self.sh("true").status().unwrap().success());
+        eventually(async || {
+            let now = self.all_jobs().await;
+            now.into_iter().find(|id| !before.contains(id))
+        })
+        .await
+    }
+}
+
+async fn left(agent: &Agent, expected: &[&str]) {
+    let mut expected: Vec<_> = expected.iter().map(|id| (*id).to_owned()).collect();
+    expected.sort();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while agent.all_jobs().await != expected {
+        let now = agent.all_jobs().await;
+        assert!(Instant::now() < deadline, "{now:?}, not {expected:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// spec: docs/jobs/L1-jobs#run-prune
+// spec: docs/jobs/L1-jobs#run-prune-running
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ending_job_deletes_old_finished_jobs_of_every_session() {
+    let node = TestNode::start().await;
+    let nora = Agent::join(&node).await;
+    let milo = Agent::join(&node).await;
+    nora.limit("keep = \"2s\"");
+    let host = hostname::get().unwrap().to_string_lossy().into_owned();
+    let running = |boot: &str, host: &str| json!({"status": "running", "boot": boot, "host": host, "pid": 1, "pid_started": "x"});
+    nora.write_job("mine", &done(1)).await;
+    milo.write_job("theirs", &done(1)).await;
+    nora.write_job("rebooted", &running("earlier", &host)).await;
+    nora.write_job("far", &running("earlier", "far")).await;
+    nora.write_job("odd", &json!("not a job")).await;
+    let this_boot = nora.run_job().await;
+    // The boot a real wrapper recorded, not one of the made-up ones.
+    let jobs = nora.jobs().await;
+    let real = jobs.iter().find(|job| job.get("command").is_some());
+    let boot = real.unwrap()["boot"].as_str().unwrap();
+    milo.write_job("lost", &running(boot, &host)).await;
+    // A container can share the boot, but its processes cannot be seen here.
+    milo.write_job("container", &running(boot, "container"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    milo.write_job("young", &done(1)).await;
+    let just = nora.run_job().await;
+    assert_ne!(just, this_boot);
+    left(&nora, &["container", "far", "odd", "young", &just]).await;
+}
+
+// spec: docs/jobs/L1-jobs#run-prune
+#[tokio::test(flavor = "multi_thread")]
+async fn the_oldest_finished_jobs_go_until_the_rest_fit() {
+    let node = TestNode::start().await;
+    let nora = Agent::join(&node).await;
+    nora.limit("keep_bytes = 25000");
+    let host = json!({"status": "running", "output": "x".repeat(30_000)});
+    nora.write_job("running", &host).await;
+    for id in ["first", "second", "third"] {
+        nora.write_job(id, &done(10_000)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let just = nora.run_job().await;
+    left(&nora, &["running", "second", "third", &just]).await;
+}
+
+// spec: docs/jobs/L1-jobs#run-prune
+// spec: docs/jobs/L1-jobs#run-prune-quiet
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_the_session_cannot_delete_neither_counts_nor_is_reported() {
+    let node = TestNode::start().await;
+    let other = Agent::join(&node).await;
+    other.write_job("theirs", &done(30_000)).await;
+    // Writes the ids relay gives its jobs, and `mine...`, but not `theirs`.
+    let write = "state/jobs/[^/]+/([0-9a-f]{8}|mine.*)";
+    let scope = json!({"read": ["state/.*"], "write": [write]});
+    let request = reqwest::Client::new()
+        .post(format!("{}/api/token", node.url))
+        .bearer_auth(node.client("").token)
+        .json(&scope);
+    let minted: Value = request.send().await.unwrap().json().await.unwrap();
+    let mut nora = Agent::join_with(&node, json!({"token": minted["token"]})).await;
+    nora.observer = other.observer.clone();
+    nora.limit("keep_bytes = 25000");
+    for (id, size) in [("mine-old", 20_000), ("mine", 10_000)] {
+        nora.write_job(id, &done(size)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let output = nora.sh("true").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(text(&output.stderr), "");
+    eventually(async || {
+        let ids = nora.all_jobs().await;
+        (ids.len() == 3 && !ids.contains(&"mine-old".to_owned())).then_some(())
+    })
+    .await;
+    let ids = nora.all_jobs().await;
+    assert!(
+        ids.contains(&"theirs".into()) && ids.contains(&"mine".into()),
+        "{ids:?}"
+    );
+}
+
+/// A way to the node that never answers the read of every job, and counts them.
+async fn stalling(node: &str) -> (String, Arc<AtomicUsize>) {
+    let stalled = Arc::new(AtomicUsize::new(0));
+    let (counted, node) = (stalled.clone(), node.to_owned());
+    let proxy = async move |uri: Uri, headers: HeaderMap, body: String| {
+        if body.contains("state_observe") && body.contains("jobs/.*") {
+            counted.fetch_add(1, Ordering::Relaxed);
+            std::future::pending::<()>().await;
+        }
+        let request = reqwest::Client::new().post(format!("{node}{uri}"));
+        let response = request.headers(headers).body(body).send().await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        (status, headers, response.bytes().await.unwrap())
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().fallback(proxy);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (url, stalled)
+}
+
+// spec: docs/jobs/L1-jobs#run-prune-quiet
+#[tokio::test(flavor = "multi_thread")]
+async fn cleaning_up_delays_neither_the_command_nor_the_message_to_its_owner() {
+    let node = TestNode::start().await;
+    let mut nora = Agent::join(&node).await;
+    nora.watch_inbox().await;
+    let (url, stalled) = stalling(&node.url).await;
+    nora.url = url;
+    let long = LIMITS.replace("publish_timeout = \"1s\"", "publish_timeout = \"60s\"");
+    std::fs::write(nora.dir.path().join("relay.toml"), long).unwrap();
+
+    let started = Instant::now();
+    let output = nora.sh("echo out").output().unwrap();
+    assert_eq!(output.stdout, b"out\n");
+    assert_eq!(text(&output.stderr), "");
+    let (id, warned) = nora.background("true");
+    assert_eq!(warned, "");
+    let waited = nora.client.ok("wait", json!({"timeout_ms": 10_000})).await;
+    let summary = &waited["_deliveries"][0]["summary"];
+    assert_eq!(summary, &json!(format!("job {id} exited with 0")));
+    assert!(started.elapsed() < Duration::from_secs(30));
+    // Both helpers did get as far as cleaning up, and are still waiting there.
+    eventually(async || (stalled.load(Ordering::Relaxed) == 2).then_some(())).await;
 }

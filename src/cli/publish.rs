@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::{Client, Refused, Target, process};
+use super::{Client, Refused, Target, process, prune};
 
 /// The wrapper's first line to the helper, once the command runs.
 #[derive(Deserialize, Serialize)]
@@ -245,106 +245,135 @@ struct Publisher {
     ended: Option<String>,
 }
 
-/// Publishes the job until its end is published, the node refuses, or
-/// `jobs.publish_retry` after the end. `told` holds the end once there is one.
+/// Publishes the job, and once its end is published, deletes old jobs.
 async fn publish(
     start: Start,
-    mut told: watch::Receiver<Option<Outcome>>,
+    told: watch::Receiver<Option<Outcome>>,
     tail: &Mutex<Tail>,
     warning: &Warning,
     config: &Config,
 ) {
-    let limits = &config.jobs;
-    let background = start.job["background"] == true;
-    let pid = start.job["pid"].clone();
-    let mut publisher = Publisher {
-        client: Client {
-            target: Target {
-                url: start.url.clone(),
-                session: start.session.clone(),
-                token: None,
-            },
-            state_dir: PathBuf::new(),
-            keep_deliveries: true,
-            other_release: Default::default(),
-        },
-        start,
-        session: None,
-        published: None,
-        ended: None,
-    };
-    let mut give_up: Option<Instant> = None;
-    let mut unanswered = false;
-    let mut told_release = false;
-    loop {
-        let end = told.borrow_and_update().clone();
-        let has_ended = end.is_some();
-        let (total, output) = {
-            let tail = lock(tail);
-            (tail.total, tail.text())
-        };
-        if has_ended || publisher.published != Some(total) {
-            let step = publisher.step(end.as_ref(), total, &output);
-            let error = match tokio::time::timeout(limits.publish_timeout, step).await {
-                Ok(Ok(())) if has_ended => break,
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error),
-                Err(_) => {
-                    unanswered = true;
-                    Some(anyhow::anyhow!("the node does not answer"))
-                }
-            };
-            // Before the channel closes, which for --bg is right after this.
-            if !told_release
-                && let Some(release) = publisher.client.other_release.get()
-                && let Some(stderr) = lock(warning).as_mut()
-            {
-                let _ = writeln!(stderr, "{release}");
-                told_release = true;
-            }
-            let refused = error.as_ref().is_some_and(|error| error.is::<Refused>());
-            if let Some(error) = error
-                && let Some(mut stderr) = lock(warning).take()
-            {
-                let stop = match background {
-                    true => format!("; to stop it, signal process {pid}"),
-                    false => String::new(),
-                };
-                let _ = writeln!(stderr, "relay: this job is not published: {error:#}{stop}");
-            }
-            if background {
-                // The caller waits for the first outcome and no longer.
-                lock(warning).take();
-            }
-            if refused {
-                return;
-            }
-        }
-        if has_ended {
-            let give_up = *give_up.get_or_insert_with(|| Instant::now() + limits.publish_retry);
-            if Instant::now() >= give_up {
-                return;
-            }
-            tokio::time::sleep(limits.publish_interval).await;
-        } else {
-            tokio::select! {
-                _ = told.changed() => {}
-                () = tokio::time::sleep(limits.publish_interval) => {}
-            }
-        }
-    }
-    if unanswered {
-        // A write the node left unanswered can still take effect, and after the
-        // last one. Writing the end again puts that right.
-        tokio::time::sleep(limits.publish_interval).await;
-        let end = told.borrow().clone();
-        let output = lock(tail).text();
-        let write = publisher.write(end.as_ref(), &output);
-        let _ = tokio::time::timeout(limits.publish_timeout, write).await;
+    let mut publisher = Publisher::new(start);
+    publisher.follow(told, tail, warning, config).await;
+    if let (Some(_), Some(session)) = (&publisher.ended, &publisher.session) {
+        // The job has ended, so nobody waits for this: the warning's channel,
+        // which `--bg` waits on, closed with the command.
+        let key = publisher.key(session);
+        prune::prune(&publisher.client, &key, &config.jobs).await;
     }
 }
 
 impl Publisher {
+    fn new(start: Start) -> Self {
+        Self {
+            client: Client {
+                target: Target {
+                    url: start.url.clone(),
+                    session: start.session.clone(),
+                    token: None,
+                },
+                state_dir: PathBuf::new(),
+                keep_deliveries: true,
+                other_release: Default::default(),
+            },
+            start,
+            session: None,
+            published: None,
+            ended: None,
+        }
+    }
+}
+
+impl Publisher {
+    /// Publishes the job until its end is published, the node refuses, or
+    /// `jobs.publish_retry` after the end. `told` holds the end once there is one.
+    async fn follow(
+        &mut self,
+        mut told: watch::Receiver<Option<Outcome>>,
+        tail: &Mutex<Tail>,
+        warning: &Warning,
+        config: &Config,
+    ) {
+        let limits = &config.jobs;
+        let background = self.start.job["background"] == true;
+        let pid = self.start.job["pid"].clone();
+        let mut give_up: Option<Instant> = None;
+        let mut unanswered = false;
+        let mut told_release = false;
+        loop {
+            let end = told.borrow_and_update().clone();
+            let has_ended = end.is_some();
+            let (total, output) = {
+                let tail = lock(tail);
+                (tail.total, tail.text())
+            };
+            if has_ended || self.published != Some(total) {
+                let step = self.step(end.as_ref(), total, &output);
+                let error = match tokio::time::timeout(limits.publish_timeout, step).await {
+                    Ok(Ok(())) if has_ended => break,
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error),
+                    Err(_) => {
+                        unanswered = true;
+                        Some(anyhow::anyhow!("the node does not answer"))
+                    }
+                };
+                // Before the channel closes, which for --bg is right after this.
+                if !told_release
+                    && let Some(release) = self.client.other_release.get()
+                    && let Some(stderr) = lock(warning).as_mut()
+                {
+                    let _ = writeln!(stderr, "{release}");
+                    told_release = true;
+                }
+                let refused = error.as_ref().is_some_and(|error| error.is::<Refused>());
+                if let Some(error) = error
+                    && let Some(mut stderr) = lock(warning).take()
+                {
+                    let stop = match background {
+                        true => format!("; to stop it, signal process {pid}"),
+                        false => String::new(),
+                    };
+                    let _ = writeln!(stderr, "relay: this job is not published: {error:#}{stop}");
+                }
+                if background {
+                    // The caller waits for the first outcome and no longer.
+                    lock(warning).take();
+                }
+                if refused {
+                    return;
+                }
+            }
+            if has_ended {
+                let give_up = *give_up.get_or_insert_with(|| Instant::now() + limits.publish_retry);
+                if Instant::now() >= give_up {
+                    return;
+                }
+                tokio::time::sleep(limits.publish_interval).await;
+            } else {
+                tokio::select! {
+                    _ = told.changed() => {}
+                    () = tokio::time::sleep(limits.publish_interval) => {}
+                }
+            }
+        }
+        if unanswered {
+            // A write the node left unanswered can still take effect, and after the
+            // last one. Writing the end again puts that right.
+            tokio::time::sleep(limits.publish_interval).await;
+            let end = told.borrow().clone();
+            let output = lock(tail).text();
+            let write = self.write(end.as_ref(), &output);
+            let _ = tokio::time::timeout(limits.publish_timeout, write).await;
+        }
+    }
+}
+
+impl Publisher {
+    fn key(&self, session: &str) -> String {
+        format!("jobs/{session}/{}", self.start.id)
+    }
+
     /// Does what is left to do to publish the job as it is now.
     async fn step(&mut self, end: Option<&Outcome>, total: u64, output: &str) -> Result<()> {
         if self.ended.is_none() {
@@ -386,7 +415,8 @@ impl Publisher {
             }
             Some(Outcome::Lost) => job["status"] = json!("lost"),
         }
-        let key = format!("jobs/{}/{}", self.session().await?, self.start.id);
+        let session = self.session().await?;
+        let key = self.key(&session);
         let summary = self.summary(end);
         let write = json!({"key": key, "value": job, "summary": summary});
         let written = self.client.tool("state_set", write).await?;

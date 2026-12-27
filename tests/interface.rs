@@ -247,6 +247,7 @@ fn the_node_has_no_code_that_starts_processes_or_calls_out() {
             "src/cli.rs",
             "src/cli/run.rs",
             "src/cli/process.rs",
+            "src/cli/prune.rs",
             "src/cli/publish.rs",
         ]
         .iter()
@@ -486,10 +487,16 @@ async fn every_reading_command_takes_where_options() {
     let own = format!("session:{id}");
     for (args, list, field, expected) in [
         (
-            &["sessions", "--where", "meta.n~=3"][..],
+            &["sessions", "--where", "meta.n=3"][..],
             "sessions",
             "session",
             json!([id]),
+        ),
+        (
+            &["sessions", "--where", "meta.n!=3"],
+            "sessions",
+            "session",
+            json!([]),
         ),
         (
             &["sessions", "--where", "actor!=me"],

@@ -119,7 +119,7 @@ async fn a_node_with_a_v03_hub_works_alone_until_the_hub_is_updated() {
     let client = node.joined("nora").await;
     let write = json!({"key": "unsent", "value": 1, "summary": "s"});
     client.ok("state_set", write).await;
-    let read = async || client.ok("state_observe", json!({"prefix": ""})).await;
+    let read = async || client.ok("state_observe", json!({})).await;
     let reason = format!(
         "version mismatch: this node runs relay {RELEASE}, its hub 0.3 or older; \
          update relay on the hub"
@@ -200,9 +200,10 @@ async fn a_v03_node_logs_the_refusal_and_comes_back_once_updated() {
     assert_eq!(keys(&hub.url, hub.dir.path()).await, [""; 0]);
     assert_eq!(keys(&old.url, dir.path()).await.len(), 3);
 
-    // The command line of this release says which node it talks to.
+    // The command line of this release says which node it talks to. It carries
+    // on, with a command whose arguments both releases take.
     let new = Command::new(env!("CARGO_BIN_EXE_relay"));
-    let got = cli(new, session, &["state", "get", "unsent"]);
+    let got = cli(new, session, &["sessions"]);
     let warned = String::from_utf8_lossy(&got.stderr);
     assert!(got.status.success(), "{got:?}");
     assert!(

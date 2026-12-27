@@ -96,7 +96,7 @@ Reads and watches take the same `where`. A condition is a value, `{"not": value}
 {"where": {"key": {"matches": "tasks/repo\\.relay/.*"}, "value.status": {"matches": "done|failed"}}}
 ```
 
-The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds `holder` and `action`. `me` stands for the calling session.
+The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds `holder` and `action`. All but `value.<field>` are text, so their values are strings. `matches` on a hold's `key`, itself a pattern, holds when the two overlap. `me` stands for the calling session.
 
 ## Metadata {#metadata}
 

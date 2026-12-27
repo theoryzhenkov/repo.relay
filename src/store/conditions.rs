@@ -1,14 +1,14 @@
 //! `where`: conditions over the fields of a change, shared by reads and watches.
 //! [`Tx::satisfies`] is the only place that evaluates them.
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Collection, Entry, Error, Result, Session, Tx};
-use crate::pattern::literal_prefix;
+use crate::pattern::{Pattern, literal_prefix};
 
 const FORMS: &str = "a condition is a value the field must equal, {\"not\": <value>}, \
                      or {\"matches\": <pattern>}";
@@ -69,7 +69,7 @@ impl JsonSchema for Where {
         json_schema!({
             "type": "object",
             "additionalProperties": {
-                "description": "A value the field must equal, {\"not\": value}, or {\"matches\": pattern}, where the pattern is a regular expression that must match the whole string. On a hold's `key`, `matches` holds when the two patterns overlap.",
+                "description": "A value the field must equal, {\"not\": value}, or {\"matches\": pattern}, where the pattern is a regular expression that must match the whole string. `key`, `actor`, `id`, `holder`, `action`, and `meta.<name>` are text, so their values are strings. On a hold's `key`, `matches` holds when the two patterns overlap.",
                 "anyOf": [
                     {"type": ["string", "number", "boolean", "null", "array"]},
                     {
@@ -121,6 +121,17 @@ impl Where {
     }
 }
 
+/// A `where` with its patterns compiled, ready to evaluate.
+pub(super) struct Prepared<'a> {
+    conditions: &'a Where,
+    patterns: BTreeMap<&'a str, Arc<Pattern>>,
+}
+
+/// Fields whose values are strings, so that nothing else can ever equal them.
+fn is_text(name: &str) -> bool {
+    matches!(name, "key" | "actor" | "id" | "holder" | "action") || name.starts_with("meta.")
+}
+
 /// The fields conditions on a collection apply to; `<name>` stands for any.
 fn fields(collection: Collection) -> &'static [&'static str] {
     match collection {
@@ -159,10 +170,10 @@ impl Entry {
 }
 
 impl Tx<'_> {
-    /// Refuses conditions on fields the collection does not have, and patterns
-    /// beyond the limits. Only a watch names its collection in them.
-    pub(super) fn check_where(
-        &mut self,
+    /// Refuses conditions on fields the collection does not have, and values
+    /// that a text field cannot have. Only a watch names its collection in them.
+    pub(super) fn check_fields(
+        &self,
         conditions: &Where,
         collection: Collection,
         is_watch: bool,
@@ -176,21 +187,49 @@ impl Tx<'_> {
                     allowed.join(", ")
                 )));
             }
-            if let Condition::Matches(pattern) = condition {
-                self.stored(std::slice::from_ref(pattern))?;
+            if let Condition::Equals(value) | Condition::Not(value) = condition
+                && is_text(name)
+                && !value.is_string()
+            {
+                return Err(Error::Refused(format!(
+                    "`{name}` is always text: give its value as a string, not {value}"
+                )));
             }
         }
         Ok(())
     }
 
+    /// Compiles the patterns, refusing those beyond the limits. Only a watch's
+    /// are kept: a read's come from the caller and would pile up without end.
+    pub(super) fn prepare<'a>(
+        &mut self,
+        conditions: &'a Where,
+        keep: bool,
+    ) -> Result<Prepared<'a>> {
+        let mut patterns = BTreeMap::new();
+        for condition in conditions.0.values() {
+            if let Condition::Matches(source) = condition {
+                let pattern = match keep {
+                    true => self.stored(std::slice::from_ref(source))?,
+                    false => Arc::new(self.compile(source)?),
+                };
+                patterns.insert(source.as_str(), pattern);
+            }
+        }
+        Ok(Prepared {
+            conditions,
+            patterns,
+        })
+    }
+
     /// Whether an entry meets the conditions, with `me` as the session asking.
     pub(super) fn satisfies(
         &mut self,
-        conditions: &Where,
+        prepared: &Prepared<'_>,
         entry: &Entry,
         me: &str,
     ) -> Result<bool> {
-        for (name, condition) in &conditions.0 {
+        for (name, condition) in &prepared.conditions.0 {
             let field = entry.field(name);
             let is_me = matches!(name.as_str(), "actor" | "holder");
             let equals = |wanted: &Value| {
@@ -204,9 +243,9 @@ impl Tx<'_> {
                 Condition::Not(unwanted) => !equals(unwanted),
                 Condition::Matches(source) => match field.as_deref() {
                     Some(Value::String(text)) => {
-                        let pattern = self.stored(std::slice::from_ref(source))?;
+                        let pattern = &prepared.patterns[source.as_str()];
                         match entry.collection == "hold" && name == "key" {
-                            true => self.overlap(&pattern, text)?.possible(),
+                            true => self.overlap(pattern, text)?.possible(),
                             false => pattern.matches(text),
                         }
                     }
@@ -228,7 +267,8 @@ impl Tx<'_> {
         collection: Collection,
         conditions: &Where,
     ) -> Result<Vec<Entry>> {
-        self.check_where(conditions, collection, false)?;
+        self.check_fields(conditions, collection, false)?;
+        let prepared = self.prepare(conditions, false)?;
         // Asking for one key that is out of reach is refused, not answered
         // with nothing.
         if let Some(key) = conditions.only_key() {
@@ -246,7 +286,7 @@ impl Tx<'_> {
         for entry in self.candidates(collection, conditions)? {
             let visible = (collection == Collection::Inbox && entry.actor == me.id)
                 || self.may_read(&me.scope, collection.name(), &entry.key)?;
-            if visible && self.satisfies(conditions, &entry, &me.id)? {
+            if visible && self.satisfies(&prepared, &entry, &me.id)? {
                 found.push(entry);
             }
         }
@@ -281,5 +321,43 @@ impl Tx<'_> {
             }
             _ => self.entries(&format!("{from} ORDER BY +pos"), [name]),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::Config,
+        store::{Scope, Store, system_clock},
+    };
+
+    // spec: docs/subscriptions/L1-subscriptions#where-pattern
+    #[test]
+    fn the_patterns_of_reads_are_not_kept_and_those_of_watches_are() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = Config::load(None).unwrap();
+        let store = Store::open(&dir.path().join("relay.db"), config, system_clock()).unwrap();
+        let me = Session {
+            id: "me".into(),
+            scope: Scope::mesh(),
+        };
+        let matches = |source: &str| -> Where {
+            serde_json::from_value(json!({"key": {"matches": source}})).unwrap()
+        };
+        store
+            .transact(|tx| {
+                let data = json!({"value": 1});
+                tx.write("me", "state", "read", "s", Default::default(), data)?;
+                for source in ["read", "r.*"] {
+                    let found = tx.select(&me, Collection::State, &matches(source))?;
+                    assert_eq!(found.len(), 1);
+                    assert!(!tx.patterns.contains_key(&vec![source.to_owned()]));
+                }
+                tx.prepare(&matches("watched"), true)?;
+                assert!(tx.patterns.contains_key(&vec!["watched".to_owned()]));
+                Ok(())
+            })
+            .unwrap();
     }
 }

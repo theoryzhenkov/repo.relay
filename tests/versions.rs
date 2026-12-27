@@ -91,7 +91,7 @@ async fn set(client: &Client, key: &str) {
 }
 
 async fn read(client: &Client) -> Value {
-    client.ok("state_observe", json!({"prefix": ""})).await
+    client.ok("state_observe", json!({})).await
 }
 
 async fn eventually(what: &str, mut look: impl AsyncFnMut() -> bool) {

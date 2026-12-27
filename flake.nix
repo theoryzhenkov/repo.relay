@@ -22,7 +22,7 @@
         let
           relay = pkgs.rustPlatform.buildRustPackage {
             pname = "relay";
-            version = "0.3.0";
+            version = "0.4.0";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [

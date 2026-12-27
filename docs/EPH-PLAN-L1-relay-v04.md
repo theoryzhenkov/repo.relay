@@ -2,7 +2,7 @@
 scope: L1
 type: PLAN
 lifecycle: ephemeral
-status: draft
+status: in-progress
 summary: "Move relay from v0.3 to the v0.4 specs: checked refs and metadata on every change, one `where` for reads and watches, smaller messages, refusal between sync versions, a store file per format, and cleanup of old jobs."
 depends:
   - docs/L0-relay#boundary@c9445b3b6e5b
@@ -10,10 +10,10 @@ depends:
   - docs/handles/L1-handles@e8dba3da335b
   - docs/state/L1-state@2a488c521146
   - docs/messages/L1-messages@0384a2713c0c
-  - docs/subscriptions/L1-subscriptions@b1dc66aafc96
+  - docs/subscriptions/L1-subscriptions@0aeee19547b7
   - docs/interface/L1-interface@9f2b6ab55d9e
   - docs/topology/L1-topology@44f03857a111
-  - docs/jobs/L1-jobs#run@48bc5750beae
+  - docs/jobs/L1-jobs#run@8f7cf87d4550
 satisfies:
   - docs/handles/L1-handles#hold-neighbours
   - docs/handles/L1-handles#hold-complete

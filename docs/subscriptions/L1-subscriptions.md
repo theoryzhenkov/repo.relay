@@ -21,7 +21,7 @@ A watch is a session's request to hear about changes that match its conditions. 
 | where-operators | MUST | A condition is a value the field must equal, `{"not": <value>}`, or `{"matches": <pattern>}`. |
 | where-pattern | MUST | `matches` uses the [pattern language and limits](../handles/L1-handles.md#patterns) of holds and must match the whole string. On a hold's `key`, which is a pattern itself, it holds when the two overlap. |
 | where-absent | MUST | A field that is absent fails equality and `matches`, and satisfies `not`. |
-| where-fields | MUST | Conditions apply to `collection`, which takes only a plain value; to `key`, `actor`, and `id`; to `holder` and `action` on holds; to `value.<field>` for top-level fields of a JSON state value; and to `meta.<field>` everywhere. An unknown field is rejected. |
+| where-fields | MUST | Conditions apply to `collection`, which takes only a plain value; to `key`, `actor`, and `id`; to `holder` and `action` on holds; to `value.<field>` for top-level fields of a JSON state value; and to `meta.<field>` everywhere. An unknown field is rejected, and so is a value that is not text for any field but `value.<field>`. |
 | where-me | MUST | In `actor` and `holder`, `me` stands for the calling session. |
 | where-reads | MUST | `session_observe`, `hold_observe`, `state_observe`, and `message_observe` take the same `where`, without `collection`, and relay adds no conditions to it. |
 

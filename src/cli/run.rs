@@ -444,9 +444,13 @@ fn is_running(job: &Value) -> bool {
     started.is_some_and(|started| job["pid_started"] == json!(started))
 }
 
+/// Whether a job of this boot says it is running although its wrapper is gone.
+pub(super) fn is_lost(job: &Value) -> bool {
+    job["status"] == "running" && job["boot"] == json!(process::boot()) && !is_running(job)
+}
+
 /// The jobs in a `state_observe` result: one with its output, or all without.
 pub fn jobs(mut read: Value, id: Option<&str>) -> Result<Value> {
-    let boot = json!(process::boot());
     let mut jobs = Vec::new();
     for entry in read["values"].as_array().into_iter().flatten() {
         let mut key = entry["key"]
@@ -461,7 +465,7 @@ pub fn jobs(mut read: Value, id: Option<&str>) -> Result<Value> {
         if !value.is_object() || id.is_some_and(|id| id != job) {
             continue;
         }
-        if value["status"] == "running" && value["boot"] == boot && !is_running(&value) {
+        if is_lost(&value) {
             value["status"] = json!("lost");
         }
         if id.is_none() {

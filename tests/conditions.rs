@@ -235,6 +235,31 @@ async fn an_unreadable_key_is_refused_only_when_named_outright() {
     assert!(patterns(&mesh, "bot", some).await.is_empty());
 }
 
+// spec: docs/subscriptions/L1-subscriptions#where-fields
+#[tokio::test]
+async fn fields_that_are_always_text_take_only_strings() {
+    let mesh = Mesh::new();
+    mesh.join("milo").await;
+    for field in ["key", "actor", "id", "holder", "action", "meta.n"] {
+        for value in [json!(3), json!(true), json!(null), json!(["a"])] {
+            for condition in [value.clone(), json!({"not": value})] {
+                let mut conditions = json!({"key": "a"});
+                conditions[field] = condition;
+                let read = json!({"where": conditions});
+                let error = mesh.refused("milo", "hold_observe", read).await;
+                assert!(error.contains("is always text"), "{field}: {error}");
+                conditions["collection"] = json!("hold");
+                let create = json!({"create": [{"where": conditions}]});
+                let error = mesh.refused("milo", "watch_set", create).await;
+                assert!(error.contains("is always text"), "{field}: {error}");
+            }
+        }
+    }
+    // A JSON state value's fields are not.
+    let read = json!({"where": {"value.n": 3, "value.ok": {"not": null}}});
+    mesh.ok("milo", "state_observe", read).await;
+}
+
 /// Every string of up to three of these characters.
 fn strings() -> Vec<String> {
     let mut all = vec![String::new()];
