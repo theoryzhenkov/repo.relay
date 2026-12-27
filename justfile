@@ -1,6 +1,11 @@
 default:
     @just --list
 
+# Create .env and approve .envrc, after cloning
+setup:
+    [ -f .env ] || cp .env.example .env
+    direnv allow .
+
 build:
     cargo build
 

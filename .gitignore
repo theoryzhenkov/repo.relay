@@ -4,7 +4,6 @@ result
 result-*
 .jj/
 .env
-.envrc
 *.db
 *.db-wal
 *.db-shm
