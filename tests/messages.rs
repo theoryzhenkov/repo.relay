@@ -22,7 +22,7 @@ async fn a_message_lands_in_each_targets_inbox() {
     let inbox = mesh
         .ok("milo", "message_observe", json!({"handle": "@a"}))
         .await;
-    assert_eq!(inbox["messages"][0]["message"], sent["message"]);
+    assert_eq!(inbox["messages"][0]["id"], sent["id"]);
     assert_eq!(inbox["messages"][0]["body"], "b");
 
     for args in [
@@ -84,7 +84,7 @@ async fn a_thread_reply_reaches_the_other_participants() {
         .ok("iris", "message_observe", json!({"thread": ask["thread"]}))
         .await;
     assert_eq!(thread["messages"].as_array().unwrap().len(), 2);
-    assert_eq!(thread["messages"][1]["cause"], ask["message"]);
+    assert_eq!(thread["messages"][1]["refs"], json!([ask["id"]]));
 }
 
 // spec: docs/messages/L1-messages#msg-no-priority

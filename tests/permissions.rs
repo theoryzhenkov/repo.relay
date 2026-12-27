@@ -67,7 +67,7 @@ fn assert_private(dir: &Path, expected: &[&str]) {
     }
 }
 
-const FILES: [&str; 4] = ["relay.db", "relay.db-wal", "relay.db-shm", "token"];
+const FILES: [&str; 4] = ["relay-4.db", "relay-4.db-wal", "relay-4.db-shm", "token"];
 
 // spec: docs/security/L1-security#sec-files
 #[test]
@@ -103,8 +103,6 @@ fn open_files_from_an_earlier_version_are_closed() {
     // Killed, so that the write-ahead log stays behind.
     node.child.kill().unwrap();
     node.child.wait().unwrap();
-    std::fs::write(dir.join("hub.db"), "old").unwrap();
-    std::fs::write(dir.join("hub.db-wal"), "old").unwrap();
     for entry in std::fs::read_dir(&dir).unwrap() {
         set_mode(&entry.unwrap().path(), 0o644);
     }
@@ -112,7 +110,6 @@ fn open_files_from_an_earlier_version_are_closed() {
     let _node = Server::start(home.path(), &["node"]);
     assert_eq!(mode(&dir), 0o700);
     assert_private(&dir, &FILES);
-    assert_private(&dir, &["hub-v0.2.db", "hub-v0.2.db-wal"]);
 }
 
 // spec: docs/security/L1-security#sec-files

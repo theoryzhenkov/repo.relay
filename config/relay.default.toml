@@ -10,6 +10,10 @@ inactive_after = "15m"
 handle_bytes = 200
 # Longest one-line summary on a session, state entry, or message.
 summary_bytes = 200
+# Most ids in the `refs` of one change.
+refs = 8
+# Most bytes of names and values in the `meta` of a session or change.
+meta_bytes = 1024
 
 [holds]
 # Longest pattern in a hold, a watch, or a token scope.

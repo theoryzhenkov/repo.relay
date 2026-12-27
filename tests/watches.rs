@@ -233,7 +233,7 @@ async fn unread_deliveries_past_retention_become_a_gap_or_the_current_value() {
         .partition(|delivery| delivery["watch_id"] == json!(latest));
     assert_eq!(current[0]["summary"], "set 2");
     assert_eq!(gaps[0]["gap"], 2);
-    assert_eq!((gaps[0].get("key"), gaps[0].get("rev")), (None, None));
+    assert_eq!((gaps[0].get("key"), gaps[0].get("change")), (None, None));
 }
 
 // spec: docs/interface/L1-interface#events-truncated

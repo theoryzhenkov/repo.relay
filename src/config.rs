@@ -32,6 +32,8 @@ pub struct Sessions {
 pub struct Limits {
     pub handle_bytes: usize,
     pub summary_bytes: usize,
+    pub refs: usize,
+    pub meta_bytes: usize,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -156,6 +158,8 @@ mod tests {
             "sessions.inactive_after",
             "limits.handle_bytes",
             "limits.summary_bytes",
+            "limits.refs",
+            "limits.meta_bytes",
             "holds.pattern_max_bytes",
             "holds.pattern_max_dfa_bytes",
             "holds.pattern_max_product_states",

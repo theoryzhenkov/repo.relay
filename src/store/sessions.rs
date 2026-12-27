@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Error, Result, Tx, hash, holds::own_handle, iso, secret};
+use super::{Entry, Error, Meta, Note, Result, Tx, hash, holds::own_handle, iso, secret};
 
 /// Like other errors about an id, it leaves the id out: the caller may have
 /// given a credential by mistake.
@@ -49,6 +49,8 @@ pub struct Join {
     pub summary: Option<String>,
     /// One line shown to other sessions; relay does not interpret it.
     pub status: Option<String>,
+    /// Names and values that say what and where the session is, such as its harness or worktree. Replaces the earlier ones. relay does not interpret them.
+    pub meta: Option<Meta>,
 }
 
 impl Tx<'_> {
@@ -63,6 +65,9 @@ impl Tx<'_> {
         })?;
         for text in [&args.summary, &args.status].into_iter().flatten() {
             self.summary(text)?;
+        }
+        if let Some(meta) = &args.meta {
+            self.check_meta(meta)?;
         }
         let existing = match &args.credential {
             Some(credential) => Some(self.session_with(credential)?.ok_or_else(|| {
@@ -95,7 +100,9 @@ impl Tx<'_> {
             }
         };
 
-        let before = self.session_data(&id)?;
+        let entry = self.session_entry(&id)?;
+        let (before, meta_before) = entry.map_or_else(Default::default, |it| (it.data, it.meta));
+        let meta = args.meta.unwrap_or_else(|| meta_before.clone());
         let keep = |new: Option<String>, field: &str| match new {
             Some(new) => json!(new),
             None => before[field].clone(),
@@ -111,20 +118,23 @@ impl Tx<'_> {
                 joined_at => joined_at.clone(),
             },
         });
-        if data != before {
+        if data != before || meta != meta_before {
             self.write(
                 &id,
                 "session",
                 &id,
                 summary.as_str().unwrap_or("join"),
-                None,
+                Note {
+                    meta,
+                    ..Note::default()
+                },
                 data,
             )?;
         }
         if !resumed {
             let data =
                 json!({"action": "take", "session": id, "context": "this session's own handle"});
-            self.write(&id, "hold", &own_handle(&id), "take", None, data)?;
+            self.write(&id, "hold", &own_handle(&id), "take", Note::default(), data)?;
         }
         Ok((
             json!({"session": id, "credential": credential, "resumed": resumed}),
@@ -142,13 +152,14 @@ impl Tx<'_> {
     pub(super) fn end_session(&mut self, id: &str, action: &str) -> Result<Vec<String>> {
         for watch in self.watches_of(id)? {
             let data = json!({"action": "cancel"});
-            self.write(id, "watch", &watch.id, "cancel", None, data)?;
+            self.write(id, "watch", &watch.id, "cancel", Note::default(), data)?;
         }
         let holds = self.holds_of(id)?;
         for hold in &holds {
             self.end_hold(id, id, &hold.key, "release")?;
         }
-        self.write(id, "session", id, action, None, json!({"action": action}))?;
+        let data = json!({"action": action});
+        self.write(id, "session", id, action, Note::default(), data)?;
         self.db.execute("DELETE FROM sessions WHERE id = ?", [id])?;
         self.patterns.clear();
         Ok(holds.into_iter().map(|hold| hold.key).collect())
@@ -185,16 +196,16 @@ impl Tx<'_> {
             })
             .optional()?
             .ok_or_else(|| Error::Refused(NO_SESSION.into()))?;
-        let data = self.session_data(id)?;
-        if data.is_null() {
-            return Err(Error::Refused(NO_SESSION.into()));
-        }
+        let Entry { data, meta, .. } = self
+            .session_entry(id)?
+            .ok_or_else(|| Error::Refused(NO_SESSION.into()))?;
         let silent = u128::from(self.now.saturating_sub(last_seen));
         Ok(json!({
             "session": id,
             "host": data["host"],
             "summary": data["summary"],
             "status": data["status"],
+            "meta": meta,
             "joined_at": data["joined_at"],
             "last_seen": iso(last_seen),
             "active": silent <= self.config.sessions.inactive_after.as_millis(),
@@ -202,14 +213,17 @@ impl Tx<'_> {
     }
 
     pub(super) fn session_data(&self, id: &str) -> Result<Value> {
+        Ok(self
+            .session_entry(id)?
+            .map_or(Value::Null, |entry| entry.data))
+    }
+
+    fn session_entry(&self, id: &str) -> Result<Option<Entry>> {
         let entries = self.entries(
             "FROM current WHERE collection = 'session' AND key = ? AND NOT ended",
             [id],
         )?;
-        Ok(entries
-            .into_iter()
-            .next()
-            .map_or(Value::Null, |entry| entry.data))
+        Ok(entries.into_iter().next())
     }
 
     /// When the session last made a request, unless this node may not read it.

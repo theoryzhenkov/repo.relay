@@ -30,12 +30,14 @@ fn entries_of(store: &Mesh) -> Vec<Entry> {
 fn state_entry(actor: &str, key: &str, value: Value, rev: String) -> Entry {
     Entry {
         pos: 0,
+        id: rev.clone(),
         rev,
         collection: "state".into(),
         key: key.into(),
         actor: actor.into(),
         summary: "write".into(),
-        cause: None,
+        refs: Vec::new(),
+        meta: Default::default(),
         seen: 0,
         data: json!({"value": value}),
     }
@@ -142,7 +144,7 @@ async fn one_of_two_compare_and_sets_wins() {
                 .unwrap()
                 .contains("nothing was written")
         );
-        rev = won["rev"].as_str().unwrap().to_owned();
+        rev = won["id"].as_str().unwrap().to_owned();
     }
 }
 
@@ -339,7 +341,7 @@ async fn a_new_or_rolled_back_hub_takes_nothing_from_a_node() {
         b.sync();
     }
     let backup = hub.dir.path().join("backup.db");
-    let path = hub.dir.path().join("relay.db");
+    let path = hub.dir.path().join(relay::store::FILE);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute("VACUUM INTO ?", [backup.to_str().unwrap()])
         .unwrap();
@@ -377,6 +379,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
     wide.set("me", "secret", json!(1)).await;
     wide.set("me", "open/a", json!(1)).await;
     wide.hold("me", "file:a").await;
+    let theirs = wide.send("me", "open/a", "theirs").await;
     wide.sync();
 
     let narrow = Member::new(&hub, &["(state|inbox)/open/.*"], &["(state|inbox)/open/.*"]);
@@ -404,7 +407,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         .collect();
     assert_eq!(
         foreign.iter().map(|entry| &*entry.key).collect::<Vec<_>>(),
-        ["open/a"]
+        ["open/a", "open/a"]
     );
 
     // A node that ignores its scope, or claims another's session, gets nowhere.
@@ -429,6 +432,16 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
             collection: "session".into(),
             ..state_entry(&me, &holder, json!(2), stamp(7))
         },
+        Entry {
+            id: stamp(1),
+            ..state_entry(&me, "open/b", json!(2), stamp(8))
+        },
+        Entry {
+            collection: "inbox".into(),
+            id: theirs["id"].as_str().unwrap().into(),
+            data: json!({"thread": "t", "kind": "message", "body": ""}),
+            ..state_entry(&me, "open/b", json!(2), stamp(9))
+        },
     ];
     let before = hub.current();
     let request = Request {
@@ -441,7 +454,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         .unwrap();
     assert_eq!(
         (reply.taken, reply.refused.len()),
-        (8, 8),
+        (10, 10),
         "{:?}",
         reply.refused
     );
@@ -755,7 +768,7 @@ async fn secrets_and_queues_stay_at_their_node() {
     assert_eq!(a.summaries("connection-a").await, ["set 1"]);
     assert_eq!(hub.current(), b.current());
     for mesh in [&hub, &*b] {
-        let db = rusqlite::Connection::open(mesh.dir.path().join("relay.db")).unwrap();
+        let db = rusqlite::Connection::open(mesh.dir.path().join(relay::store::FILE)).unwrap();
         let count = |table: &str| -> i64 {
             let query = format!("SELECT count(*) FROM {table} WHERE session = ?");
             db.query_row(&query, [joined["session"].as_str()], |row| row.get(0))
@@ -1002,7 +1015,7 @@ async fn step(
         }
         3 | 4 => {
             let read = node.ok("me", "state_observe", json!({"key": "cas"})).await;
-            let rev = read["values"][0]["rev"].as_str().unwrap_or("").to_owned();
+            let rev = read["values"][0]["id"].as_str().unwrap_or("").to_owned();
             let result = node
                 .call("me", "state_set", cas("cas", json!(n), &rev))
                 .await;
@@ -1163,4 +1176,28 @@ async fn generated_histories_converge() {
     for seed in seeds {
         history(seed).await;
     }
+}
+
+// spec: docs/state/L1-state#refs-sync
+// spec: docs/state/L1-state#meta-opaque
+#[tokio::test(start_paused = true)]
+async fn refs_and_meta_reach_nodes_that_cannot_see_what_is_referred_to() {
+    let hub = Mesh::new();
+    let a = Member::joined(&hub).await;
+    let mut b = Member::new(&hub, &["state/open", "session/.*", "hold/.*"], &[".*"]);
+    b.connect();
+    b.join("me").await;
+    b.in_step().await;
+    let hidden = a.set("me", "hidden", json!(1)).await;
+    let write = json!({
+        "key": "open", "value": 1, "summary": "s",
+        "refs": [hidden], "meta": {"commit": "abc"},
+    });
+    let written = a.ok("me", "state_set", write).await;
+    b.settle().await;
+    let read = b.ok("me", "state_observe", json!({"key": "open"})).await;
+    let value = &read["values"][0];
+    assert_eq!(value["id"], written["id"]);
+    assert_eq!(value["refs"], json!([hidden]));
+    assert_eq!(value["meta"], json!({"commit": "abc"}));
 }

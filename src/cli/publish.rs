@@ -241,7 +241,7 @@ struct Publisher {
     session: Option<String>,
     /// How much output the published value covers.
     published: Option<u64>,
-    /// The revision of the job's published end.
+    /// The id of the job's published end.
     ended: Option<String>,
 }
 
@@ -380,8 +380,8 @@ impl Publisher {
         let summary = self.summary(end);
         let write = json!({"key": key, "value": job, "summary": summary});
         let written = self.client.tool("state_set", write).await?;
-        let rev = written["rev"].as_str();
-        Ok(rev.context("the node named no revision")?.to_owned())
+        let rev = written["id"].as_str();
+        Ok(rev.context("the node named no id")?.to_owned())
     }
 
     fn summary(&self, end: Option<&Outcome>) -> String {
@@ -405,7 +405,7 @@ impl Publisher {
         let body = format!("{summary}\ncommand: {command}\ncwd: {cwd}\nend of output:\n{output}");
         let message = json!({
             "to": [format!("session:{}", self.session().await?)], "kind": "message",
-            "summary": summary, "body": body, "cause": self.ended,
+            "summary": summary, "body": body, "refs": self.ended.as_slice(),
         });
         self.client.tool("message_send", message).await?;
         Ok(())

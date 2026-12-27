@@ -91,7 +91,7 @@ impl TestNode {
     }
 
     pub fn database(&self) -> std::path::PathBuf {
-        Path::new(self.dir.path()).join("relay.db")
+        Path::new(self.dir.path()).join(relay::store::FILE)
     }
 }
 

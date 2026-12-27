@@ -415,7 +415,7 @@ async fn everything_survives_reopening_the_store() {
     } = mesh;
     drop(store);
 
-    let path = dir.path().join("relay.db");
+    let path = dir.path().join(relay::store::FILE);
     let store = Store::open(
         &path,
         Config::load(None).unwrap(),

@@ -10,7 +10,7 @@ use relay::{
     config::Config,
     link::{Asks, Hub, Link, Upstream},
     mcp,
-    store::{Caller, Entry, Reply, Request, Scope, Store, credential_scope},
+    store::{self, Caller, Entry, Reply, Request, Scope, Store, credential_scope},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -41,7 +41,7 @@ impl Mesh {
         let now = Arc::new(AtomicU64::new(1_800_000_000_000));
         let clock = now.clone();
         let store = Store::open(
-            &dir.path().join("relay.db"),
+            &dir.path().join(store::FILE),
             Config::load(None).unwrap(),
             Arc::new(move || clock.load(Ordering::Relaxed)),
         )
@@ -59,7 +59,7 @@ impl Mesh {
     /// The store in a backup of another, with the other's token and clock.
     pub fn from_backup(backup: &std::path::Path, of: &Mesh) -> Self {
         let dir = TempDir::new().unwrap();
-        std::fs::copy(backup, dir.path().join("relay.db")).unwrap();
+        std::fs::copy(backup, dir.path().join(store::FILE)).unwrap();
         let mut mesh = Self::open_in(dir, |store| store);
         mesh.token.clone_from(&of.token);
         mesh.set_clock(of);
@@ -73,21 +73,25 @@ impl Mesh {
 
     /// Everything in the log, whatever the node may read.
     pub fn log_raw(&self) -> Vec<Entry> {
-        let db = rusqlite::Connection::open(self.dir.path().join("relay.db")).unwrap();
+        let db = rusqlite::Connection::open(self.dir.path().join(store::FILE)).unwrap();
         let mut statement = db
-            .prepare("SELECT rev, collection, key, actor, summary, cause, seen, data FROM log")
+            .prepare(
+                "SELECT rev, id, collection, key, actor, summary, refs, meta, seen, data FROM log",
+            )
             .unwrap();
         let rows = statement.query_map([], |row| {
             Ok(Entry {
                 pos: 0,
                 rev: row.get(0)?,
-                collection: row.get(1)?,
-                key: row.get(2)?,
-                actor: row.get(3)?,
-                summary: row.get(4)?,
-                cause: row.get(5)?,
-                seen: row.get(6)?,
-                data: row.get(7)?,
+                id: row.get(1)?,
+                collection: row.get(2)?,
+                key: row.get(3)?,
+                actor: row.get(4)?,
+                summary: row.get(5)?,
+                refs: serde_json::from_value(row.get(6)?).unwrap(),
+                meta: serde_json::from_value(row.get(7)?).unwrap(),
+                seen: row.get(8)?,
+                data: row.get(9)?,
             })
         });
         rows.unwrap().collect::<Result<_, _>>().unwrap()
@@ -99,7 +103,7 @@ impl Mesh {
 
     /// Every key's latest entry, ended ones included.
     pub fn current(&self) -> Vec<String> {
-        let db = rusqlite::Connection::open(self.dir.path().join("relay.db")).unwrap();
+        let db = rusqlite::Connection::open(self.dir.path().join(store::FILE)).unwrap();
         let mut statement = db
             .prepare(
                 "SELECT collection || '/' || key || ' ' || holder || ' ' || rev || ' ' || ended
@@ -174,7 +178,7 @@ impl Mesh {
     pub async fn set(&self, connection: &str, key: &str, value: Value) -> String {
         let write = json!({"key": key, "value": value, "summary": format!("set {value}")});
         let written = self.ok(connection, "state_set", write).await;
-        written["rev"].as_str().unwrap().to_owned()
+        written["id"].as_str().unwrap().to_owned()
     }
 
     pub async fn send(&self, connection: &str, to: &str, summary: &str) -> Value {

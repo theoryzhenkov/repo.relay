@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Entry, Error, Result, Session, Tx, within};
+use super::{Entry, Error, Meta, Note, Result, Session, Tx, within};
 use crate::pattern::{Found, Pattern};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -28,6 +28,12 @@ pub struct Take {
     pub pattern: String,
     /// Why the session holds it, what it intends, and when it expects to release.
     pub context: String,
+    /// Ids of the messages or changes this responds to.
+    #[serde(default)]
+    pub refs: Vec<String>,
+    /// Names and values to attach, such as the commit it is about. relay does not interpret them.
+    #[serde(default)]
+    pub meta: Meta,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -42,7 +48,8 @@ pub struct Break {
 pub(super) fn hold_json(hold: &Entry) -> Value {
     json!({
         "session": hold.data["session"], "pattern": hold.key,
-        "context": hold.data["context"], "taken_at": hold.time(),
+        "context": hold.data["context"], "id": hold.id, "actor": hold.actor,
+        "time": hold.time(), "refs": hold.refs, "meta": hold.meta,
     })
 }
 
@@ -80,8 +87,13 @@ impl Tx<'_> {
         for Take { pattern, .. } in take {
             let compiled = self.compile(pattern)?;
             let collisions = self.collisions(me, &compiled)?;
+            let own = self.holds_of(&me.id)?;
+            let id = own
+                .iter()
+                .find(|hold| hold.key == *pattern)
+                .map(|hold| &hold.id);
             taken.push(json!({
-                "pattern": pattern, "collisions": collisions, "complete": complete,
+                "pattern": pattern, "id": id, "collisions": collisions, "complete": complete,
             }));
         }
         Ok(json!(taken))
@@ -96,7 +108,8 @@ impl Tx<'_> {
         let pattern = self.compile(&take.pattern)?;
         self.require_hold_scope(me, &take.pattern, &pattern)?;
         let data = json!({"action": "take", "session": me.id, "context": take.context});
-        self.write(&me.id, "hold", &take.pattern, "take", None, data)?;
+        let note = self.note(me, take.refs.clone(), take.meta.clone())?;
+        self.write(&me.id, "hold", &take.pattern, "take", note, data)?;
         Ok(())
     }
 
@@ -135,7 +148,7 @@ impl Tx<'_> {
         action: &str,
     ) -> Result<()> {
         let data = json!({"action": action, "session": holder});
-        self.write(actor, "hold", pattern, action, None, data)?;
+        self.write(actor, "hold", pattern, action, Note::default(), data)?;
         Ok(())
     }
 
@@ -220,7 +233,8 @@ impl Tx<'_> {
                 if found.possible() {
                     let mut overlap = json!({
                         "pattern": hold.key, "context": hold.data["context"],
-                        "taken_at": hold.time(), "decided": found != Found::Undecided,
+                        "id": hold.id, "actor": hold.actor, "time": hold.time(),
+                        "refs": hold.refs, "meta": hold.meta, "decided": found != Found::Undecided,
                     });
                     if let Found::Example(example) = found
                         && example.len() <= self.config.limits.handle_bytes

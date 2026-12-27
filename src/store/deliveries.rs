@@ -7,7 +7,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Entry, Result, Store, Tx, iso,
+    Entry, Note, Result, Store, Tx, iso,
     watches::{Mode, Watch},
 };
 
@@ -27,8 +27,9 @@ pub struct Delivery {
     pub collection: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The change's id.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rev: Option<String>,
+    pub change: Option<String>,
     /// Session that made the change; null for a gap.
     pub actor: Option<String>,
     /// One line written by the actor.
@@ -38,7 +39,7 @@ pub struct Delivery {
     pub gap: Option<i64>,
 }
 
-const DELIVERY: &str = "seq, id, at, watch, collection, key, rev, actor, summary, gap";
+const DELIVERY: &str = "seq, id, at, watch, collection, key, change, actor, summary, gap";
 
 impl Delivery {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -49,7 +50,7 @@ impl Delivery {
             watch_id: row.get(3)?,
             collection: row.get(4)?,
             key: row.get(5)?,
-            rev: row.get(6)?,
+            change: row.get(6)?,
             actor: row.get(7)?,
             summary: row.get(8)?,
             gap: row.get(9)?,
@@ -215,7 +216,7 @@ impl Tx<'_> {
     ) -> Result<()> {
         self.db.execute(
             "INSERT INTO deliveries
-             (id, session, watch, definition, collection, key, rev, actor, summary, gap, at)
+             (id, session, watch, definition, collection, key, change, actor, summary, gap, at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 Uuid::new_v4().simple().to_string(),
@@ -224,7 +225,7 @@ impl Tx<'_> {
                 watch.definition(),
                 watch.selector.collection.name(),
                 entry.map(|entry| &entry.key),
-                entry.map(|entry| &entry.rev),
+                entry.map(|entry| &entry.id),
                 entry.map(|entry| &entry.actor),
                 summary,
                 gap,
@@ -238,7 +239,14 @@ impl Tx<'_> {
     pub(super) fn end_once(&mut self, watch: &Watch) -> Result<()> {
         if watch.selector.once {
             let data = json!({"action": "end"});
-            self.write(&watch.session, "watch", &watch.id, "end", None, data)?;
+            self.write(
+                &watch.session,
+                "watch",
+                &watch.id,
+                "end",
+                Note::default(),
+                data,
+            )?;
         }
         Ok(())
     }

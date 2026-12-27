@@ -171,6 +171,8 @@ impl Store {
     /// Gives an entry that is not stored yet a higher revision.
     pub fn restamp(&self, entry: &mut Entry) -> Result<()> {
         entry.rev = self.transact(|tx| tx.stamp())?;
+        // Only state is written this way, and its id is its revision.
+        entry.id.clone_from(&entry.rev);
         Ok(())
     }
 
@@ -351,10 +353,14 @@ impl Tx<'_> {
         if !rev::is_valid(&entry.rev) {
             return refuse("malformed revision");
         }
+        if entry.collection != "inbox" && entry.id != entry.rev {
+            return refuse("malformed id");
+        }
         if self.home(&entry.actor)?.is_some_and(|home| home != node) {
             return refuse("its session joined through another node");
         }
         self.summary(&entry.summary)?;
+        self.check_meta(&entry.meta)?;
         let action = entry.data["action"].as_str().unwrap_or_default();
         let its_own = entry.holder() == Some(&entry.actor);
         match (entry.collection.as_str(), action) {
@@ -383,9 +389,12 @@ impl Tx<'_> {
                 self.require_holdable(&entry.key, &pattern, &scope.write, "the node's credential")
             }
             ("state", "" | "delete") => self.require_node_write(scope, "key", entry),
-            ("inbox", "")
-                if entry.data["message"].is_string() && entry.data["thread"].is_string() =>
-            {
+            ("inbox", "") if entry.data["thread"].is_string() => {
+                let known = self.with_id(&entry.id)?;
+                let is_theirs = |it: &Entry| it.collection != "inbox" || it.actor != entry.actor;
+                if entry.id.is_empty() || known.iter().any(is_theirs) {
+                    return refuse("not an id its message could have");
+                }
                 self.require_node_write(scope, "target", entry)
             }
             _ => refuse("not an entry its session could have written"),

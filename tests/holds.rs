@@ -103,7 +103,7 @@ async fn a_take_succeeds_and_returns_who_overlaps() {
     assert_eq!(holds[0]["pattern"], "path:src/.*");
     assert_eq!(holds[0]["context"], "parser, until noon");
     assert_eq!(holds[0]["decided"], true);
-    assert!(holds[0]["taken_at"].is_string());
+    assert!(holds[0]["time"].is_string());
     let example = holds[0]["example"].as_str().unwrap();
     assert!(example.starts_with("path:src/") && example.ends_with("/main.rs"));
 

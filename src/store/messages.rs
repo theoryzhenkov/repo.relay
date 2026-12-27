@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Error, Result, Session, Tx, holds::own_handle};
+use super::{Entry, Error, Meta, Result, Session, Tx, holds::own_handle};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -30,33 +30,36 @@ pub struct Send {
     /// One line shown to sessions watching the inbox; they read the body with `message_observe`.
     pub summary: String,
     pub body: String,
-    /// What prompted the message, such as a message id or revision. A reply defaults to the message it answers.
-    pub cause: Option<String>,
+    /// Ids of the messages or changes this responds to. A reply defaults to the message it answers.
+    #[serde(default)]
+    pub refs: Vec<String>,
+    /// Names and values to attach, such as the commit it is about. relay does not interpret them.
+    #[serde(default)]
+    pub meta: Meta,
 }
 
 impl Tx<'_> {
     pub fn message_send(&mut self, me: &Session, args: Send) -> Result<Value> {
         self.summary(&args.summary)?;
-        let mut cause = args.cause;
+        let mut refs = args.refs;
         let (thread, mut targets) = match (args.thread, args.to.is_empty()) {
             (None, false) => (Uuid::new_v4().simple().to_string(), args.to),
             (Some(thread), true) => {
                 let posts = self.thread(me, &thread)?;
-                if matches!(args.kind, Kind::Reply) {
+                if matches!(args.kind, Kind::Reply) && refs.is_empty() {
                     let answered = posts.iter().rev().find(|post| post.actor != me.id);
-                    cause = cause.or(answered
-                        .and_then(|post| post.data["message"].as_str())
-                        .map(str::to_owned));
+                    refs.extend(answered.map(|post| post.id.clone()));
                 }
                 (thread, self.others(me, &posts)?)
             }
             _ => return Err(Error::Refused("give either `to` or `thread`".into())),
         };
-        if matches!(args.kind, Kind::Reply) && cause.is_none() {
+        if matches!(args.kind, Kind::Reply) && refs.is_empty() {
             return Err(Error::Refused(
-                "a reply needs a message to answer: give its `thread` or its id as `cause`".into(),
+                "a reply needs a message to answer: give its `thread` or its id in `refs`".into(),
             ));
         }
+        let note = self.note(me, refs, args.meta)?;
         let mut seen = std::collections::HashSet::new();
         targets.retain(|target| seen.insert(target.clone()));
 
@@ -66,7 +69,7 @@ impl Tx<'_> {
             Kind::Ask => "ask",
             Kind::Reply => "reply",
         };
-        let data = json!({"message": message, "thread": thread, "kind": kind, "body": args.body});
+        let data = json!({"thread": thread, "kind": kind, "body": args.body});
         let mut results = Vec::new();
         for target in &targets {
             self.handle("target", target)?;
@@ -79,17 +82,15 @@ impl Tx<'_> {
                 (false, true) => "watched",
                 (false, false) => "stored",
             };
-            self.write(
-                &me.id,
-                "inbox",
-                target,
-                &args.summary,
-                cause.as_deref(),
-                data.clone(),
-            )?;
+            let note = note.clone();
+            let mut entry =
+                self.draft(&me.id, "inbox", target, &args.summary, note, data.clone())?;
+            entry.id.clone_from(&message);
+            self.appended = true;
+            self.apply(entry)?;
             results.push(json!({"handle": target, "status": status, "holders": holders}));
         }
-        Ok(json!({"message": message, "thread": thread, "targets": results}))
+        Ok(json!({"id": message, "thread": thread, "targets": results}))
     }
 
     /// Where a post to a thread goes: the handles it was addressed to and the
@@ -158,33 +159,32 @@ impl Tx<'_> {
         entries.retain(|entry| since.is_none_or(|since| entry.pos > since));
         let mut messages: Vec<Value> = Vec::new();
         for entry in entries {
-            let id = &entry.data["message"];
+            let id = &entry.id;
             // A message to several handles is one message with several entries.
-            if messages.iter().any(|message| message["message"] == *id) {
+            if messages.iter().any(|message| message["id"] == **id) {
                 continue;
             }
             if entry.actor != me.id {
                 self.db.execute(
                     "INSERT INTO reads (message, session, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                    params![id.as_str(), me.id, self.now],
+                    params![id, me.id, self.now],
                 )?;
             }
             messages.push(json!({
-                "message": id, "thread": entry.data["thread"], "kind": entry.data["kind"],
-                "from": entry.actor, "to": self.column(
-                    "SELECT key FROM log WHERE collection = 'inbox'
-                     AND json_extract(data, '$.message') = ? ORDER BY pos", id)?,
-                "summary": entry.summary, "body": entry.data["body"], "cause": entry.cause,
-                "at": entry.time(), "pos": entry.pos,
+                "id": id, "thread": entry.data["thread"], "kind": entry.data["kind"],
+                "actor": entry.actor, "to": self.column(
+                    "SELECT key FROM log WHERE collection = 'inbox' AND id = ? ORDER BY pos", id)?,
+                "summary": entry.summary, "body": entry.data["body"], "refs": entry.refs, "meta": entry.meta,
+                "time": entry.time(), "pos": entry.pos,
                 "read_by": self.column("SELECT session FROM reads WHERE message = ? ORDER BY at", id)?,
             }));
         }
         Ok(json!({"messages": messages}))
     }
 
-    fn column(&self, query: &str, message: &Value) -> Result<Vec<String>> {
+    fn column(&self, query: &str, message: &str) -> Result<Vec<String>> {
         let mut statement = self.db.prepare_cached(query)?;
-        let values = statement.query_map([message.as_str()], |row| row.get(0))?;
+        let values = statement.query_map([message], |row| row.get(0))?;
         Ok(values.collect::<rusqlite::Result<_>>()?)
     }
 }

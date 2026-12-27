@@ -39,6 +39,20 @@ impl Store {
         self.transact(|tx| Ok(tx.insert_token("mesh", &Scope::mesh(), None)?.secret))
     }
 
+    /// Makes the state directory's token this store's own, if it has none yet.
+    pub fn adopt_mesh(&self, secret: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !secret.is_empty(),
+            "the `token` file in the state directory is empty; delete it to get a new token"
+        );
+        Ok(self.transact(|tx| {
+            if tx.mesh_token()?.is_none() {
+                tx.store_token("mesh", &Scope::mesh(), None, secret)?;
+            }
+            Ok(())
+        })?)
+    }
+
     /// The tokens and node credentials within a token's reach.
     pub fn tokens(&self, token: Option<&str>) -> Result<Value> {
         self.transact(|tx| {
@@ -48,7 +62,7 @@ impl Store {
                  WHERE NOT revoked AND (?2 OR id != ?1 AND id IN (SELECT id FROM minted))
                  ORDER BY rowid"
             ))?;
-            let covers_all = own == tx.mesh_token()?;
+            let covers_all = tx.mesh_token()? == Some(own.clone());
             let tokens = statement
                 .query_map(params![own, covers_all], |row| {
                     let (scope, minted_at): (Value, u64) = (row.get(2)?, row.get(3)?);
@@ -115,33 +129,48 @@ impl Tx<'_> {
             "node" => credential(scope)?,
             _ => secret(),
         };
+        let id = self.store_token(kind, scope, parent, &secret)?;
+        Ok(Minted { id, secret })
+    }
+
+    fn store_token(
+        &mut self,
+        kind: &str,
+        scope: &Scope,
+        parent: Option<&str>,
+        secret: &str,
+    ) -> Result<String> {
         let id = Uuid::new_v4().simple().to_string()[..12].to_owned();
         self.db.execute(
             "INSERT INTO tokens (id, hash, kind, scope, parent, minted_at) VALUES (?, ?, ?, ?, ?, ?)",
             params![
                 id,
-                hash(&secret),
+                hash(secret),
                 kind,
                 serde_json::to_string(scope)?,
                 parent,
                 self.now
             ],
         )?;
-        Ok(Minted { id, secret })
+        Ok(id)
     }
 
-    /// The id of the token in the state directory.
-    fn mesh_token(&self) -> Result<String> {
-        Ok(self.db.query_row(
-            "SELECT id FROM tokens WHERE kind = 'mesh' ORDER BY rowid DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        )?)
+    /// The id of the token in the state directory, unless the store is new.
+    fn mesh_token(&self) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT id FROM tokens WHERE kind = 'mesh' ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     fn revoke(&mut self, own: &str, id: &str) -> Result<Value> {
         let mesh = self.mesh_token()?;
-        let in_reach = own == mesh || (own != id && self.minted(own)?.iter().any(|it| it == id));
+        let in_reach = mesh.as_deref() == Some(own)
+            || (own != id && self.minted(own)?.iter().any(|it| it == id));
         let revoked = match in_reach {
             true => self.minted(id)?,
             false => Vec::new(),
@@ -152,7 +181,7 @@ impl Tx<'_> {
                     .into(),
             ));
         }
-        if id == mesh {
+        if mesh.as_deref() == Some(id) {
             return Err(Error::Refused(format!(
                 "`{id}` is the mesh token in the state directory; to replace it, delete the \
                  `token` file there, restart, and then revoke `{id}`, which also revokes \

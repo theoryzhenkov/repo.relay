@@ -130,10 +130,14 @@ async fn open(
         .with_context(|| format!("cannot listen on {address}"))?;
     create_private_dir(state_dir)?;
     make_files_private(state_dir)?;
-    archive_v02(state_dir)?;
-    let store = Store::open(&state_dir.join("relay.db"), config, system_clock())?;
+    let store = Store::open(&state_dir.join(store::FILE), config, system_clock())?;
     let token = token_path(state_dir);
-    if !token.exists() {
+    if token.exists() {
+        // A store of an earlier format may have been here, and clients read the file.
+        let secret = std::fs::read_to_string(&token)
+            .with_context(|| format!("cannot read {}", token.display()))?;
+        store.adopt_mesh(secret.trim())?;
+    } else {
         write_private(&token, &store.mint_mesh()?)?;
     }
     Ok((listener, store))
@@ -145,17 +149,6 @@ fn operator_routes() -> Router<Arc<Store>> {
         .route("/api/token/{id}", delete(revoke))
         .route("/api/log", get(log))
         .route("/api/gc", post(gc))
-}
-
-/// Moves a v0.2 database aside; v0.3 imports nothing from it.
-fn archive_v02(state_dir: &Path) -> Result<()> {
-    for suffix in ["", "-wal", "-shm"] {
-        let old = state_dir.join(format!("hub.db{suffix}"));
-        if old.exists() {
-            std::fs::rename(&old, state_dir.join(format!("hub-v0.2.db{suffix}")))?;
-        }
-    }
-    Ok(())
 }
 
 /// Prepares a state directory whose name relay chose. One the operator named
@@ -181,13 +174,11 @@ fn make_files_private(state_dir: &Path) -> Result<()> {
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(state_dir.join("relay.db"))
+        .open(state_dir.join(store::FILE))
         .with_context(|| format!("cannot open the store in {}", state_dir.display()))?;
-    let databases = ["relay.db", "hub.db", "hub-v0.2.db"];
-    let files = databases.iter().flat_map(|name| {
-        ["", "-wal", "-shm", "-journal"].map(|suffix| state_dir.join(format!("{name}{suffix}")))
-    });
-    for file in files.chain([token_path(state_dir)]) {
+    let files = ["", "-wal", "-shm", "-journal"]
+        .map(|suffix| state_dir.join(format!("{}{suffix}", store::FILE)));
+    for file in files.into_iter().chain([token_path(state_dir)]) {
         if file.exists() {
             set_mode(&file, 0o600)?;
         }

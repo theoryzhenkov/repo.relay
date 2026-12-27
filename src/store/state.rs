@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Entry, Error, Result, Session, Tx};
+use super::{Entry, Error, Meta, Result, Session, Tx};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -17,10 +17,14 @@ pub struct StateSet {
     pub delete: bool,
     /// One line describing the change, shown to sessions watching the key.
     pub summary: String,
-    /// Write only if this is the key's current revision; empty means the key must not exist.
+    /// Write only if this is the id of the key's current value; empty means the key must not exist.
     pub expected_rev: Option<String>,
-    /// What prompted the write, such as a message id or revision.
-    pub cause: Option<String>,
+    /// Ids of the messages or changes this responds to.
+    #[serde(default)]
+    pub refs: Vec<String>,
+    /// Names and values to attach, such as the commit it is about. relay does not interpret them.
+    #[serde(default)]
+    pub meta: Meta,
 }
 
 impl Tx<'_> {
@@ -33,7 +37,7 @@ impl Tx<'_> {
         }
         self.appended = true;
         let entry = self.apply(entry)?;
-        Ok(json!({"key": entry.key, "rev": entry.rev}))
+        Ok(json!({"key": entry.key, "id": entry.id}))
     }
 
     /// The entry a write would store, once everything but `expected_rev` is checked.
@@ -50,8 +54,8 @@ impl Tx<'_> {
                 ));
             }
         };
-        let cause = args.cause.as_deref();
-        self.draft(&me.id, "state", &args.key, &args.summary, cause, data)
+        let note = self.note(me, args.refs, args.meta)?;
+        self.draft(&me.id, "state", &args.key, &args.summary, note, data)
     }
 
     /// Refuses unless the key is at this revision, or does not exist if it is empty.
@@ -99,8 +103,9 @@ impl Tx<'_> {
             .iter()
             .map(|entry| {
                 json!({
-                    "key": entry.key, "value": entry.data["value"], "rev": entry.rev,
-                    "actor": entry.actor, "summary": entry.summary, "at": entry.time(),
+                    "key": entry.key, "value": entry.data["value"], "id": entry.id,
+                    "actor": entry.actor, "summary": entry.summary, "time": entry.time(),
+                    "refs": entry.refs, "meta": entry.meta,
                 })
             })
             .collect();

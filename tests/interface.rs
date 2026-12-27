@@ -157,16 +157,25 @@ async fn a_stream_ends_when_its_session_leaves() {
     assert_eq!(ended["error"]["data"]["reason"], "not_joined", "{ended}");
 }
 
+// spec: docs/topology/L1-topology#version-store
+// spec: docs/topology/L1-topology#version-token
 #[tokio::test]
-async fn a_v02_database_is_set_aside_untouched() {
+async fn a_new_store_leaves_an_earlier_one_alone_and_keeps_the_token() {
     let dir = tempfile::TempDir::new().unwrap();
-    std::fs::write(dir.path().join("hub.db"), "old").unwrap();
-    std::fs::write(dir.path().join("hub.db-wal"), "old wal").unwrap();
-    let node = TestNode::start_in(dir).await.restart().await;
-    let read = |name: &str| std::fs::read_to_string(node.dir.path().join(name)).unwrap();
-    assert_eq!(read("hub-v0.2.db"), "old");
-    assert_eq!(read("hub-v0.2.db-wal"), "old wal");
-    assert!(!node.dir.path().join("hub.db").exists());
+    std::fs::write(dir.path().join("relay.db"), "old").unwrap();
+    std::fs::write(dir.path().join("token"), "known-to-clients\n").unwrap();
+    let node = TestNode::start_in(dir).await;
+    assert_eq!(node.token, "known-to-clients\n");
+    let mut nora = node.client("nora");
+    nora.token = "known-to-clients".into();
+    let joined = nora.ok("join", json!({})).await;
+
+    let node = node.restart().await;
+    let old = std::fs::read_to_string(node.dir.path().join("relay.db")).unwrap();
+    assert_eq!(old, "old");
+    nora.url = format!("{}/mcp", node.url);
+    let again = nora.ok("join", json!({})).await;
+    assert_eq!(again["session"], joined["session"]);
 }
 
 // spec: docs/topology/L1-topology#node-loopback

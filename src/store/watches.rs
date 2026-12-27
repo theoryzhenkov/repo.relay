@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Error, Result, Session, Tx};
+use super::{Entry, Error, Meta, Note, Result, Session, Tx};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -117,7 +117,7 @@ impl Tx<'_> {
                 "watch",
                 id,
                 "cancel",
-                None,
+                Note::default(),
                 json!({"action": "cancel"}),
             )?;
         }
@@ -139,7 +139,7 @@ impl Tx<'_> {
                 "watch",
                 &watch.id,
                 "create",
-                None,
+                Note::default(),
                 watch.definition(),
             )?;
             created.push(watch.id.clone());
@@ -264,11 +264,13 @@ impl Tx<'_> {
         let message = Entry {
             pos: 0,
             rev: String::new(),
+            id: String::new(),
             collection: "inbox".into(),
             key: handle.to_owned(),
             actor: sender.to_owned(),
             summary: String::new(),
-            cause: None,
+            refs: Vec::new(),
+            meta: Meta::new(),
             seen: 0,
             data: data.clone(),
         };

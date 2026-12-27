@@ -44,6 +44,9 @@ pub enum Command {
         summary: Option<String>,
         #[arg(long)]
         status: Option<String>,
+        /// Name and value that say what the session is, as <name>=<value>; repeatable.
+        #[arg(long, value_parser = pair)]
+        meta: Vec<(String, String)>,
     },
     /// End the session.
     Leave,
@@ -66,8 +69,8 @@ pub enum Command {
         kind: String,
         #[arg(long)]
         summary: String,
-        #[arg(long)]
-        cause: Option<String>,
+        #[command(flatten)]
+        note: Note,
         body: String,
     },
     /// Read an inbox or a thread.
@@ -107,6 +110,8 @@ pub enum Hold {
         pattern: String,
         #[arg(long)]
         context: String,
+        #[command(flatten)]
+        note: Note,
     },
     Release {
         pattern: String,
@@ -152,8 +157,27 @@ pub struct Write {
     /// Write only at this revision; empty means the key must not exist.
     #[arg(long)]
     expected_rev: Option<String>,
-    #[arg(long)]
-    cause: Option<String>,
+    #[command(flatten)]
+    note: Note,
+}
+
+#[derive(Args)]
+pub struct Note {
+    /// Id of a message or change this responds to; repeatable.
+    #[arg(long = "ref")]
+    refs: Vec<String>,
+    /// Name and value to attach, as <name>=<value>; repeatable.
+    #[arg(long, value_parser = pair)]
+    meta: Vec<(String, String)>,
+}
+
+fn pair(text: &str) -> Result<(String, String), &'static str> {
+    let (name, value) = text.split_once('=').ok_or("expected <name>=<value>")?;
+    Ok((name.to_owned(), value.to_owned()))
+}
+
+fn meta(pairs: Vec<(String, String)>) -> std::collections::BTreeMap<String, String> {
+    pairs.into_iter().collect()
 }
 
 #[derive(Subcommand)]
@@ -259,14 +283,29 @@ impl Command {
 
     fn tool(self) -> (&'static str, Value) {
         match self {
-            Self::Join { summary, status } => {
-                ("join", json!({"summary": summary, "status": status}))
+            Self::Join {
+                summary,
+                status,
+                meta: pairs,
+            } => {
+                let mut args = json!({"summary": summary, "status": status});
+                if !pairs.is_empty() {
+                    args["meta"] = json!(meta(pairs));
+                }
+                ("join", args)
             }
             Self::Leave => ("leave", json!({})),
             Self::Sessions { id } => ("session_observe", json!({"session": id})),
-            Self::Hold(Hold::Take { pattern, context }) => (
+            Self::Hold(Hold::Take {
+                pattern,
+                context,
+                note,
+            }) => (
                 "hold_set",
-                json!({"take": [{"pattern": pattern, "context": context}]}),
+                json!({"take": [{
+                    "pattern": pattern, "context": context,
+                    "refs": note.refs, "meta": meta(note.meta),
+                }]}),
             ),
             Self::Hold(Hold::Release { pattern }) => ("hold_set", json!({"release": [pattern]})),
             Self::Hold(Hold::Break { holder, pattern }) => (
@@ -287,14 +326,16 @@ impl Command {
                 "state_set",
                 json!({
                     "key": key, "value": value(&text), "summary": write.summary,
-                    "expected_rev": write.expected_rev, "cause": write.cause,
+                    "expected_rev": write.expected_rev,
+                    "refs": write.note.refs, "meta": meta(write.note.meta),
                 }),
             ),
             Self::State(State::Delete { key, write }) => (
                 "state_set",
                 json!({
                     "key": key, "delete": true, "summary": write.summary,
-                    "expected_rev": write.expected_rev, "cause": write.cause,
+                    "expected_rev": write.expected_rev,
+                    "refs": write.note.refs, "meta": meta(write.note.meta),
                 }),
             ),
             Self::Send {
@@ -302,13 +343,14 @@ impl Command {
                 thread,
                 kind,
                 summary,
-                cause,
+                note,
                 body,
             } => (
                 "message_send",
                 json!({
                     "to": to, "thread": thread, "kind": kind,
-                    "summary": summary, "cause": cause, "body": body,
+                    "summary": summary, "body": body,
+                    "refs": note.refs, "meta": meta(note.meta),
                 }),
             ),
             Self::Messages {

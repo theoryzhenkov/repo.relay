@@ -118,7 +118,7 @@ impl Store {
             Err(error) => Err(error),
         };
         self.request(caller, |_, _| {
-            decided.map(|entry| json!({"key": entry.key, "rev": entry.rev}))
+            decided.map(|entry| json!({"key": entry.key, "id": entry.id}))
         })
     }
 }

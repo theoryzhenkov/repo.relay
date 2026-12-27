@@ -14,7 +14,12 @@ mod sync;
 mod tokens;
 mod watches;
 
-use std::{collections::HashMap, path::Path, sync::Arc, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::Arc,
+    sync::Mutex,
+};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -35,6 +40,10 @@ pub use tokens::Minted;
 pub use watches::{Collection, Mode, NewWatch, WatchSet};
 
 const SCHEMA: &str = include_str!("schema.sql");
+
+/// The store's file. The number changes with the format, so that each format has
+/// a file of its own and no release touches another's.
+pub const FILE: &str = "relay-4.db";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -85,6 +94,16 @@ struct Inner {
     patterns: HashMap<Vec<String>, Arc<Pattern>>,
 }
 
+/// What a client attaches to a session or change.
+pub type Meta = BTreeMap<String, String>;
+
+/// What an actor says about a change beyond its content.
+#[derive(Clone, Debug, Default)]
+struct Note {
+    refs: Vec<String>,
+    meta: Meta,
+}
+
 /// One change log entry.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {
@@ -92,30 +111,37 @@ pub struct Entry {
     #[serde(skip)]
     pub pos: i64,
     pub rev: String,
+    /// The change's id. The entries of one message share it; any other entry's
+    /// is its revision.
+    pub id: String,
     pub collection: String,
     pub key: String,
     pub actor: String,
     pub summary: String,
-    pub cause: Option<String>,
+    /// Ids of the changes this one responds to.
+    pub refs: Vec<String>,
+    pub meta: Meta,
     /// The actor's delivery cursor when it wrote.
     pub seen: i64,
     pub data: Value,
 }
 
-const ENTRY: &str = "pos, rev, collection, key, actor, summary, cause, seen, data";
+const ENTRY: &str = "pos, rev, id, collection, key, actor, summary, refs, meta, seen, data";
 
 impl Entry {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             pos: row.get(0)?,
             rev: row.get(1)?,
-            collection: row.get(2)?,
-            key: row.get(3)?,
-            actor: row.get(4)?,
-            summary: row.get(5)?,
-            cause: row.get(6)?,
-            seen: row.get(7)?,
-            data: row.get(8)?,
+            id: row.get(2)?,
+            collection: row.get(3)?,
+            key: row.get(4)?,
+            actor: row.get(5)?,
+            summary: row.get(6)?,
+            refs: json_column(row, 7)?,
+            meta: json_column(row, 8)?,
+            seen: row.get(9)?,
+            data: row.get(10)?,
         })
     }
 
@@ -125,11 +151,18 @@ impl Entry {
 
     pub fn to_json(&self) -> Value {
         json!({
-            "pos": self.pos, "rev": self.rev, "collection": self.collection, "key": self.key,
-            "actor": self.actor, "summary": self.summary, "cause": self.cause,
-            "seen": self.seen, "at": self.time(), "data": self.data,
+            "pos": self.pos, "id": self.id, "rev": self.rev, "collection": self.collection, "key": self.key,
+            "actor": self.actor, "summary": self.summary, "refs": self.refs,
+            "meta": self.meta, "seen": self.seen, "time": self.time(), "data": self.data,
         })
     }
+}
+
+fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+    let text: String = row.get(index)?;
+    serde_json::from_str(&text).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, error.into())
+    })
 }
 
 /// Who makes a request, and what becomes of its session's deliveries.
@@ -384,10 +417,10 @@ impl Tx<'_> {
         collection: &str,
         key: &str,
         summary: &str,
-        cause: Option<&str>,
+        note: Note,
         data: Value,
     ) -> Result<Entry> {
-        let entry = self.draft(actor, collection, key, summary, cause, data)?;
+        let entry = self.draft(actor, collection, key, summary, note, data)?;
         self.appended = true;
         self.apply(entry)
     }
@@ -399,7 +432,7 @@ impl Tx<'_> {
         collection: &str,
         key: &str,
         summary: &str,
-        cause: Option<&str>,
+        note: Note,
         data: Value,
     ) -> Result<Entry> {
         let seen = self
@@ -408,14 +441,17 @@ impl Tx<'_> {
                 row.get(0)
             })
             .optional()?;
+        let rev = self.stamp()?;
         Ok(Entry {
             pos: 0,
-            rev: self.stamp()?,
+            id: rev.clone(),
+            rev,
             collection: collection.to_owned(),
             key: key.to_owned(),
             actor: actor.to_owned(),
             summary: summary.to_owned(),
-            cause: cause.map(str::to_owned),
+            refs: note.refs,
+            meta: note.meta,
             seen: seen.unwrap_or(0),
             data,
         })
@@ -435,16 +471,20 @@ impl Tx<'_> {
     /// Stores an entry, updates the current values it changes, and queues it
     /// for the watches it matches.
     fn apply(&mut self, mut entry: Entry) -> Result<Entry> {
+        let refs = serde_json::to_string(&entry.refs)?;
+        let meta = serde_json::to_string(&entry.meta)?;
         self.db.execute(
-            "INSERT INTO log (rev, collection, key, actor, summary, cause, seen, data)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO log (rev, id, collection, key, actor, summary, refs, meta, seen, data)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 entry.rev,
+                entry.id,
                 entry.collection,
                 entry.key,
                 entry.actor,
                 entry.summary,
-                entry.cause,
+                refs,
+                meta,
                 entry.seen,
                 entry.data
             ],
@@ -463,22 +503,24 @@ impl Tx<'_> {
             return Ok(true);
         };
         let changed = self.db.execute(
-            "INSERT INTO current (holder, pos, rev, collection, key, actor, summary, cause, seen, data, ended)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO current (holder, pos, rev, id, collection, key, actor, summary, refs, meta, seen, data, ended)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (collection, key, holder) DO UPDATE SET
-               pos = excluded.pos, rev = excluded.rev, actor = excluded.actor,
-               summary = excluded.summary, cause = excluded.cause, seen = excluded.seen,
+               pos = excluded.pos, rev = excluded.rev, id = excluded.id, actor = excluded.actor,
+               summary = excluded.summary, refs = excluded.refs, meta = excluded.meta, seen = excluded.seen,
                data = excluded.data, ended = excluded.ended
              WHERE excluded.rev > current.rev",
             params![
                 holder,
                 entry.pos,
                 entry.rev,
+                entry.id,
                 entry.collection,
                 entry.key,
                 entry.actor,
                 entry.summary,
-                entry.cause,
+                serde_json::to_string(&entry.refs)?,
+                serde_json::to_string(&entry.meta)?,
                 entry.seen,
                 entry.data,
                 !entry.sets_value()
@@ -569,6 +611,56 @@ impl Tx<'_> {
             return Err(Error::Refused("summary must be one non-empty line".into()));
         }
         within("summary", summary, "limits.summary_bytes", limit)
+    }
+
+    /// Checks what an actor attaches to a change. The actor may not learn which
+    /// changes exist that it cannot read, so every bad ref gets the same answer.
+    fn note(&mut self, me: &Session, refs: Vec<String>, meta: Meta) -> Result<Note> {
+        let limit = self.config.limits.refs;
+        if refs.len() > limit {
+            return Err(Error::Refused(format!(
+                "{} refs; limits.refs is {limit}",
+                refs.len()
+            )));
+        }
+        for id in &refs {
+            let mut known = false;
+            for entry in self.with_id(id)? {
+                known = known
+                    || entry.actor == me.id
+                    || self.may_read(&me.scope, &entry.collection, &entry.key)?;
+            }
+            if !known {
+                return Err(Error::Refused(format!(
+                    "`{id}` in refs is not the id of a change this session can read"
+                )));
+            }
+        }
+        self.check_meta(&meta)?;
+        Ok(Note { refs, meta })
+    }
+
+    fn check_meta(&self, meta: &Meta) -> Result<()> {
+        let bytes: usize = meta
+            .iter()
+            .map(|(name, value)| name.len() + value.len())
+            .sum();
+        let limit = self.config.limits.meta_bytes;
+        if bytes > limit {
+            return Err(Error::Refused(format!(
+                "meta is {bytes} bytes; limits.meta_bytes is {limit}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The entries of a change. A current value outlives its log entry.
+    fn with_id(&self, id: &str) -> Result<Vec<Entry>> {
+        let mut entries = self.entries("FROM log WHERE id = ? ORDER BY pos", [id])?;
+        if entries.is_empty() {
+            entries = self.entries("FROM current WHERE id = ?", [id])?;
+        }
+        Ok(entries)
     }
 
     fn handle(&self, what: &str, handle: &str) -> Result<()> {

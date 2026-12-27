@@ -30,17 +30,20 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS log (
   pos INTEGER PRIMARY KEY AUTOINCREMENT,
   rev TEXT NOT NULL UNIQUE,
+  -- The change's id: a message's own, shared by its entries, or else the revision.
+  id TEXT NOT NULL,
   collection TEXT NOT NULL,
   key TEXT NOT NULL,
   actor TEXT NOT NULL,
   summary TEXT NOT NULL,
-  cause TEXT,
+  refs TEXT NOT NULL,
+  meta TEXT NOT NULL,
   seen INTEGER NOT NULL,
   data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS log_key ON log (collection, key, pos);
 CREATE INDEX IF NOT EXISTS log_thread ON log (json_extract(data, '$.thread')) WHERE collection = 'inbox';
-CREATE INDEX IF NOT EXISTS log_message ON log (json_extract(data, '$.message')) WHERE collection = 'inbox';
+CREATE INDEX IF NOT EXISTS log_id ON log (id);
 
 -- The entry with the highest revision for each state key, session, hold, and
 -- watch. One that ended its value stays for the retention window, so that an
@@ -52,14 +55,17 @@ CREATE TABLE IF NOT EXISTS current (
   holder TEXT NOT NULL,
   pos INTEGER NOT NULL,
   rev TEXT NOT NULL,
+  id TEXT NOT NULL,
   actor TEXT NOT NULL,
   summary TEXT NOT NULL,
-  cause TEXT,
+  refs TEXT NOT NULL,
+  meta TEXT NOT NULL,
   seen INTEGER NOT NULL,
   data TEXT NOT NULL,
   ended INTEGER NOT NULL,
   PRIMARY KEY (collection, key, holder)
 );
+CREATE INDEX IF NOT EXISTS current_id ON current (id);
 CREATE INDEX IF NOT EXISTS current_pos ON current (pos);
 CREATE INDEX IF NOT EXISTS current_holder ON current (collection, holder, pos);
 CREATE INDEX IF NOT EXISTS current_ended ON current (rev) WHERE ended;
@@ -126,7 +132,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
   definition TEXT NOT NULL,
   collection TEXT NOT NULL,
   key TEXT,
-  rev TEXT,
+  change TEXT,
   actor TEXT,
   summary TEXT NOT NULL,
   gap INTEGER,
