@@ -2,6 +2,16 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
+## [0.4.1] - 2026-12-28
+
+### Added
+
+- Typed MCP `outputSchema` declarations on all twelve tools, describing every response field alongside the shared envelope (`pos`, `complete`, `incomplete`, `_deliveries`) so MCP clients and code-mode harnesses can read `structuredContent` directly without guessing field names or reparsing text blocks.
+
+### Changed
+
+- Clarified `join`, `hold_set`, and Playbook coordination docs on `session` vs change-log `id`, escaping regex metacharacters like `.` in hold patterns, reusing exact stored patterns on retake/break, and Claude Code's `headersHelper` setup.
+
 ## [0.4.0] - 2026-12-27
 
 Fewer concepts: every change has the same fields, and everything that reads or watches takes the same conditions. The tools and the exchange between node and hub changed, so update all machines of a mesh. v0.4 starts with an empty database in a new file. The README has an [upgrade table](https://github.com/theoryzhenkov/repo.relay/blob/main/README.md#upgrade-from-v03).
