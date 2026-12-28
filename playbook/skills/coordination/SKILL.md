@@ -9,7 +9,7 @@ The full conventions are in `{{AGENT_HOME}}/docs/relay/L1-relay-coordination.md`
 
 - **Joining:** `join` with a one-line summary makes the agent visible and returns the credential that resumes its session.
 - **Inbox:** joining creates no watches. Messages are delivered only to a session that watches its own handles, `session:<id>` and any `@<name>` it holds.
-- **Handles:** `dir:<host>/<path>` for a working copy, `path:<repo>/<file>` for files, `task:<repo>/<id>` for a task, `@<name>` for an agent or person. Patterns are regular expressions over the whole handle.
+- **Handles:** `dir:<host>/<path>` for a working copy, `path:<repo>/<file>` for files, `task:<repo>/<id>` for a task, `@<name>` for an agent or person. Patterns are regular expressions over the whole handle — escape literal `.` in names (`prj\.context`, `\.workspaces`), and copy the exact `pattern` from `hold_observe` or `neighbours` when retaking, querying by exact `key`, or breaking a hold.
 - **Hold contexts:** why it is held, what will change, and when it should end.
 - **Neighbours:** a hold never blocks anyone, and the holder is not told about an overlap. The session that took the later hold reads its neighbours' contexts and settles with them, if needed, before changing what both hold.
 - **Messages:** the first line is all a delivery shows, so it says whether an answer is needed. `refs` names what a message answers, and `targets` everyone who should get it. `watching` tells who will be notified, not who has read it.

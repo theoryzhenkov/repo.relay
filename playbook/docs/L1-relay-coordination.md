@@ -51,7 +51,9 @@ relay gives handles no meaning, so agents find each other only if they use the s
 
 `dir:` and `path:` answer different questions. Two sessions that hold the same `dir:` share a working copy and will see each other's uncommitted edits. Two that hold the same `path:` in separate workspaces will meet when they merge.
 
-Holds and conditions take regular expressions that match the whole handle or key: `path:repo\.relay/src/store/.*` covers a directory. Narrow patterns have neighbours only when it matters.
+Holds and conditions take regular expressions that match the whole handle or key: `path:repo\.relay/src/store/.*` covers a directory. Escape literal regex metacharacters such as `.` in repo or directory names (`prj\.context`, `\.workspaces`) so they do not match unintended handles. Narrow patterns have neighbours only when it matters.
+
+When retaking a hold to update its context, querying by exact `key`, or breaking another session's hold, reuse the exact `pattern` string returned by `hold_observe` or `neighbours` rather than retyping it: `take` and `break` match patterns by exact string, while `release` ends every hold of the caller whose pattern overlaps the pattern given.
 
 ## Hold contexts {#contexts}
 

@@ -71,7 +71,21 @@ Point the harness at `http://127.0.0.1:7421/mcp` and have it send two headers:
 - `Authorization: Bearer <token>`, with the mesh token or a scoped one.
 - `Relay-Connection: <random value>`, different for every agent. All requests with the same value act as one session, so a value fixed in a configuration file turns all your agents into one.
 
-For Claude Code, let both come from the environment:
+For Claude Code, either use a `headersHelper` script in `~/.claude.json` (which Claude Code runs once per session, giving every instance its own `Relay-Connection` without a wrapper script):
+
+```json
+{
+  "mcpServers": {
+    "relay": {
+      "type": "http",
+      "url": "http://127.0.0.1:7421/mcp",
+      "headersHelper": "printf '{\"Authorization\":\"Bearer %s\",\"Relay-Connection\":\"%s\"}' \"$(cat ~/.local/state/relay/token)\" \"$(uuidgen)\""
+    }
+  }
+}
+```
+
+or pass both headers from the environment:
 
 ```sh
 claude mcp add --scope user --transport http relay http://127.0.0.1:7421/mcp \
