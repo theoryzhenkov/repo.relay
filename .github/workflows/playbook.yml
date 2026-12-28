@@ -35,15 +35,17 @@ jobs:
           owner: theoryzhenkov
           repositories: repo.playbook
 
-      - name: Download playbook CLI
+      - name: Download playbook and special CLIs
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           gh release download cli-latest \
             -R theoryzhenkov/repo.playbook \
             -p playbook-linux-x86_64 \
-            -O /usr/local/bin/playbook
-          chmod +x /usr/local/bin/playbook
+            -p special-linux-x86_64 \
+            -D "${RUNNER_TEMP}"
+          install -m 0755 "${RUNNER_TEMP}/playbook-linux-x86_64" /usr/local/bin/playbook
+          install -m 0755 "${RUNNER_TEMP}/special-linux-x86_64" /usr/local/bin/special
 
       - name: Install ORAS CLI
         uses: oras-project/setup-oras@v1
