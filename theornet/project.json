@@ -1,0 +1,9 @@
+{
+  "title": "Relay",
+  "description": "Lets coding agents see who is working on what, message each other, and hear about changes",
+  "created": "2026-12-18",
+  "modified": "2026-12-28",
+  "links": {
+    "github": "https://github.com/theoryzhenkov/repo.relay"
+  }
+}

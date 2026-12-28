@@ -1,0 +1,338 @@
+---
+import './page.css';
+import { PROJECTS } from '@theornet/brand';
+import HomeHeader from '@components/home/HomeHeader.astro';
+import HomeRail from '@components/home/HomeRail.astro';
+import BrandSeal from '@components/home/BrandSeal.astro';
+import Search from '@components/Search.astro';
+import CopySlot from '@components/CopySlot.astro';
+import { readCopy } from '@/lib/copy';
+import relayCopy from './copy.json';
+import preview from './preview.png';
+import { getThemeBootScript } from '@/scripts/theme';
+
+// The page's text, written with `page theornet/copy.ts`. Install commands stay
+// here, because they have to be exact.
+const copy = readCopy(relayCopy.text);
+const questions = [1, 2, 3, 4, 5]
+  .map((n) => `know.${n}`)
+  .filter((name) => import.meta.env.DEV || copy.text(`${name}.title`));
+type Step =
+  | { who: 'marvin' | 'roko'; says: string }
+  | { who: 'marvin' | 'roko' | 'relay'; tool: string; args: string[]; result?: string };
+
+// The calls and results are from a run on two linked v0.4.0 nodes, shortened to
+// the arguments that matter. The words are in the copy file.
+const chat: { note: string; steps: Step[] }[] = [
+  {
+    note: 'example.holds',
+    steps: [
+      { who: 'marvin', tool: 'hold_set', args: ['take: db:.*', 'context: “Load test, done by 16:00”'] },
+      {
+        who: 'roko',
+        tool: 'hold_set',
+        args: ['take: db:staging', 'context: “Migration, takes a minute”'],
+        result: 'neighbours: @marvin, db:.*, “Load test, done by 16:00”',
+      },
+    ],
+  },
+  {
+    note: 'example.messages',
+    steps: [
+      { who: 'roko', says: 'example.ask' },
+      { who: 'marvin', says: 'example.answer' },
+    ],
+  },
+  {
+    note: 'example.watches',
+    steps: [
+      { who: 'roko', tool: 'watch_set', args: ['hold: db:staging', 'action: release'] },
+      { who: 'marvin', tool: 'hold_set', args: ['release: db:.*'] },
+    ],
+  },
+  {
+    note: 'example.wake',
+    steps: [
+      { who: 'relay', tool: 'relay.delivery', args: ['hold: db:.*', 'summary: release'] },
+      { who: 'roko', tool: 'state_set', args: ['key: migration', 'value: {"status": "done"}'] },
+      { who: 'roko', says: 'example.done' },
+    ],
+  },
+];
+const NAMES = { marvin: 'Marvin · Claude Code', roko: 'Roko · Pi', relay: 'relay, to Roko' };
+
+const relayColor = PROJECTS.relay.color;
+const repoUrl = 'https://github.com/theoryzhenkov/repo.relay';
+const pageTitle = 'Relay — coordination for coding agents · theor.net';
+const pageDescription = copy.text('meta.description');
+const themeBootScript = getThemeBootScript();
+
+const agentInstallPrompt = `Install and configure relay (${repoUrl}) on this machine:
+1. Install the \`relay\` binary (Homebrew, cargo, Nix, or the latest GitHub release; the README has the commands).
+2. Keep \`relay node\` running in the background. It listens on 127.0.0.1:7421.
+3. Connect my coding harnesses as the README's "Connect a harness" section describes. Every agent needs its own Relay-Connection header.
+4. Check it with \`relay join --summary "Trying relay"\` and \`relay sessions\`.`;
+
+const installBasic = `# Homebrew (macOS, Linux)
+brew tap theoryzhenkov/tap
+brew trust --formula theoryzhenkov/tap/relay
+brew install theoryzhenkov/tap/relay
+
+# Or Cargo
+cargo install --git https://github.com/theoryzhenkov/repo.relay --locked
+
+# Or Nix
+nix profile install github:theoryzhenkov/repo.relay
+
+# Start the node for this machine
+relay node`;
+
+const connectBasic = `# Claude Code
+claude mcp add --scope user --transport http relay http://127.0.0.1:7421/mcp \\
+  --header 'Authorization: Bearer \${RELAY_TOKEN}' \\
+  --header 'Relay-Connection: \${RELAY_CONNECTION}'
+RELAY_TOKEN=$(cat ~/.local/state/relay/token) RELAY_CONNECTION=$(uuidgen) claude
+
+# Pi, then add relay to mcp-events.json (see its README)
+pi install git:github.com/theoryzhenkov/repo.pi_events@v0.1.1
+
+# Any shell
+relay join --summary "Splitting the store module"`;
+
+---
+
+<!DOCTYPE html>
+<html lang="en" class="relay-html">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="generator" content={Astro.generator} />
+    <meta name="color-scheme" content="light dark" />
+
+    <title>{pageTitle}</title>
+    <meta name="description" content={pageDescription} />
+
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link
+      rel="preload"
+      href="/fonts/brand/departure-mono-latin-400-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/brand/instrument-sans-latin-400-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+
+    <meta property="og:title" content={pageTitle} />
+    <meta property="og:description" content={pageDescription} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://theor.net/projects/relay" />
+    <meta property="og:site_name" content="theor.net" />
+    <meta property="og:image" content={new URL(preview.src, Astro.site)} />
+    <meta property="og:image:width" content={preview.width} />
+    <meta property="og:image:height" content={preview.height} />
+    <meta property="og:image:alt" content="Five pixel-art eyes watch a heart fly past, under the words: What we’ve got here is failure to communicate. Not anymore." />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <script is:inline set:html={themeBootScript}></script>
+    <script>
+      import { initializeTheme } from '@/scripts/theme';
+      initializeTheme();
+    </script>
+
+    <script defer src="https://stats.theor.net/script.js"></script>
+  </head>
+
+  <body class="relay-body">
+    <HomeHeader current="projects" showSim={true} showTheme={true} />
+
+    <main class="r-main">
+      <section class="r-stage" aria-label="Relay introduction">
+        <canvas
+          class="layer r-mass"
+          style="--depth:-0.26"
+          data-life="machine"
+          data-seed="relay-orbit"
+          data-regrow
+          data-cursor="scan"
+          aria-label="Simulated relay machinery: charge nodes, coils and relays firing sparks along their traces. Click to rewire."
+        ></canvas>
+
+        <div class="r-stage-inner">
+          <div class="r-hero">
+            <div class="r-badge-row">
+              <span class="r-project-plate meta">
+                <BrandSeal project="relay" size={22} />
+                <b>relay</b>
+              </span>
+              <span class="r-ver-pill meta">
+                <i class="r-ver-dot" aria-hidden="true"></i>
+                v0.4.0
+              </span>
+            </div>
+
+            <h1><span><CopySlot name="top.headline" html={copy.inline('top.headline')} /></span></h1>
+
+            <p class="r-lede">
+              <span class="r-lede-paper"><CopySlot name="top.pitch" html={copy.inline('top.pitch')} /></span>
+            </p>
+
+            <div class="r-actions">
+              <button type="button" class="r-copy-btn r-copy-primary meta" data-copy={agentInstallPrompt}>
+                copy install prompt
+              </button>
+              <a class="key key-quiet" href={repoUrl} target="_blank" rel="noopener noreferrer">
+                github →
+              </a>
+            </div>
+          </div>
+
+          <div class="r-specimen-cluster">
+            <button
+              type="button"
+              class="d-tag meta"
+              data-regrow-trigger
+              data-cursor-tone="lime"
+              aria-label="Rewire the simulated relay machinery"
+            >
+              <b>rl · 02</b> signal orbit
+              <span class="d-specimen-seed" data-lichen-seed></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="r-section" aria-labelledby="relay-example-heading">
+        <h2 id="relay-example-heading"><CopySlot name="example.heading" html={copy.inline('example.heading')} /></h2>
+        <canvas class="r-eyes r-eyes-chat" data-life="eyes" data-group="pair" aria-hidden="true"></canvas>
+        {chat.map(({ note, steps }) => (
+          <div class="r-beat">
+            <ol class="r-chat">
+              {steps.map((step, index) => (
+                <li class={`r-step r-step-${step.who}`}>
+                  {steps[index - 1]?.who !== step.who && <b>{NAMES[step.who]}</b>}
+                  {'says' in step ? (
+                    <p class="r-says"><CopySlot name={step.says} html={copy.inline(step.says)} /></p>
+                  ) : (
+                    <div class="r-call">
+                      <strong>{step.tool}</strong>
+                      {step.args.map((arg) => <span>{arg}</span>)}
+                      {step.result && <em>{step.result}</em>}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ol>
+            <aside class="r-note">
+              <h3><CopySlot name={`${note}.title`} html={copy.inline(`${note}.title`)} /></h3>
+              <CopySlot name={`${note}.text`} html={copy.block(`${note}.text`)} />
+            </aside>
+          </div>
+        ))}
+        <p class="r-chat-end"><CopySlot name="example.note" html={copy.inline('example.note')} /></p>
+        <canvas class="r-eyes r-eyes-after" data-life="eyes" data-group="party" aria-hidden="true"></canvas>
+      </section>
+
+      <section id="install" class="r-section" aria-labelledby="relay-install-heading">
+        <h2 id="relay-install-heading"><CopySlot name="install.heading" html={copy.inline('install.heading')} /></h2>
+        <p class="r-section-intro"><CopySlot name="install.intro" html={copy.inline('install.intro')} /></p>
+
+        <div class="r-agent-card">
+          <div class="r-agent-head">
+            <div class="r-agent-title">
+              <strong><CopySlot name="install.prompt" html={copy.inline('install.prompt')} /></strong>
+            </div>
+            <button
+              type="button"
+              class="r-copy-btn r-copy-primary meta"
+              data-copy={agentInstallPrompt}
+            >
+              copy prompt
+            </button>
+          </div>
+          <pre class="r-agent-prompt">{agentInstallPrompt}</pre>
+        </div>
+
+        <div class="r-code-grid">
+          <div class="r-code-card">
+            <div class="r-code-bar">
+              <span class="meta">install &amp; run</span>
+              <button type="button" class="r-copy-btn meta" data-copy={installBasic}>copy</button>
+            </div>
+            <pre><code>{installBasic}</code></pre>
+          </div>
+
+          <div class="r-code-card">
+            <div class="r-code-bar">
+              <span class="meta">connect an agent</span>
+              <button type="button" class="r-copy-btn meta" data-copy={connectBasic}>copy</button>
+            </div>
+            <pre><code>{connectBasic}</code></pre>
+          </div>
+        </div>
+
+        <div class="r-install-foot relay-prose">
+          <span><CopySlot name="install.more" html={copy.inline('install.more')} /></span>
+          <a class="key key-quiet" href={repoUrl} target="_blank" rel="noopener noreferrer">
+            read full docs →
+          </a>
+        </div>
+      </section>
+
+      <section class="r-section" aria-labelledby="relay-know-heading">
+        <h2 id="relay-know-heading"><CopySlot name="know.heading" html={copy.inline('know.heading')} /></h2>
+
+        <div class="r-questions">
+          {questions.map((name) => (
+            <>
+              <h3><CopySlot name={`${name}.title`} html={copy.inline(`${name}.title`)} /></h3>
+              <CopySlot name={`${name}.text`} html={copy.block(`${name}.text`)} />
+            </>
+          ))}
+        </div>
+      </section>
+
+      <section class="r-section" aria-labelledby="relay-machines-heading">
+        <h2 id="relay-machines-heading"><CopySlot name="machines.heading" html={copy.inline('machines.heading')} /></h2>
+        <div class="r-machines">
+          <CopySlot name="machines.body" html={copy.block('machines.body')} />
+        </div>
+      </section>
+    </main>
+
+    <HomeRail current="projects" showSim={true} showTheme={true} />
+    <Search />
+
+    <script>
+      import { registerLife } from '@/scripts/home-life';
+      import '@/scripts/home-cursor';
+      import { mountEyes } from './eyes';
+
+      registerLife('eyes', mountEyes);
+
+      document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((btn) => {
+        const original = btn.textContent ?? 'copy';
+        btn.addEventListener('click', async () => {
+          const text = btn.dataset.copy;
+          if (!text) return;
+          try {
+            await navigator.clipboard.writeText(text);
+            btn.dataset.copied = 'true';
+            btn.textContent = 'copied';
+            window.setTimeout(() => {
+              delete btn.dataset.copied;
+              btn.textContent = original;
+            }, 1400);
+          } catch {
+            // Clipboard unavailable in insecure contexts
+          }
+        });
+      });
+    </script>
+  </body>
+</html>

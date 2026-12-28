@@ -46,3 +46,9 @@ dev-mesh:
         echo "node: relay --url http://127.0.0.1:$port --state-dir $dir/$port join"
     done
     wait
+
+theornet_home := env("THEORNET_HOME", home_directory() / "local/theornet/prj.theornet/repo.home.prj_theornet")
+
+# Preview theornet/ as theor.net/projects/relay, using a checkout of the website
+site:
+    just --justfile "{{ theornet_home }}/justfile" dev-project relay "{{ justfile_directory() }}"

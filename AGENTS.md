@@ -22,6 +22,7 @@
 - `src/cli.rs`, `src/cli/`: the commands, including `relay run`.
 - `config/relay.default.toml`: every limit and duration. New ones belong there, not in the code.
 - `playbook/`: what agents elsewhere are told about relay.
+- `theornet/`: the page at theor.net/projects/relay. Pushing it to `main` publishes it; `just site` previews it.
 
 ## Conventions
 

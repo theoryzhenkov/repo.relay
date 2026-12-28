@@ -1,0 +1,697 @@
+@import "@/styles/brand-chrome.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html.relay-html {
+  overflow-x: clip;
+  background: var(--paper);
+  color: var(--ink);
+  color-scheme: light dark;
+}
+
+body.relay-body {
+  position: relative;
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: clip;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 18px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  --relay-accent: #c41e68;
+  --relay-accent-soft: rgba(196, 30, 104, 0.12);
+  --color-bg: var(--paper-light);
+  --color-bg-subtle: var(--paper);
+  --color-bg-muted: var(--accent-fill);
+  --color-border: var(--ink);
+  --color-border-subtle: var(--theor-rule);
+  --color-text: var(--ink);
+  --color-text-muted: var(--muted);
+  --color-text-subtle: var(--muted);
+  --color-overlay: rgba(20, 20, 20, 0.45);
+  --color-highlight: var(--accent-fill);
+}
+
+:root[data-theme="dark"] body.relay-body {
+  --relay-accent: #e5438a;
+  --relay-accent-soft: rgba(229, 67, 138, 0.18);
+}
+
+.relay-body a {
+  color: var(--cobalt);
+  text-decoration: none;
+  transition: color 80ms ease-out;
+}
+
+.relay-body a:hover {
+  color: var(--ink);
+}
+
+.relay-body a.key,
+.relay-body a.key:hover {
+  color: var(--accent-ink);
+}
+
+.relay-body a.key.key-quiet {
+  color: var(--ink);
+}
+
+.relay-body a.key.key-quiet:hover {
+  color: var(--ink);
+}
+
+.relay-body ::selection {
+  background: var(--relay-accent);
+  color: var(--paper);
+}
+
+.relay-body h1,
+.relay-body h2,
+.relay-body h3 {
+  font-weight: 400;
+}
+
+.relay-body canvas {
+  display: block;
+}
+
+.relay-body :focus-visible {
+  outline: 2px solid var(--relay-accent);
+  outline-offset: 3px;
+}
+
+.relay-prose a {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+html:not(.has-custom-cursor) .relay-prose a:hover,
+.relay-prose a:focus-visible {
+  background: var(--cobalt);
+  color: var(--paper);
+}
+
+html.has-custom-cursor .relay-prose a.is-cursor-selected {
+  background: var(--cobalt);
+  color: var(--paper);
+  transition:
+    color 55ms ease-out,
+    background-color 55ms ease-out;
+}
+
+/* ---- Centered Editorial Spine ---- */
+.r-main {
+  position: relative;
+  z-index: 3;
+}
+
+.r-stage {
+  position: relative;
+  width: 100%;
+  min-height: 620px;
+  display: flex;
+  align-items: center;
+}
+
+.r-stage-inner {
+  position: relative;
+  z-index: 4;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 56px 40px 72px;
+}
+
+.r-mass {
+  position: absolute;
+  top: 10px;
+  right: -40px;
+  width: min(52vw, 760px);
+  height: 580px;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.r-hero {
+  position: relative;
+  z-index: 4;
+  max-width: 760px;
+}
+
+.r-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin-bottom: 24px;
+}
+
+/* Flat print: badges are information, not objects. */
+.r-project-plate,
+.r-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink);
+  line-height: 1;
+}
+
+.r-project-plate {
+  gap: 9px;
+}
+
+.r-project-plate b {
+  font-size: 13px;
+  letter-spacing: 0.05em;
+}
+
+.r-ver-pill {
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.r-ver-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--relay-accent);
+  display: inline-block;
+}
+
+.r-hero h1 {
+  margin: 0 0 22px -0.14em;
+  font-family: var(--font-pixel);
+  font-size: clamp(32px, 3.85vw, 54px);
+  line-height: 1.13;
+  text-transform: uppercase;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  -webkit-font-smoothing: none;
+}
+
+.r-hero h1 span {
+  padding: 0.03em 0.14em;
+  background: var(--paper);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.r-lede {
+  max-width: 29em;
+  margin: 0 0 28px;
+  font-size: 21px;
+  line-height: 1.48;
+  color: var(--ink);
+}
+
+.r-lede-paper {
+  padding: 0.04em 0.14em;
+  margin-left: -0.14em;
+  background: var(--paper);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.r-lede strong {
+  color: var(--relay-accent);
+  font-weight: 600;
+}
+
+.r-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 28px;
+}
+
+.r-specimen-cluster {
+  position: absolute;
+  bottom: 28px;
+  right: 40px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* ---- Centered Content Sections ---- */
+.r-section {
+  position: relative;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 40px 40px 64px;
+}
+
+.r-section > h2 {
+  margin: 0 0 36px;
+  font-family: var(--font-pixel);
+  font-size: clamp(28px, 3.3vw, 44px);
+  line-height: 1.15;
+  text-transform: uppercase;
+  color: var(--ink);
+  -webkit-font-smoothing: none;
+}
+
+.relay-body code {
+  font-family: var(--font-pixel);
+  font-size: 0.85em;
+  -webkit-font-smoothing: none;
+}
+
+.r-machines p {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.55;
+}
+
+.r-machines {
+  max-width: 34em;
+}
+
+/* ---- Eyes that keep the reader company between the text ---- */
+.r-eyes {
+  width: 100%;
+  height: 260px;
+  margin-bottom: 40px;
+  image-rendering: pixelated;
+}
+
+.r-eyes-after {
+  margin: 72px 0 0;
+}
+
+/* The eyes sit above the two sides of the chat. */
+.r-eyes-chat {
+  width: calc((100% - 48px) * 1.55 / 2.55);
+  height: 220px;
+  margin-bottom: 16px;
+}
+
+/* ---- Example: a chat with its tool calls, and a box beside each step ---- */
+.r-beat {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 48px;
+  align-items: center;
+}
+
+.r-beat + .r-beat {
+  margin-top: 40px;
+}
+
+.r-chat {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.r-step {
+  --speaker: #f0a01e;
+  width: fit-content;
+  max-width: 84%;
+}
+
+.r-step-roko,
+.r-step-relay {
+  --speaker: #b9e02f;
+  justify-self: end;
+}
+
+.r-step-relay {
+  --speaker: var(--relay-accent);
+}
+
+.r-step > b,
+.r-call {
+  font-family: var(--font-pixel);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.6;
+  -webkit-font-smoothing: none;
+}
+
+.r-step > b {
+  display: block;
+  color: var(--muted);
+}
+
+.r-step-roko > b,
+.r-step-relay > b {
+  text-align: right;
+}
+
+.r-says {
+  margin: 0;
+  padding: 10px 16px;
+  background: var(--speaker);
+  color: #141414;
+  font-size: 19px;
+  line-height: 1.45;
+}
+
+.r-says .copy-empty {
+  border-color: currentColor;
+  color: inherit;
+}
+
+.r-call {
+  display: grid;
+  padding: 10px 14px;
+  border: 1px solid var(--theor-rule);
+  border-left: 4px solid var(--speaker);
+  background: var(--paper-light);
+  overflow-wrap: anywhere;
+}
+
+.r-call strong {
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.r-call span,
+.r-call em {
+  font-style: normal;
+  color: var(--muted);
+}
+
+/* What relay answers. */
+.r-call em {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--theor-rule);
+  color: var(--relay-accent);
+}
+
+.r-note {
+  padding: 18px 20px 20px;
+  border: 2px solid var(--ink);
+  background: var(--paper-light);
+  --z: 5px;
+  --object-rgb: 196 30 104;
+  box-shadow: var(--raise);
+}
+
+.r-note h3 {
+  margin: 0 0 6px;
+  font-family: var(--font-pixel);
+  font-size: 18px;
+  line-height: 1.25;
+  text-transform: uppercase;
+  color: var(--relay-accent);
+  -webkit-font-smoothing: none;
+}
+
+.r-note p {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.r-chat-end,
+.r-section-intro {
+  max-width: 34em;
+  margin: 28px 0 0;
+}
+
+.r-section-intro {
+  margin: 0 0 24px;
+}
+
+/* ---- Questions ---- */
+.r-questions {
+  max-width: 40em;
+}
+
+.r-questions h3 {
+  margin: 28px 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.r-questions h3:first-child {
+  margin-top: 0;
+}
+
+.r-questions p {
+  margin: 0;
+}
+
+/* Dev server only: a slot nobody has written yet. */
+.copy-empty {
+  padding: 1px 6px;
+  border: 1px dashed var(--relay-accent);
+  font-family: var(--font-pixel);
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--relay-accent);
+}
+
+/* ---- Compact Install & Connect ---- */
+.r-agent-card {
+  margin-bottom: 22px;
+  border: 2px solid var(--ink);
+  border-left: 6px solid var(--relay-accent);
+  background: var(--paper-light);
+}
+
+.r-agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1.5px solid var(--ink);
+  background: var(--paper);
+}
+
+.r-agent-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.r-agent-title strong {
+  font-family: var(--font-pixel);
+  font-size: 14px;
+  font-weight: 400;
+  text-transform: uppercase;
+  color: var(--ink);
+  -webkit-font-smoothing: none;
+}
+
+.r-agent-title span {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.r-agent-prompt {
+  margin: 0;
+  padding: 16px 18px;
+  font-family: var(--font-pixel);
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: none;
+}
+
+.r-code-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.r-code-card {
+  border: 2px solid var(--ink);
+  background: var(--paper-light);
+  display: flex;
+  flex-direction: column;
+}
+
+.r-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1.5px solid var(--ink);
+  background: var(--paper);
+}
+
+.r-code-bar .meta {
+  color: var(--ink);
+}
+
+/* Secondary copy actions: underlined print links. */
+.r-copy-btn {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.r-copy-btn:hover {
+  text-decoration-thickness: 2px;
+}
+
+.r-copy-btn[data-copied="true"] {
+  color: var(--relay-accent);
+}
+
+/* The install view's one raised action. */
+.r-copy-btn.r-copy-primary {
+  padding: 7px 13px 6px;
+  border: 2px solid var(--ink);
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+  text-decoration: none;
+  --z: 4px;
+  --object-rgb: var(--accent-fill-rgb);
+  box-shadow: var(--raise);
+  transition:
+    translate 60ms ease-out,
+    box-shadow 60ms ease-out,
+    background-color 60ms ease-out;
+}
+
+.r-copy-btn.r-copy-primary:hover,
+.r-copy-btn.r-copy-primary[data-copied="true"] {
+  background: var(--accent-fill-hover);
+  color: var(--accent-ink);
+  --press: 0.5;
+  translate: var(--press-shift);
+}
+
+.r-copy-btn.r-copy-primary:active {
+  --press: 1;
+  translate: var(--press-shift);
+}
+
+.r-code-card pre {
+  margin: 0;
+  padding: 14px 14px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--ink);
+  -webkit-font-smoothing: none;
+}
+
+.r-install-foot {
+  margin-top: 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  font-size: 16px;
+  color: var(--muted);
+}
+
+/* ---- Responsive ---- */
+@media (max-width: 960px) {
+  .r-code-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .r-specimen-cluster {
+    position: relative;
+    bottom: auto;
+    right: auto;
+    margin-top: 28px;
+  }
+}
+
+@media (max-width: 860px) {
+  .d-head {
+    padding: 16px 5vw;
+    gap: 14px;
+  }
+
+  .d-head .d-nav {
+    display: none;
+  }
+
+  .d-rail {
+    padding: 20px 5vw 28px;
+  }
+
+  .d-rail .d-nav {
+    margin-left: 0;
+    width: 100%;
+    order: 3;
+    gap: 8px 18px;
+  }
+
+  .d-head-controls {
+    margin-left: auto;
+    gap: 10px;
+  }
+
+  .d-search-label {
+    display: none;
+  }
+
+  .d-mobile-trigger {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .r-stage {
+    min-height: 0;
+  }
+
+  .r-stage-inner {
+    padding: 36px 5vw 300px;
+  }
+
+  /* Below the text, never behind it. */
+  .r-mass {
+    top: auto;
+    bottom: 0;
+    right: -10vw;
+    width: 110vw;
+    height: 280px;
+  }
+
+  .r-specimen-cluster {
+    display: none;
+  }
+
+  .r-beat {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  .r-eyes-chat {
+    width: 100%;
+  }
+
+  .r-section {
+    padding: 32px 5vw 48px;
+  }
+
+  .r-eyes {
+    height: 170px;
+  }
+}
