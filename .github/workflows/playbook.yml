@@ -51,6 +51,14 @@ jobs:
         uses: oras-project/setup-oras@v1
 
       - name: Validate & pack playbook/
+        env:
+          # Checks the docs on their own, as the hub will see them. `playbook` accepts any Markdown;
+          # drop this if your docs do not follow SPECial, or name another checker.
+          PLAYBOOK_DOC_CHECK: |
+            cd "$PLAYBOOK_DOCS_ROOT"
+            printf '%s\n' 'version = "0.3"' 'profile = "standard"' 'paths = ["playbook/docs"]' \
+              'code_paths = []' 'ignore = ["**/references/**"]' > special.conf.toml
+            special check
         run: |
           playbook validate playbook
           playbook pack playbook \
