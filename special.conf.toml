@@ -1,4 +1,6 @@
-version = "0.2"
+version = "0.3"
+profile = "standard"
 root = "docs/README"
-paths = ["docs"]
-naming_order = ["lifecycle", "type", "scope"]
+paths = ["docs", "playbook/docs"]
+code_paths = ["src", "tests", "config"]
+ephemeral = ["**/eph/**", "**/EPH-*"]

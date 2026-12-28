@@ -1,10 +1,21 @@
 ---
 scope: L1
-summary: "Every node keeps a full local store and works offline; the hub syncs nodes, orders compare-and-set and hold takes, a node credential's scope bounds everything behind that node, and different sync versions refuse each other. One shipped config file holds every limit."
+summary: "Hub and node roles, sync and its ordering, node credentials, version refusal, retention, and the config file that holds every limit."
 depends:
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
   - docs/state/L1-state#change-log@99097be3e2b3
   - docs/subscriptions/L1-subscriptions#delivery@b3c2ee6a04dd
+code:
+  - src/node.rs
+  - src/link.rs
+  - src/version.rs
+  - src/config.rs
+  - src/store/sync.rs
+  - src/store/retention.rs
+  - config/relay.default.toml
+  - tests/sync.rs
+  - tests/versions.rs
+  - tests/common/mesh.rs
 ---
 
 # Topology

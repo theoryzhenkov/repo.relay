@@ -332,7 +332,7 @@ mod tests {
         store::{Scope, Store, system_clock},
     };
 
-    // spec: docs/subscriptions/L1-subscriptions#where-pattern
+    // @special: docs/subscriptions/L1-subscriptions#conditions where-pattern
     #[test]
     fn the_patterns_of_reads_are_not_kept_and_those_of_watches_are() {
         let dir = tempfile::TempDir::new().unwrap();

@@ -50,25 +50,25 @@ async fn check_revision(revision: &'static str) {
     assert_eq!(waited["_deliveries"][0]["summary"], "second");
 }
 
-// spec: docs/interface/L1-interface#mcp-revisions
+// @special: docs/interface/L1-interface#revisions mcp-revisions
 #[tokio::test]
 async fn revision_2025_03_26_works() {
     check_revision("2025-03-26").await;
 }
 
-// spec: docs/interface/L1-interface#mcp-revisions
+// @special: docs/interface/L1-interface#revisions mcp-revisions
 #[tokio::test]
 async fn revision_2025_06_18_works() {
     check_revision("2025-06-18").await;
 }
 
-// spec: docs/interface/L1-interface#mcp-revisions
+// @special: docs/interface/L1-interface#revisions mcp-revisions
 #[tokio::test]
 async fn revision_2025_11_25_works() {
     check_revision("2025-11-25").await;
 }
 
-// spec: docs/interface/L1-interface#mcp-revisions
+// @special: docs/interface/L1-interface#revisions mcp-revisions
 #[tokio::test]
 async fn unlisted_revisions_are_refused() {
     let node = TestNode::start().await;
@@ -94,7 +94,7 @@ async fn unlisted_revisions_are_refused() {
     assert!(refused.text().await.unwrap().contains("Unsupported"));
 }
 
-// spec: docs/interface/L1-interface#events-revision
+// @special: docs/interface/L1-interface#revisions events-revision
 #[tokio::test]
 async fn events_on_an_earlier_revision_are_an_unavailable_method() {
     let node = TestNode::start().await;
@@ -112,7 +112,7 @@ async fn events_on_an_earlier_revision_are_an_unavailable_method() {
     }
 }
 
-// spec: docs/sessions/L1-sessions#credential-bind
+// @special: docs/sessions/L1-sessions#identity credential-bind
 #[tokio::test]
 async fn joining_without_the_header_names_it_on_every_revision() {
     let node = TestNode::start().await;

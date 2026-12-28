@@ -197,7 +197,7 @@ mod tests {
         Pattern::compile(&[source], &limits()).unwrap()
     }
 
-    // spec: docs/handles/L1-handles#pattern-regex
+    // @special: docs/handles/L1-handles#patterns pattern-regex
     #[test]
     fn a_pattern_matches_whole_strings_only() {
         for (source, yes, no) in [
@@ -220,7 +220,7 @@ mod tests {
         );
     }
 
-    // spec: docs/handles/L1-handles#pattern-regular
+    // @special: docs/handles/L1-handles#patterns pattern-regular
     #[test]
     fn features_beyond_regular_languages_are_rejected() {
         for source in ["(a)\\1", "a(?=b)", "(?<!a)b", "\\bword\\b", "a\\B", "("] {
@@ -228,8 +228,8 @@ mod tests {
         }
     }
 
-    // spec: docs/handles/L1-handles#pattern-size
-    // spec: docs/handles/L1-handles#pattern-complexity
+    // @special: docs/handles/L1-handles#patterns pattern-size
+    // @special: docs/handles/L1-handles#patterns pattern-complexity
     #[test]
     fn long_or_exploding_patterns_are_rejected() {
         let max = limits().pattern_max_bytes;
@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    // spec: docs/handles/L1-handles#pattern-overlap
+    // @special: docs/handles/L1-handles#patterns pattern-overlap
     #[test]
     fn overlap_is_exact_and_gives_an_example_both_match() {
         for (a, b, overlaps) in [
@@ -287,7 +287,7 @@ mod tests {
         assert!(pattern("a").escapes("", &nothing, &limits()).possible());
     }
 
-    // spec: docs/handles/L1-handles#pattern-work
+    // @special: docs/handles/L1-handles#patterns pattern-work
     #[test]
     fn a_comparison_stops_at_the_state_limit() {
         // Coprime cycles: the only shared strings are longer than n * (n - 1).

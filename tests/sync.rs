@@ -50,10 +50,10 @@ fn state_entry(actor: &str, key: &str, value: Value, rev: String) -> Entry {
     }
 }
 
-// spec: docs/topology/L1-topology#hub-forward
-// spec: docs/topology/L1-topology#node-reconnect
-// spec: docs/topology/L1-topology#sync-offline
-// spec: docs/topology/L1-topology#sync-complete
+// @special: docs/topology/L1-topology#hub hub-forward
+// @special: docs/topology/L1-topology#nodes node-reconnect
+// @special: docs/topology/L1-topology#sync sync-offline
+// @special: docs/topology/L1-topology#sync sync-complete
 #[tokio::test(start_paused = true)]
 async fn a_cut_off_node_works_alone_and_catches_up_later() {
     let hub = Mesh::new();
@@ -106,7 +106,7 @@ async fn a_cut_off_node_works_alone_and_catches_up_later() {
     );
 }
 
-// spec: docs/topology/L1-topology#sync-incomplete
+// @special: docs/topology/L1-topology#sync sync-incomplete
 #[tokio::test(start_paused = true)]
 async fn a_node_says_when_it_is_still_catching_up() {
     let hub = Mesh::new();
@@ -135,7 +135,7 @@ async fn a_node_says_when_it_is_still_catching_up() {
     );
 }
 
-// spec: docs/topology/L1-topology#node-reconnect
+// @special: docs/topology/L1-topology#nodes node-reconnect
 #[tokio::test(start_paused = true)]
 async fn retries_slow_down_to_the_configured_pause() {
     let hub = Mesh::new();
@@ -155,8 +155,8 @@ async fn retries_slow_down_to_the_configured_pause() {
     assert!(*pauses.last().unwrap() >= longest);
 }
 
-// spec: docs/topology/L1-topology#hub-order
-// spec: docs/handles/L1-handles#hold-complete
+// @special: docs/topology/L1-topology#hub hub-order
+// @special: docs/handles/L1-handles#holds hold-complete
 #[tokio::test(start_paused = true)]
 async fn of_two_overlapping_takes_at_once_one_sees_the_other() {
     let hub = Mesh::new();
@@ -173,8 +173,8 @@ async fn of_two_overlapping_takes_at_once_one_sees_the_other() {
     }
 }
 
-// spec: docs/topology/L1-topology#hub-order
-// spec: docs/state/L1-state#state-cas
+// @special: docs/topology/L1-topology#hub hub-order
+// @special: docs/state/L1-state#state state-cas
 #[tokio::test(start_paused = true)]
 async fn one_of_two_compare_and_sets_wins() {
     let hub = Mesh::new();
@@ -200,7 +200,7 @@ async fn one_of_two_compare_and_sets_wins() {
     }
 }
 
-// spec: docs/topology/L1-topology#hub-order
+// @special: docs/topology/L1-topology#hub hub-order
 #[tokio::test(start_paused = true)]
 async fn a_compare_and_set_from_a_slow_clock_still_wins() {
     let hub = Mesh::new();
@@ -217,9 +217,9 @@ async fn a_compare_and_set_from_a_slow_clock_still_wins() {
     assert_eq!(written["complete"], true);
 }
 
-// spec: docs/topology/L1-topology#hub-order
-// spec: docs/topology/L1-topology#sync-offline
-// spec: docs/topology/L1-topology#hub-repeat
+// @special: docs/topology/L1-topology#hub hub-order
+// @special: docs/topology/L1-topology#sync sync-offline
+// @special: docs/topology/L1-topology#hub hub-repeat
 #[tokio::test(start_paused = true)]
 async fn a_compare_and_set_whose_answer_is_lost_arrives_later() {
     let hub = Mesh::new();
@@ -233,8 +233,8 @@ async fn a_compare_and_set_whose_answer_is_lost_arrives_later() {
     assert_eq!(a.value("me", "k").await, 1);
 }
 
-// spec: docs/topology/L1-topology#sync-once
-// spec: docs/topology/L1-topology#hub-repeat
+// @special: docs/topology/L1-topology#sync sync-once
+// @special: docs/topology/L1-topology#hub hub-repeat
 #[tokio::test]
 async fn a_repeated_exchange_answers_a_compare_and_set_the_same() {
     let hub = Mesh::new();
@@ -269,8 +269,8 @@ async fn a_repeated_exchange_answers_a_compare_and_set_the_same() {
     );
 }
 
-// spec: docs/topology/L1-topology#sync-skew
-// spec: docs/topology/L1-topology#sync-complete
+// @special: docs/topology/L1-topology#sync sync-skew
+// @special: docs/topology/L1-topology#sync sync-complete
 #[tokio::test(start_paused = true)]
 async fn entries_from_a_fast_clock_wait_until_the_hub_gets_there() {
     let hub = Mesh::new();
@@ -301,8 +301,8 @@ async fn entries_from_a_fast_clock_wait_until_the_hub_gets_there() {
     );
 }
 
-// spec: docs/topology/L1-topology#sync-expired
-// spec: docs/topology/L1-topology#retention-prune
+// @special: docs/topology/L1-topology#sync sync-expired
+// @special: docs/topology/L1-topology#retention retention-prune
 #[tokio::test]
 async fn entries_that_expired_unsent_are_counted_except_current_values() {
     let hub = Mesh::new();
@@ -351,7 +351,7 @@ async fn long_away(hub: &Mesh) -> (Member, Member) {
     (a, b)
 }
 
-// spec: docs/topology/L1-topology#sync-forgotten
+// @special: docs/topology/L1-topology#sync sync-forgotten
 #[tokio::test]
 async fn a_node_away_for_longer_than_the_window_learns_what_ended() {
     let hub = Mesh::new();
@@ -370,7 +370,7 @@ async fn a_node_away_for_longer_than_the_window_learns_what_ended() {
     assert_eq!(b.current(), hub.current());
 }
 
-// spec: docs/topology/L1-topology#sync-forgotten
+// @special: docs/topology/L1-topology#sync sync-forgotten
 #[tokio::test]
 async fn a_new_or_rolled_back_hub_takes_nothing_from_a_node() {
     let hub = Mesh::new();
@@ -425,9 +425,9 @@ async fn a_new_or_rolled_back_hub_takes_nothing_from_a_node() {
     );
 }
 
-// spec: docs/topology/L1-topology#node-scope
-// spec: docs/topology/L1-topology#node-sessions
-// spec: docs/security/L1-security#sec-scope
+// @special: docs/topology/L1-topology#nodes node-scope
+// @special: docs/topology/L1-topology#nodes node-sessions
+// @special: docs/security/L1-security#security sec-scope
 #[tokio::test]
 async fn the_hub_holds_a_node_to_its_recorded_scope() {
     let hub = Mesh::new();
@@ -518,7 +518,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
     assert_eq!(hub.current(), before);
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-fields
+// @special: docs/subscriptions/L1-subscriptions#conditions where-fields
 #[tokio::test]
 async fn the_hub_refuses_a_watch_whose_conditions_it_would_not_take() {
     let hub = Mesh::new();
@@ -569,8 +569,8 @@ fn ask(entry: Entry, expected_rev: &str) -> Option<Cas> {
     })
 }
 
-// spec: docs/topology/L1-topology#hub-cas-scope
-// spec: docs/state/L1-state#state-cas-read
+// @special: docs/topology/L1-topology#hub hub-cas-scope
+// @special: docs/state/L1-state#state state-cas-read
 #[tokio::test]
 async fn a_compare_and_set_tells_a_node_nothing_beyond_its_scope() {
     let hub = Mesh::new();
@@ -610,7 +610,7 @@ async fn a_compare_and_set_tells_a_node_nothing_beyond_its_scope() {
     assert!(!unread.contains(&drop), "{unread}");
 }
 
-// spec: docs/state/L1-state#state-cas-read
+// @special: docs/state/L1-state#state state-cas-read
 #[tokio::test(start_paused = true)]
 async fn a_session_that_cannot_read_a_key_is_not_told_its_revision() {
     let hub = Mesh::new();
@@ -635,7 +635,7 @@ async fn a_session_that_cannot_read_a_key_is_not_told_its_revision() {
     }
 }
 
-// spec: docs/topology/L1-topology#node-id
+// @special: docs/topology/L1-topology#nodes node-id
 #[tokio::test]
 async fn a_node_cannot_use_up_the_revisions_of_another() {
     let hub = Mesh::new();
@@ -702,8 +702,8 @@ async fn a_node_cannot_use_up_the_revisions_of_another() {
     }
 }
 
-// spec: docs/topology/L1-topology#node-id
-// spec: docs/topology/L1-topology#sync-complete
+// @special: docs/topology/L1-topology#nodes node-id
+// @special: docs/topology/L1-topology#sync sync-complete
 #[tokio::test(start_paused = true)]
 async fn a_state_directory_stays_with_its_first_credential() {
     let hub = Mesh::new();
@@ -739,8 +739,8 @@ async fn a_state_directory_stays_with_its_first_credential() {
     );
 }
 
-// spec: docs/topology/L1-topology#node-revoke
-// spec: docs/topology/L1-topology#node-revoke-sessions
+// @special: docs/topology/L1-topology#nodes node-revoke
+// @special: docs/topology/L1-topology#nodes node-revoke-sessions
 #[tokio::test(start_paused = true)]
 async fn a_revoked_node_works_on_alone_and_its_sessions_end_elsewhere() {
     let hub = Mesh::new();
@@ -784,7 +784,7 @@ async fn a_revoked_node_works_on_alone_and_its_sessions_end_elsewhere() {
     assert_eq!(hub.current(), at_hub);
 }
 
-// spec: docs/topology/L1-topology#node-revoke
+// @special: docs/topology/L1-topology#nodes node-revoke
 #[tokio::test(start_paused = true)]
 async fn an_exchange_waiting_at_the_hub_ends_when_its_credential_is_revoked() {
     let hub = Mesh::new();
@@ -808,8 +808,8 @@ async fn an_exchange_waiting_at_the_hub_ends_when_its_credential_is_revoked() {
     assert_eq!(start.elapsed(), Duration::ZERO);
 }
 
-// spec: docs/topology/L1-topology#node-revoke-sessions
-// spec: docs/topology/L1-topology#node-id
+// @special: docs/topology/L1-topology#nodes node-revoke-sessions
+// @special: docs/topology/L1-topology#nodes node-id
 #[tokio::test]
 async fn a_new_credential_does_not_bring_back_a_revoked_node() {
     let hub = Mesh::new();
@@ -854,8 +854,8 @@ async fn a_new_credential_does_not_bring_back_a_revoked_node() {
     assert!(hub.current().len() > after.len());
 }
 
-// spec: docs/topology/L1-topology#node-store
-// spec: docs/topology/L1-topology#hub-forward
+// @special: docs/topology/L1-topology#nodes node-store
+// @special: docs/topology/L1-topology#hub hub-forward
 #[tokio::test]
 async fn secrets_and_queues_stay_at_their_node() {
     let hub = Mesh::new();
@@ -884,8 +884,8 @@ async fn secrets_and_queues_stay_at_their_node() {
     }
 }
 
-// spec: docs/topology/L1-topology#sync-converge
-// spec: docs/messages/L1-messages#result-holders
+// @special: docs/topology/L1-topology#sync sync-converge
+// @special: docs/messages/L1-messages#send-result result-holders
 #[tokio::test]
 async fn a_message_to_a_watcher_on_another_node_is_watched() {
     let hub = Mesh::new();
@@ -909,8 +909,8 @@ async fn a_message_to_a_watcher_on_another_node_is_watched() {
     assert_eq!(watching(b.send("me", "@n", "hello").await), false);
 }
 
-// spec: docs/topology/L1-topology#sync-last-seen
-// spec: docs/topology/L1-topology#retention-prune
+// @special: docs/topology/L1-topology#sync sync-last-seen
+// @special: docs/topology/L1-topology#retention retention-prune
 #[tokio::test]
 async fn a_session_stays_known_everywhere_while_its_node_hears_it() {
     let hub = Mesh::new();
@@ -948,8 +948,8 @@ async fn a_session_stays_known_everywhere_while_its_node_hears_it() {
     assert!(!hub.current().iter().any(|value| value.contains(&session)));
 }
 
-// spec: docs/topology/L1-topology#node-reconnect
-// spec: docs/topology/L1-topology#sync-union
+// @special: docs/topology/L1-topology#nodes node-reconnect
+// @special: docs/topology/L1-topology#sync sync-union
 #[tokio::test]
 async fn a_session_the_hub_forgot_comes_back_with_its_node() {
     let hub = Mesh::new();
@@ -982,8 +982,8 @@ async fn a_session_the_hub_forgot_comes_back_with_its_node() {
     assert_eq!(a.current(), b.current());
 }
 
-// spec: docs/topology/L1-topology#hub-bind
-// spec: docs/topology/L1-topology#node-credential
+// @special: docs/topology/L1-topology#hub hub-bind
+// @special: docs/topology/L1-topology#nodes node-credential
 #[tokio::test]
 async fn the_hub_answers_nobody_without_a_credential_it_issued() {
     let hub = TestHub::start().await;
@@ -1047,8 +1047,8 @@ async fn the_hub_answers_nobody_without_a_credential_it_issued() {
     assert!(error.contains("mint a new one"), "{error}");
 }
 
-// spec: docs/topology/L1-topology#sync-batch
-// spec: docs/topology/L1-topology#node-reconnect
+// @special: docs/topology/L1-topology#sync sync-batch
+// @special: docs/topology/L1-topology#nodes node-reconnect
 #[tokio::test]
 async fn an_entry_larger_than_a_batch_crosses_real_connections() {
     let hub = TestHub::start().await;
@@ -1280,11 +1280,11 @@ async fn history(seed: u64) {
     );
 }
 
-// spec: docs/topology/L1-topology#sync-converge
-// spec: docs/topology/L1-topology#sync-last-write
-// spec: docs/topology/L1-topology#sync-union
-// spec: docs/topology/L1-topology#sync-once
-// spec: docs/topology/L1-topology#hub-order
+// @special: docs/topology/L1-topology#sync sync-converge
+// @special: docs/topology/L1-topology#sync sync-last-write
+// @special: docs/topology/L1-topology#sync sync-union
+// @special: docs/topology/L1-topology#sync sync-once
+// @special: docs/topology/L1-topology#hub hub-order
 #[tokio::test(start_paused = true)]
 async fn generated_histories_converge() {
     // Set RELAY_SEED to repeat a failure, or RELAY_HISTORIES to try more.
@@ -1305,8 +1305,8 @@ async fn generated_histories_converge() {
     }
 }
 
-// spec: docs/state/L1-state#refs-sync
-// spec: docs/state/L1-state#meta-opaque
+// @special: docs/state/L1-state#changes refs-sync
+// @special: docs/state/L1-state#metadata meta-opaque
 #[tokio::test(start_paused = true)]
 async fn refs_and_meta_reach_nodes_that_cannot_see_what_is_referred_to() {
     let hub = Mesh::new();

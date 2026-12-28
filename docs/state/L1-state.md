@@ -1,9 +1,16 @@
 ---
 scope: L1
-summary: "State keys with revisions and compare-and-set, and the change log every write goes through: one id, checked refs, client metadata, actor, and the writer's delivery cursor on every change."
+summary: "State keys with revisions and compare-and-set, and the change log every write goes through: ids, refs, metadata, and actor."
 depends:
   - docs/sessions/L1-sessions#identity@67c37dc73aa6
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
+code:
+  - src/store/mod.rs
+  - src/store/state.rs
+  - src/store/schema.sql
+  - src/rev.rs
+  - tests/state.rs
+  - tests/revisions.rs
 ---
 
 # State and the change log

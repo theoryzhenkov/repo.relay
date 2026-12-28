@@ -3,9 +3,9 @@ mod common;
 use common::TestNode;
 use serde_json::json;
 
-// spec: docs/interface/L1-interface#events-delivery
-// spec: docs/interface/L1-interface#events-small
-// spec: docs/subscriptions/L1-subscriptions#queue-payload
+// @special: docs/interface/L1-interface#events events-delivery
+// @special: docs/interface/L1-interface#events events-small
+// @special: docs/subscriptions/L1-subscriptions#delivery queue-payload
 #[tokio::test]
 async fn a_watched_message_is_pushed_without_its_body() {
     let node = TestNode::start().await;
@@ -49,7 +49,7 @@ async fn a_watched_message_is_pushed_without_its_body() {
     assert_eq!(next.get("_deliveries"), None, "{next}");
 }
 
-// spec: docs/interface/L1-interface#events-not-joined
+// @special: docs/interface/L1-interface#events events-not-joined
 #[tokio::test]
 async fn events_before_join_fail_with_a_distinct_error() {
     let node = TestNode::start().await;

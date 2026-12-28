@@ -3,8 +3,8 @@ mod common;
 use common::mesh::{DAY, Mesh};
 use serde_json::{Value, json};
 
-// spec: docs/state/L1-state#state-rev
-// spec: docs/state/L1-state#state-delete
+// @special: docs/state/L1-state#state state-rev
+// @special: docs/state/L1-state#state state-delete
 #[tokio::test]
 async fn a_value_carries_the_revision_of_the_write_that_made_it() {
     let mesh = Mesh::new();
@@ -30,7 +30,7 @@ async fn a_value_carries_the_revision_of_the_write_that_made_it() {
     assert_eq!(log[0]["rev"], deleted["id"]);
 }
 
-// spec: docs/state/L1-state#state-cas
+// @special: docs/state/L1-state#state state-cas
 #[tokio::test]
 async fn a_conditional_write_changes_nothing_unless_the_revision_matches() {
     let mesh = Mesh::new();
@@ -56,7 +56,7 @@ async fn a_conditional_write_changes_nothing_unless_the_revision_matches() {
     mesh.ok("milo", "state_set", write(4, "")).await;
 }
 
-// spec: docs/state/L1-state#state-summary
+// @special: docs/state/L1-state#state state-summary
 #[tokio::test]
 async fn a_state_write_needs_a_one_line_summary_within_the_limit() {
     let mesh = Mesh::new();
@@ -81,9 +81,9 @@ async fn a_state_write_needs_a_one_line_summary_within_the_limit() {
     assert!(error.contains("limits.summary_bytes is 200"), "{error}");
 }
 
-// spec: docs/state/L1-state#log-every-write
-// spec: docs/state/L1-state#log-pos
-// spec: docs/state/L1-state#log-fields
+// @special: docs/state/L1-state#change-log log-every-write
+// @special: docs/state/L1-state#change-log log-pos
+// @special: docs/state/L1-state#change-log log-fields
 #[tokio::test]
 async fn every_kind_of_write_appends_one_numbered_entry() {
     let mesh = Mesh::new();
@@ -122,8 +122,8 @@ async fn every_kind_of_write_appends_one_numbered_entry() {
     assert!(log.is_sorted_by_key(|entry| entry["rev"].as_str().unwrap().to_owned()));
 }
 
-// spec: docs/state/L1-state#change-id
-// spec: docs/state/L1-state#change-fields
+// @special: docs/state/L1-state#changes change-id
+// @special: docs/state/L1-state#changes change-fields
 #[tokio::test]
 async fn every_change_is_read_back_with_the_same_fields() {
     let mesh = Mesh::new();
@@ -169,7 +169,7 @@ async fn every_change_is_read_back_with_the_same_fields() {
     assert_ne!(log[2]["rev"], log[3]["rev"]);
 }
 
-// spec: docs/state/L1-state#change-set-by-relay
+// @special: docs/state/L1-state#changes change-set-by-relay
 #[tokio::test]
 async fn a_request_cannot_set_what_relay_sets() {
     let mesh = Mesh::new();
@@ -189,8 +189,8 @@ async fn a_request_cannot_set_what_relay_sets() {
     }
 }
 
-// spec: docs/state/L1-state#refs-optional
-// spec: docs/state/L1-state#refs-checked
+// @special: docs/state/L1-state#changes refs-optional
+// @special: docs/state/L1-state#changes refs-checked
 #[tokio::test]
 async fn refs_name_only_changes_the_session_can_see() {
     let mesh = Mesh::new();
@@ -226,7 +226,7 @@ async fn refs_name_only_changes_the_session_can_see() {
     assert_eq!(mesh.head(), start);
 }
 
-// spec: docs/state/L1-state#refs-checked
+// @special: docs/state/L1-state#changes refs-checked
 #[tokio::test]
 async fn a_current_value_can_be_referred_to_after_its_log_entry_is_pruned() {
     let mesh = Mesh::new();
@@ -241,7 +241,7 @@ async fn a_current_value_can_be_referred_to_after_its_log_entry_is_pruned() {
     mesh.refused("nora", "state_set", write(&replaced)).await;
 }
 
-// spec: docs/state/L1-state#refs-no-routing
+// @special: docs/state/L1-state#changes refs-no-routing
 #[tokio::test]
 async fn a_ref_brings_nobody_into_the_conversation() {
     let mesh = Mesh::new();
@@ -258,9 +258,9 @@ async fn a_ref_brings_nobody_into_the_conversation() {
     assert!(mesh.deliveries("nora").await.is_empty());
 }
 
-// spec: docs/state/L1-state#meta-where
-// spec: docs/state/L1-state#meta-separate
-// spec: docs/sessions/L1-sessions#join-meta
+// @special: docs/state/L1-state#metadata meta-where
+// @special: docs/state/L1-state#metadata meta-separate
+// @special: docs/sessions/L1-sessions#joining join-meta
 #[tokio::test]
 async fn meta_belongs_to_what_it_was_given_with() {
     let mesh = Mesh::new();
@@ -305,7 +305,7 @@ async fn meta_belongs_to_what_it_was_given_with() {
     mesh.refused("nora", "state_set", nested).await;
 }
 
-// spec: docs/state/L1-state#log-seen
+// @special: docs/state/L1-state#change-log log-seen
 #[tokio::test]
 async fn an_entry_records_what_its_actor_had_been_handed() {
     let mesh = Mesh::new();

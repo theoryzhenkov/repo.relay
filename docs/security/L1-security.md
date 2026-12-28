@@ -7,9 +7,14 @@ depends:
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
   - docs/topology/L1-topology#nodes@eef02187c5ee
   - docs/jobs/L1-jobs#run@8f7cf87d4550
+code:
+  - src/node.rs
+  - src/store/tokens.rs
+  - src/store/sessions.rs
+  - tests/permissions.rs
 ---
 
-# Security
+# Security {#security}
 
 relay must not give a session any capability, authority, or reach it did not already have, beyond the reach the operator chose by joining machines to one mesh. On one machine under one OS user, agents can already influence each other through files and orchestrator CLIs, so relay does not pretend to draw boundaries there. What it guards against is amplification: becoming the path by which an agent escapes its sandbox, speaks as someone else, borrows the user's authority, or reaches further than its token allows.
 

@@ -138,7 +138,7 @@ fn address_of(url: &str) -> String {
     url.strip_prefix("http://").unwrap().to_owned()
 }
 
-// spec: docs/topology/L1-topology#version-equal
+// @special: docs/topology/L1-topology#versions version-equal
 #[tokio::test]
 async fn equal_versions_exchange_and_say_nothing() {
     let (logs, _guard) = Logs::capture();
@@ -152,12 +152,12 @@ async fn equal_versions_exchange_and_say_nothing() {
     assert!(logs.at_node().is_empty() && logs.at_hub().is_empty());
 }
 
-// spec: docs/topology/L1-topology#version-equal
-// spec: docs/topology/L1-topology#version-first
-// spec: docs/topology/L1-topology#version-refusal
-// spec: docs/topology/L1-topology#version-alone
-// spec: docs/topology/L1-topology#sync-complete
-// spec: docs/topology/L1-topology#sync-incomplete
+// @special: docs/topology/L1-topology#versions version-equal
+// @special: docs/topology/L1-topology#versions version-first
+// @special: docs/topology/L1-topology#versions version-refusal
+// @special: docs/topology/L1-topology#versions version-alone
+// @special: docs/topology/L1-topology#sync sync-complete
+// @special: docs/topology/L1-topology#sync sync-incomplete
 #[tokio::test]
 async fn a_hub_of_another_sync_version_is_refused_until_it_is_replaced() {
     for (sync, behind) in [(SYNC_VERSION + 1, "this node"), (1, "the hub")] {
@@ -197,9 +197,9 @@ async fn a_hub_of_another_sync_version_is_refused_until_it_is_replaced() {
     }
 }
 
-// spec: docs/topology/L1-topology#version-first
-// spec: docs/topology/L1-topology#version-refusal
-// spec: docs/topology/L1-topology#version-alone
+// @special: docs/topology/L1-topology#versions version-first
+// @special: docs/topology/L1-topology#versions version-refusal
+// @special: docs/topology/L1-topology#versions version-alone
 #[tokio::test]
 async fn a_node_of_another_sync_version_is_refused_until_it_is_replaced() {
     for (sync, behind) in [(SYNC_VERSION + 1, "the hub"), (1, "this node")] {
@@ -260,8 +260,8 @@ fn header(response: &reqwest::Response, name: &str) -> String {
     value.map_or_else(String::new, |value| value.to_str().unwrap().to_owned())
 }
 
-// spec: docs/topology/L1-topology#version-first
-// spec: docs/topology/L1-topology#version-refusal
+// @special: docs/topology/L1-topology#versions version-first
+// @special: docs/topology/L1-topology#versions version-refusal
 #[tokio::test]
 async fn the_hub_checks_the_version_before_the_entries_and_logs_each_node_once() {
     let (logs, _guard) = Logs::capture();
@@ -323,8 +323,8 @@ async fn the_hub_checks_the_version_before_the_entries_and_logs_each_node_once()
     assert_eq!(logs.at_hub().len(), 5);
 }
 
-// spec: docs/topology/L1-topology#version-old-node
-// spec: docs/topology/L1-topology#version-first
+// @special: docs/topology/L1-topology#versions version-old-node
+// @special: docs/topology/L1-topology#versions version-first
 #[tokio::test]
 async fn a_v03_exchange_is_answered_with_an_error_it_logs_and_stores_nothing() {
     let (logs, _guard) = Logs::capture();
@@ -363,8 +363,8 @@ async fn a_v03_exchange_is_answered_with_an_error_it_logs_and_stores_nothing() {
     assert!(logs.at_hub()[0].contains("0.3 or older"));
 }
 
-// spec: docs/topology/L1-topology#version-old-node
-// spec: docs/topology/L1-topology#version-refusal
+// @special: docs/topology/L1-topology#versions version-old-node
+// @special: docs/topology/L1-topology#versions version-refusal
 #[tokio::test]
 async fn a_v03_node_the_hub_does_not_know_is_told_of_the_versions_too() {
     let (logs, _guard) = Logs::capture();
@@ -403,7 +403,7 @@ async fn a_v03_node_the_hub_does_not_know_is_told_of_the_versions_too() {
     assert_eq!(named.len(), 1, "{named:?}");
 }
 
-// spec: docs/topology/L1-topology#version-old-node
+// @special: docs/topology/L1-topology#versions version-old-node
 #[tokio::test]
 async fn a_stranger_on_the_old_path_is_answered_without_its_whole_body_being_read() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -466,9 +466,9 @@ impl Stub {
     }
 }
 
-// spec: docs/topology/L1-topology#version-first
-// spec: docs/topology/L1-topology#version-refusal
-// spec: docs/topology/L1-topology#version-alone
+// @special: docs/topology/L1-topology#versions version-first
+// @special: docs/topology/L1-topology#versions version-refusal
+// @special: docs/topology/L1-topology#versions version-alone
 #[tokio::test]
 async fn a_hub_without_the_path_is_v03_and_nothing_is_sent_to_it() {
     for status in [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED] {
@@ -505,7 +505,7 @@ async fn a_hub_without_the_path_is_v03_and_nothing_is_sent_to_it() {
     }
 }
 
-// spec: docs/topology/L1-topology#version-refusal
+// @special: docs/topology/L1-topology#versions version-refusal
 #[tokio::test]
 async fn no_other_failure_passes_for_an_old_hub() {
     for status in [
@@ -529,7 +529,7 @@ async fn no_other_failure_passes_for_an_old_hub() {
     }
 }
 
-// spec: docs/topology/L1-topology#version-first
+// @special: docs/topology/L1-topology#versions version-first
 #[tokio::test]
 async fn a_node_stores_nothing_from_a_hub_that_changed_after_greeting() {
     let (logs, _guard) = Logs::capture();
@@ -560,7 +560,7 @@ async fn a_node_stores_nothing_from_a_hub_that_changed_after_greeting() {
     assert_eq!(logs.at_node().len(), 1, "{:?}", logs.at_node());
 }
 
-// spec: docs/interface/L1-interface#cli-version
+// @special: docs/interface/L1-interface#cli cli-version
 #[tokio::test]
 async fn every_response_of_a_node_and_a_hub_names_the_release() {
     let hub = TestHub::start().await;
@@ -624,7 +624,7 @@ fn relay(url: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
-// spec: docs/interface/L1-interface#cli-version
+// @special: docs/interface/L1-interface#cli cli-version
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_warns_once_about_a_node_of_another_release_and_carries_on() {
     let same = relay(&stub_node(Some(RELEASE)).await.url, &["state", "get", "k"]);

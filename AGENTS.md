@@ -28,5 +28,5 @@
 
 - Use `jj` for version control.
 - Use `just` for common tasks (`just test`, `just lint`, `just fmt`). `just dev-node` and `just dev-mesh` run servers with their own state and ports; do not test against the node on port 7421.
-- Documentation follows SPECial (`special.conf.toml`). A test names the assertion it covers in a comment above it: `// spec: docs/<area>/L1-<area>#<assertion-id>`.
+- Documentation follows SPECial (`special.conf.toml`). A test links to the section it covers, followed by the assertion ID, in a comment above it: `// @special: docs/<area>/L1-<area>#<section> <assertion-id>`.
 - Commands in the README are meant to run as written.

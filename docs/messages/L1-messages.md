@@ -1,11 +1,14 @@
 ---
 scope: L1
-summary: "Messages posted to handles: durable inboxes, conversations linked by refs, sender fixed by credential, no priority, and a truthful per-target send result."
+summary: "Messages posted to handles: durable inboxes, conversations linked by refs, and the per-target send result."
 depends:
   - docs/handles/L1-handles#handles@2452372043cc
   - docs/handles/L1-handles#patterns@f17da799af36
   - docs/subscriptions/L1-subscriptions#watches@1ca11a916270
   - docs/state/L1-state#changes@bd7f8c978a87
+code:
+  - src/store/messages.rs
+  - tests/messages.rs
 ---
 
 # Messages

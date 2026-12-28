@@ -157,7 +157,7 @@ mod tests {
             .collect()
     }
 
-    // spec: docs/jobs/L1-jobs#run-prune
+    // @special: docs/jobs/L1-jobs#run run-prune
     #[test]
     fn jobs_go_by_age_and_then_the_oldest_until_the_rest_fit() {
         let jobs = || {
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(deleted(jobs(), 0).len(), 5);
     }
 
-    // spec: docs/jobs/L1-jobs#run-prune-running
+    // @special: docs/jobs/L1-jobs#run run-prune-running
     #[test]
     fn running_jobs_neither_count_nor_go_and_the_one_just_ended_stays() {
         let jobs = vec![
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(deleted(alone, 0), []);
     }
 
-    // spec: docs/jobs/L1-jobs#run-prune-running
+    // @special: docs/jobs/L1-jobs#run run-prune-running
     #[test]
     fn a_job_from_an_earlier_boot_goes_by_age_only() {
         let jobs = vec![
@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(deleted(jobs, 10), named(&[("ancient", Why::Age)]));
     }
 
-    // spec: docs/jobs/L1-jobs#run-prune-running
+    // @special: docs/jobs/L1-jobs#run run-prune-running
     #[test]
     fn a_running_job_is_finished_only_if_its_wrapper_is_certainly_gone() {
         let boot = process::boot().unwrap();

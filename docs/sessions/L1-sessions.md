@@ -1,8 +1,13 @@
 ---
 scope: L1
-summary: "Sessions: opt-in join, identity only from session credentials, resume after restarts, and mesh and scoped tokens with regex scopes."
+summary: "Joining, identity from session credentials, resuming after restarts, and mesh and scoped tokens."
 depends:
   - docs/L0-relay#boundary@c9445b3b6e5b
+code:
+  - src/store/sessions.rs
+  - src/store/tokens.rs
+  - tests/sessions.rs
+  - tests/permissions.rs
 ---
 
 # Sessions

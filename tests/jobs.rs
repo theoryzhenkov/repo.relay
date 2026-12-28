@@ -167,11 +167,11 @@ fn kill(signal: &str, target: &str) {
     assert!(status.success());
 }
 
-// spec: docs/jobs/L1-jobs#run-child
-// spec: docs/jobs/L1-jobs#run-direct
-// spec: docs/jobs/L1-jobs#run-publish
-// spec: docs/jobs/L1-jobs#run-foreground
-// spec: docs/jobs/L1-jobs#job-fields
+// @special: docs/jobs/L1-jobs#run run-child
+// @special: docs/jobs/L1-jobs#run run-direct
+// @special: docs/jobs/L1-jobs#run run-publish
+// @special: docs/jobs/L1-jobs#run run-foreground
+// @special: docs/jobs/L1-jobs#value job-fields
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_behaves_as_if_run_directly_and_is_published() {
     let node = TestNode::start().await;
@@ -214,8 +214,8 @@ async fn a_command_behaves_as_if_run_directly_and_is_published() {
     assert_eq!(waited["timed_out"], true, "{waited}");
 }
 
-// spec: docs/jobs/L1-jobs#run-direct
-// spec: docs/jobs/L1-jobs#job-status
+// @special: docs/jobs/L1-jobs#run run-direct
+// @special: docs/jobs/L1-jobs#value job-status
 #[tokio::test(flavor = "multi_thread")]
 async fn signals_reach_the_command_and_its_end_by_one_reaches_the_caller() {
     let node = TestNode::start().await;
@@ -241,8 +241,8 @@ async fn signals_reach_the_command_and_its_end_by_one_reaches_the_caller() {
     assert_eq!(missing.unwrap().status.code(), Some(127));
 }
 
-// spec: docs/jobs/L1-jobs#run-direct
-// spec: docs/jobs/L1-jobs#run-no-delay
+// @special: docs/jobs/L1-jobs#run run-direct
+// @special: docs/jobs/L1-jobs#run run-no-delay
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stuck_node_delays_neither_a_flood_of_output_nor_the_exit() {
     let node = TestNode::start().await;
@@ -261,8 +261,8 @@ async fn a_stuck_node_delays_neither_a_flood_of_output_nor_the_exit() {
     assert_eq!(text(&output.stderr), "");
 }
 
-// spec: docs/jobs/L1-jobs#run-publish
-// spec: docs/jobs/L1-jobs#job-status
+// @special: docs/jobs/L1-jobs#run run-publish
+// @special: docs/jobs/L1-jobs#value job-status
 #[tokio::test(flavor = "multi_thread")]
 async fn output_faster_than_publishing_is_published_as_its_tail() {
     let node = TestNode::start().await;
@@ -282,7 +282,7 @@ async fn output_faster_than_publishing_is_published_as_its_tail() {
     kill("-TERM", nora.file("pid").unwrap().trim());
 }
 
-// spec: docs/jobs/L1-jobs#run-outlive
+// @special: docs/jobs/L1-jobs#run run-outlive
 #[tokio::test(flavor = "multi_thread")]
 async fn a_child_outliving_the_command_neither_delays_it_nor_loses_its_output() {
     let node = TestNode::start().await;
@@ -297,7 +297,7 @@ async fn a_child_outliving_the_command_neither_delays_it_nor_loses_its_output() 
     eventually(async || nora.file("ok")).await;
 }
 
-// spec: docs/jobs/L1-jobs#run-direct
+// @special: docs/jobs/L1-jobs#run run-direct
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reader_that_stops_reading_ends_the_command() {
     let node = TestNode::start().await;
@@ -308,7 +308,7 @@ async fn a_reader_that_stops_reading_ends_the_command() {
     assert_eq!(run.wait().unwrap().signal(), Some(13));
 }
 
-// spec: docs/jobs/L1-jobs#run-direct
+// @special: docs/jobs/L1-jobs#run run-direct
 #[tokio::test(flavor = "multi_thread")]
 async fn streams_stay_apart_or_in_order_like_the_callers() {
     let node = TestNode::start().await;
@@ -338,8 +338,8 @@ async fn streams_stay_apart_or_in_order_like_the_callers() {
     assert_eq!((stdout.as_str(), stderr.as_str()), ("out\n", "err\n"));
 }
 
-// spec: docs/jobs/L1-jobs#run-terminal
-// spec: docs/jobs/L1-jobs#run-foreground
+// @special: docs/jobs/L1-jobs#run run-terminal
+// @special: docs/jobs/L1-jobs#run run-foreground
 #[tokio::test(flavor = "multi_thread")]
 async fn a_terminal_goes_to_the_command_untouched() {
     let node = TestNode::start().await;
@@ -387,8 +387,8 @@ async fn a_terminal_goes_to_the_command_untouched() {
     assert_eq!(nora.job("exited").await["output"], "");
 }
 
-// spec: docs/jobs/L1-jobs#run-bg
-// spec: docs/interface/L1-interface#channel-cli
+// @special: docs/jobs/L1-jobs#run run-bg
+// @special: docs/interface/L1-interface#channels channel-cli
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_of_a_background_job_reaches_a_waiting_session() {
     let node = TestNode::start().await;
@@ -438,7 +438,7 @@ async fn the_end_of_a_background_job_reaches_a_waiting_session() {
     }
 }
 
-// spec: docs/jobs/L1-jobs#run-bg
+// @special: docs/jobs/L1-jobs#run run-bg
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_job_survives_its_shell_being_killed() {
     let node = TestNode::start().await;
@@ -464,7 +464,7 @@ async fn a_background_job_survives_its_shell_being_killed() {
     assert_eq!(nora.job("exited").await["exit_code"], 0);
 }
 
-// spec: docs/jobs/L1-jobs#run-kill
+// @special: docs/jobs/L1-jobs#run run-kill
 #[tokio::test(flavor = "multi_thread")]
 async fn kill_ends_the_whole_group_even_what_ignores_sigterm() {
     let node = TestNode::start().await;
@@ -485,9 +485,9 @@ async fn kill_ends_the_whole_group_even_what_ignores_sigterm() {
     assert!(text(&again.stderr).contains("already ended"), "{again:?}");
 }
 
-// spec: docs/jobs/L1-jobs#run-kill
-// spec: docs/jobs/L1-jobs#run-kill-refuse
-// spec: docs/jobs/L1-jobs#jobs-list
+// @special: docs/jobs/L1-jobs#run run-kill
+// @special: docs/jobs/L1-jobs#run run-kill-refuse
+// @special: docs/jobs/L1-jobs#value jobs-list
 #[tokio::test(flavor = "multi_thread")]
 async fn kill_refuses_every_process_it_cannot_be_sure_of() {
     let node = TestNode::start().await;
@@ -554,7 +554,7 @@ async fn kill_refuses_every_process_it_cannot_be_sure_of() {
     assert!(killed.success());
 }
 
-// spec: docs/jobs/L1-jobs#run-fail-open
+// @special: docs/jobs/L1-jobs#run run-fail-open
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unpublishable_job_runs_with_one_warning() {
     let node = TestNode::start().await;
@@ -599,8 +599,8 @@ async fn an_unpublishable_job_runs_with_one_warning() {
     drop(stopped);
 }
 
-// spec: docs/jobs/L1-jobs#run-fail-open
-// spec: docs/jobs/L1-jobs#run-bg
+// @special: docs/jobs/L1-jobs#run run-fail-open
+// @special: docs/jobs/L1-jobs#run run-bg
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_comes_back_gets_the_job_and_its_end() {
     let node = TestNode::start().await;
@@ -695,8 +695,8 @@ async fn left(agent: &Agent, expected: &[&str]) {
     }
 }
 
-// spec: docs/jobs/L1-jobs#run-prune
-// spec: docs/jobs/L1-jobs#run-prune-running
+// @special: docs/jobs/L1-jobs#run run-prune
+// @special: docs/jobs/L1-jobs#run run-prune-running
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ending_job_deletes_old_finished_jobs_of_every_session() {
     let node = TestNode::start().await;
@@ -726,7 +726,7 @@ async fn an_ending_job_deletes_old_finished_jobs_of_every_session() {
     left(&nora, &["container", "far", "odd", "young", &just]).await;
 }
 
-// spec: docs/jobs/L1-jobs#run-prune
+// @special: docs/jobs/L1-jobs#run run-prune
 #[tokio::test(flavor = "multi_thread")]
 async fn the_oldest_finished_jobs_go_until_the_rest_fit() {
     let node = TestNode::start().await;
@@ -742,8 +742,8 @@ async fn the_oldest_finished_jobs_go_until_the_rest_fit() {
     left(&nora, &["running", "second", "third", &just]).await;
 }
 
-// spec: docs/jobs/L1-jobs#run-prune
-// spec: docs/jobs/L1-jobs#run-prune-quiet
+// @special: docs/jobs/L1-jobs#run run-prune
+// @special: docs/jobs/L1-jobs#run run-prune-quiet
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_the_session_cannot_delete_neither_counts_nor_is_reported() {
     let node = TestNode::start().await;
@@ -800,7 +800,7 @@ async fn stalling(node: &str) -> (String, Arc<AtomicUsize>) {
     (url, stalled)
 }
 
-// spec: docs/jobs/L1-jobs#run-prune-quiet
+// @special: docs/jobs/L1-jobs#run run-prune-quiet
 #[tokio::test(flavor = "multi_thread")]
 async fn cleaning_up_delays_neither_the_command_nor_the_message_to_its_owner() {
     let node = TestNode::start().await;

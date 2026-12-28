@@ -1,9 +1,13 @@
 ---
 scope: L1
-summary: "Handles and holds: any string is an address; a hold is a regex pattern with a required context; every take succeeds and returns its neighbours, and the taker coordinates."
+summary: "Handles and holds: string addresses, regex patterns, required hold contexts, and how a take always succeeds and returns its neighbours."
 depends:
   - docs/sessions/L1-sessions#joining@d50e0b22eb13
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
+code:
+  - src/pattern.rs
+  - src/store/holds.rs
+  - tests/holds.rs
 ---
 
 # Handles

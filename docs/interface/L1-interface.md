@@ -6,6 +6,11 @@ depends:
   - docs/subscriptions/L1-subscriptions#watches@1ca11a916270
   - docs/subscriptions/L1-subscriptions#delivery@b3c2ee6a04dd
   - docs/jobs/L1-jobs#run@8f7cf87d4550
+code:
+  - src/mcp.rs
+  - src/cli.rs
+  - src/cli/**
+  - tests/interface.rs
 ---
 
 # Interface

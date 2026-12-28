@@ -1,9 +1,15 @@
 ---
 scope: L1
-summary: "relay run: a CLI wrapper that runs commands inside the harness shell, publishes job state as ordinary state, detaches with --bg, fails open when the node is unreachable, and deletes old finished jobs."
+summary: "relay run: running a command in the caller's shell, publishing job state, detaching with --bg, failing open, and pruning finished jobs."
 depends:
   - docs/sessions/L1-sessions#identity@67c37dc73aa6
   - docs/subscriptions/L1-subscriptions#watches@1ca11a916270
+code:
+  - src/cli/run.rs
+  - src/cli/process.rs
+  - src/cli/publish.rs
+  - src/cli/prune.rs
+  - tests/jobs.rs
 ---
 
 # Jobs

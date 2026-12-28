@@ -98,9 +98,9 @@ async fn mint(url: &str, dir: &Path) -> String {
     minted["credential"].as_str().unwrap().to_owned()
 }
 
-// spec: docs/topology/L1-topology#version-first
-// spec: docs/topology/L1-topology#version-refusal
-// spec: docs/topology/L1-topology#version-alone
+// @special: docs/topology/L1-topology#versions version-first
+// @special: docs/topology/L1-topology#versions version-refusal
+// @special: docs/topology/L1-topology#versions version-alone
 #[ignore = "needs RELAY_V03"]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_with_a_v03_hub_works_alone_until_the_hub_is_updated() {
@@ -155,10 +155,10 @@ async fn a_node_with_a_v03_hub_works_alone_until_the_hub_is_updated() {
     .await;
 }
 
-// spec: docs/topology/L1-topology#version-old-node
-// spec: docs/topology/L1-topology#version-first
-// spec: docs/topology/L1-topology#version-alone
-// spec: docs/interface/L1-interface#cli-version
+// @special: docs/topology/L1-topology#versions version-old-node
+// @special: docs/topology/L1-topology#versions version-first
+// @special: docs/topology/L1-topology#versions version-alone
+// @special: docs/interface/L1-interface#cli cli-version
 #[ignore = "needs RELAY_V03"]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_v03_node_logs_the_refusal_and_comes_back_once_updated() {
@@ -228,7 +228,7 @@ async fn a_v03_node_logs_the_refusal_and_comes_back_once_updated() {
     .await;
 }
 
-// spec: docs/topology/L1-topology#version-old-node
+// @special: docs/topology/L1-topology#versions version-old-node
 #[ignore = "needs RELAY_V03"]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_v03_node_the_hub_does_not_know_logs_the_mismatch() {

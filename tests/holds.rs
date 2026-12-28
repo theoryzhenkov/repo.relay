@@ -3,7 +3,7 @@ mod common;
 use common::mesh::{DAY, Mesh};
 use serde_json::json;
 
-// spec: docs/handles/L1-handles#handle-string
+// @special: docs/handles/L1-handles#handles handle-string
 #[tokio::test]
 async fn a_handle_is_any_string_up_to_the_limit() {
     let mesh = Mesh::new();
@@ -16,7 +16,7 @@ async fn a_handle_is_any_string_up_to_the_limit() {
     assert!(error.contains("limits.handle_bytes"), "{error}");
 }
 
-// spec: docs/handles/L1-handles#handle-implicit
+// @special: docs/handles/L1-handles#handles handle-implicit
 #[tokio::test]
 async fn a_handle_nobody_ever_held_receives_messages() {
     let mesh = Mesh::new();
@@ -29,7 +29,7 @@ async fn a_handle_nobody_ever_held_receives_messages() {
     assert_eq!(inbox["messages"][0]["content"], "for later");
 }
 
-// spec: docs/handles/L1-handles#handle-session
+// @special: docs/handles/L1-handles#handles handle-session
 #[tokio::test]
 async fn a_session_holds_its_own_handle_until_it_ends() {
     let mesh = Mesh::new();
@@ -51,7 +51,7 @@ async fn a_session_holds_its_own_handle_until_it_ends() {
     assert_eq!(sent["targets"][0]["holders"], json!([]));
 }
 
-// spec: docs/handles/L1-handles#hold-context
+// @special: docs/handles/L1-handles#holds hold-context
 #[tokio::test]
 async fn a_hold_needs_a_context_within_the_limit() {
     let mesh = Mesh::new();
@@ -69,9 +69,9 @@ async fn a_hold_needs_a_context_within_the_limit() {
     mesh.refused("milo", "hold_set", missing).await;
 }
 
-// spec: docs/handles/L1-handles#hold-take
-// spec: docs/handles/L1-handles#hold-neighbours
-// spec: docs/handles/L1-handles#hold-complete
+// @special: docs/handles/L1-handles#holds hold-take
+// @special: docs/handles/L1-handles#holds hold-neighbours
+// @special: docs/handles/L1-handles#holds hold-complete
 #[tokio::test]
 async fn a_take_succeeds_and_returns_who_overlaps() {
     let mesh = Mesh::new();
@@ -111,7 +111,7 @@ async fn a_take_succeeds_and_returns_who_overlaps() {
     assert_eq!(free["neighbours"], json!([]));
 }
 
-// spec: docs/handles/L1-handles#pattern-work
+// @special: docs/handles/L1-handles#patterns pattern-work
 #[tokio::test]
 async fn an_overlap_too_costly_to_settle_is_reported_as_undecided() {
     let mesh = Mesh::new();
@@ -125,7 +125,7 @@ async fn an_overlap_too_costly_to_settle_is_reported_as_undecided() {
     assert_eq!(hold.get("example"), None);
 }
 
-// spec: docs/handles/L1-handles#hold-neighbours
+// @special: docs/handles/L1-handles#holds hold-neighbours
 #[tokio::test]
 async fn an_example_longer_than_a_handle_is_left_out() {
     let mesh = Mesh::new();
@@ -140,7 +140,7 @@ async fn an_example_longer_than_a_handle_is_left_out() {
     }
 }
 
-// spec: docs/handles/L1-handles#hold-retake
+// @special: docs/handles/L1-handles#holds hold-retake
 #[tokio::test]
 async fn taking_again_replaces_the_context_and_checks_again() {
     let mesh = Mesh::new();
@@ -164,8 +164,8 @@ async fn taking_again_replaces_the_context_and_checks_again() {
     assert_eq!(holds["holds"][0]["context"], "second");
 }
 
-// spec: docs/handles/L1-handles#hold-no-notify
-// spec: docs/handles/L1-handles#hold-no-watch
+// @special: docs/handles/L1-handles#holds hold-no-notify
+// @special: docs/handles/L1-handles#holds hold-no-watch
 #[tokio::test]
 async fn a_take_tells_nobody_and_watches_nothing() {
     let mesh = Mesh::new();
@@ -181,7 +181,7 @@ async fn a_take_tells_nobody_and_watches_nothing() {
     assert_eq!(watches["watches"], json!([]));
 }
 
-// spec: docs/handles/L1-handles#hold-release
+// @special: docs/handles/L1-handles#holds hold-release
 #[tokio::test]
 async fn a_release_ends_the_callers_overlapping_holds_only() {
     let mesh = Mesh::new();
@@ -207,7 +207,7 @@ async fn a_release_ends_the_callers_overlapping_holds_only() {
     assert_eq!(left["holds"].as_array().unwrap().len(), 2);
 }
 
-// spec: docs/handles/L1-handles#hold-break
+// @special: docs/handles/L1-handles#holds hold-break
 #[tokio::test]
 async fn breaking_ends_the_named_hold_and_returns_its_context() {
     let mesh = Mesh::new();
@@ -233,7 +233,7 @@ async fn breaking_ends_the_named_hold_and_returns_its_context() {
     assert_eq!(left["holds"], json!([]));
 }
 
-// spec: docs/handles/L1-handles#hold-no-expiry
+// @special: docs/handles/L1-handles#holds hold-no-expiry
 #[tokio::test]
 async fn a_hold_outlives_the_retention_window_while_its_session_lives() {
     let mesh = Mesh::new();
@@ -253,7 +253,7 @@ async fn a_hold_outlives_the_retention_window_while_its_session_lives() {
     assert_eq!(holds["holds"].as_array().unwrap().len(), 1);
 }
 
-// spec: docs/handles/L1-handles#hold-logged
+// @special: docs/handles/L1-handles#holds hold-logged
 #[tokio::test]
 async fn takes_releases_and_breaks_are_logged_with_their_actor() {
     let mesh = Mesh::new();
@@ -285,7 +285,7 @@ async fn takes_releases_and_breaks_are_logged_with_their_actor() {
     );
 }
 
-// spec: docs/handles/L1-handles#hold-no-transfer
+// @special: docs/handles/L1-handles#holds hold-no-transfer
 #[tokio::test]
 async fn a_hold_cannot_be_given_to_another_session() {
     let mesh = Mesh::new();
@@ -297,7 +297,7 @@ async fn a_hold_cannot_be_given_to_another_session() {
     mesh.refused("milo", "hold_set", take_for).await;
 }
 
-// spec: docs/state/L1-state#change-id-shown
+// @special: docs/state/L1-state#changes change-id-shown
 #[tokio::test]
 async fn releases_breaks_and_leaving_name_their_changes() {
     let mesh = Mesh::new();

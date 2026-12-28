@@ -1,12 +1,18 @@
 ---
 scope: L1
-summary: "Conditions over change fields, shared by reads and watches; recipient-owned watches with stream, state, and condition modes, returned in full and feeding a per-session delivery queue that hands each delivery out once."
+summary: "Conditions shared by reads and watches, watch modes and defaults, and the per-session delivery queue."
 depends:
   - docs/state/L1-state#change-log@99097be3e2b3
   - docs/state/L1-state#changes@bd7f8c978a87
   - docs/handles/L1-handles#patterns@f17da799af36
   - docs/sessions/L1-sessions#joining@d50e0b22eb13
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
+code:
+  - src/store/conditions.rs
+  - src/store/watches.rs
+  - src/store/deliveries.rs
+  - tests/conditions.rs
+  - tests/watches.rs
 ---
 
 # Subscriptions

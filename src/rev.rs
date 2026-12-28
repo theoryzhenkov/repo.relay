@@ -50,7 +50,7 @@ fn parts(rev: &str) -> (u64, u64) {
 mod tests {
     use super::*;
 
-    // spec: docs/state/L1-state#log-rev
+    // @special: docs/state/L1-state#change-log log-rev
     #[test]
     fn revisions_rise_whatever_the_wall_clock_does() {
         let mut last = String::new();

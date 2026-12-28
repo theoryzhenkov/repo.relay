@@ -31,8 +31,8 @@ async fn conversation(mesh: &Mesh, who: &str, id: &Value) -> Vec<Value> {
     messages(mesh, who, json!({"conversation": id})).await
 }
 
-// spec: docs/messages/L1-messages#msg-targets
-// spec: docs/messages/L1-messages#msg-inbox
+// @special: docs/messages/L1-messages#sending msg-targets
+// @special: docs/messages/L1-messages#sending msg-inbox
 #[tokio::test]
 async fn a_message_lands_in_each_targets_inbox() {
     let mesh = Mesh::new();
@@ -59,7 +59,7 @@ async fn a_message_lands_in_each_targets_inbox() {
     }
 }
 
-// spec: docs/messages/L1-messages#msg-fields
+// @special: docs/messages/L1-messages#sending msg-fields
 #[tokio::test]
 async fn a_message_has_no_field_beyond_targets_content_refs_and_meta() {
     let mesh = Mesh::new();
@@ -74,7 +74,7 @@ async fn a_message_has_no_field_beyond_targets_content_refs_and_meta() {
     assert_eq!(inbox(&mesh, "milo", "a").await[0]["refs"], json!([]));
 }
 
-// spec: docs/messages/L1-messages#msg-first-line
+// @special: docs/messages/L1-messages#sending msg-first-line
 #[tokio::test]
 async fn a_delivery_shows_the_first_line_cut_to_the_limit() {
     let mesh = Mesh::new();
@@ -105,8 +105,8 @@ async fn a_delivery_shows_the_first_line_cut_to_the_limit() {
     }
 }
 
-// spec: docs/messages/L1-messages#msg-no-priority
-// spec: docs/subscriptions/L1-subscriptions#watch-no-policy
+// @special: docs/messages/L1-messages#sending msg-no-priority
+// @special: docs/subscriptions/L1-subscriptions#watches watch-no-policy
 #[tokio::test]
 async fn neither_messages_nor_watches_take_an_urgency() {
     let mesh = Mesh::new();
@@ -122,7 +122,7 @@ async fn neither_messages_nor_watches_take_an_urgency() {
     }
 }
 
-// spec: docs/messages/L1-messages#msg-no-proxy
+// @special: docs/messages/L1-messages#sending msg-no-proxy
 #[tokio::test]
 async fn only_message_send_puts_anything_in_an_inbox() {
     let mesh = Mesh::new();
@@ -145,7 +145,7 @@ async fn only_message_send_puts_anything_in_an_inbox() {
     );
 }
 
-// spec: docs/messages/L1-messages#result-holders
+// @special: docs/messages/L1-messages#send-result result-holders
 #[tokio::test]
 async fn the_result_says_who_holds_each_target_and_whether_they_are_watching() {
     let mesh = Mesh::new();
@@ -181,8 +181,8 @@ async fn the_result_says_who_holds_each_target_and_whether_they_are_watching() {
     );
 }
 
-// spec: docs/messages/L1-messages#result-no-read-claim
-// spec: docs/messages/L1-messages#read-per-session
+// @special: docs/messages/L1-messages#send-result result-no-read-claim
+// @special: docs/messages/L1-messages#reading read-per-session
 #[tokio::test]
 async fn a_message_is_read_only_by_the_sessions_that_read_it() {
     let mesh = Mesh::new();
@@ -204,8 +204,8 @@ async fn a_message_is_read_only_by_the_sessions_that_read_it() {
     assert_eq!(read("iris").await, json!([nora, iris]));
 }
 
-// spec: docs/messages/L1-messages#read-select
-// spec: docs/state/L1-state#change-fields
+// @special: docs/messages/L1-messages#reading read-select
+// @special: docs/state/L1-state#changes change-fields
 #[tokio::test]
 async fn reading_needs_a_condition_on_the_key_or_a_conversation() {
     let mesh = Mesh::new();
@@ -258,8 +258,8 @@ async fn reading_needs_a_condition_on_the_key_or_a_conversation() {
     assert_eq!(read[0]["id"], second);
 }
 
-// spec: docs/messages/L1-messages#read-scope
-// spec: docs/messages/L1-messages#msg-conversation
+// @special: docs/messages/L1-messages#reading read-scope
+// @special: docs/messages/L1-messages#reading msg-conversation
 #[tokio::test]
 async fn a_session_reads_only_inboxes_it_may_and_what_it_sent() {
     let mesh = Mesh::new();
@@ -304,7 +304,7 @@ async fn a_session_reads_only_inboxes_it_may_and_what_it_sent() {
     assert!(error.contains("cannot read"), "{error}");
 }
 
-// spec: docs/messages/L1-messages#msg-conversation
+// @special: docs/messages/L1-messages#reading msg-conversation
 #[tokio::test]
 async fn a_conversation_is_everything_refs_between_messages_connect() {
     let mesh = Mesh::new();
@@ -344,8 +344,8 @@ fn refs_stored(mesh: &Mesh) -> i64 {
         .unwrap()
 }
 
-// spec: docs/messages/L1-messages#msg-conversation
-// spec: docs/topology/L1-topology#retention-prune
+// @special: docs/messages/L1-messages#reading msg-conversation
+// @special: docs/topology/L1-topology#retention retention-prune
 #[tokio::test]
 async fn a_pruned_message_takes_its_links_with_it() {
     let mesh = Mesh::new();
@@ -358,8 +358,8 @@ async fn a_pruned_message_takes_its_links_with_it() {
     assert_eq!(refs_stored(&mesh), 0);
 }
 
-// spec: docs/messages/L1-messages#msg-conversation
-// spec: docs/state/L1-state#refs-sync
+// @special: docs/messages/L1-messages#reading msg-conversation
+// @special: docs/state/L1-state#changes refs-sync
 #[tokio::test]
 async fn a_reply_that_arrives_first_is_connected_once_its_message_does() {
     let hub = Mesh::new();

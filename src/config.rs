@@ -131,7 +131,7 @@ fn overlay(base: &mut toml::Table, over: toml::Table) {
 mod tests {
     use super::*;
 
-    // spec: docs/topology/L1-topology#config-override
+    // @special: docs/topology/L1-topology#config config-override
     #[test]
     fn operator_file_overrides_single_keys_and_unknown_keys_fail() {
         let shipped = Config::load(None).unwrap();
@@ -143,8 +143,8 @@ mod tests {
         }
     }
 
-    // spec: docs/topology/L1-topology#config-keys
-    // spec: docs/topology/L1-topology#config-shipped
+    // @special: docs/topology/L1-topology#config config-keys
+    // @special: docs/topology/L1-topology#config config-shipped
     #[test]
     fn every_key_comes_from_the_shipped_file() {
         // Removing any key from the shipped file must break loading: there is

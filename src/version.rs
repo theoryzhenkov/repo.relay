@@ -126,7 +126,7 @@ mod tests {
         }
     }
 
-    // spec: docs/topology/L1-topology#version-refusal
+    // @special: docs/topology/L1-topology#versions version-refusal
     #[test]
     fn a_mismatch_names_both_releases_and_the_side_to_update() {
         let (old, new) = (version(2, "0.4.0"), version(3, "0.5.0"));
@@ -151,7 +151,7 @@ mod tests {
         assert!(logged_by_hub(None, None, &new).contains("a node with an unknown credential"));
     }
 
-    // spec: docs/topology/L1-topology#version-equal
+    // @special: docs/topology/L1-topology#versions version-equal
     #[test]
     fn only_equal_sync_versions_exchange_whatever_the_releases() {
         let (one, other) = (version(2, "0.4.0"), version(2, "0.9.0"));
@@ -160,7 +160,7 @@ mod tests {
         assert!(!can_exchange(Some(&one), None));
     }
 
-    // spec: docs/interface/L1-interface#cli-version
+    // @special: docs/interface/L1-interface#cli cli-version
     #[test]
     fn releases_are_compared_as_numbers() {
         let warning = |node| warning_about_node(node, "0.9.0");

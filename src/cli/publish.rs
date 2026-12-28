@@ -457,7 +457,7 @@ impl Publisher {
 mod tests {
     use super::*;
 
-    // spec: docs/jobs/L1-jobs#job-fields
+    // @special: docs/jobs/L1-jobs#value job-fields
     #[test]
     fn the_tail_is_whole_characters_from_the_last_bytes() {
         let mut tail = Tail::new(4);

@@ -18,9 +18,9 @@ async fn keys(mesh: &Mesh, who: &str, conditions: Value) -> Vec<String> {
     keys
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-form
-// spec: docs/subscriptions/L1-subscriptions#where-operators
-// spec: docs/subscriptions/L1-subscriptions#where-absent
+// @special: docs/subscriptions/L1-subscriptions#conditions where-form
+// @special: docs/subscriptions/L1-subscriptions#conditions where-operators
+// @special: docs/subscriptions/L1-subscriptions#conditions where-absent
 #[tokio::test]
 async fn every_condition_must_hold_and_an_absent_field_only_satisfies_not() {
     let mesh = Mesh::new();
@@ -80,7 +80,7 @@ async fn every_condition_must_hold_and_an_absent_field_only_satisfies_not() {
     }
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-fields
+// @special: docs/subscriptions/L1-subscriptions#conditions where-fields
 #[tokio::test]
 async fn each_collection_has_its_own_fields() {
     let mesh = Mesh::new();
@@ -158,9 +158,9 @@ async fn patterns(mesh: &Mesh, who: &str, conditions: Value) -> Vec<String> {
         .collect()
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-pattern
-// spec: docs/subscriptions/L1-subscriptions#where-me
-// spec: docs/subscriptions/L1-subscriptions#where-reads
+// @special: docs/subscriptions/L1-subscriptions#conditions where-pattern
+// @special: docs/subscriptions/L1-subscriptions#conditions where-me
+// @special: docs/subscriptions/L1-subscriptions#conditions where-reads
 #[tokio::test]
 async fn hold_keys_compare_as_text_or_overlap_and_me_is_the_caller() {
     let mesh = Mesh::new();
@@ -210,8 +210,8 @@ async fn hold_keys_compare_as_text_or_overlap_and_me_is_the_caller() {
     }
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-reads
-// spec: docs/subscriptions/L1-subscriptions#watch-scope
+// @special: docs/subscriptions/L1-subscriptions#conditions where-reads
+// @special: docs/subscriptions/L1-subscriptions#watches watch-scope
 #[tokio::test]
 async fn an_unreadable_key_is_refused_only_when_named_outright() {
     let mesh = Mesh::new();
@@ -235,7 +235,7 @@ async fn an_unreadable_key_is_refused_only_when_named_outright() {
     assert!(patterns(&mesh, "bot", some).await.is_empty());
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-fields
+// @special: docs/subscriptions/L1-subscriptions#conditions where-fields
 #[tokio::test]
 async fn fields_that_are_always_text_take_only_strings() {
     let mesh = Mesh::new();
@@ -276,7 +276,7 @@ fn strings() -> Vec<String> {
     all
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-pattern
+// @special: docs/subscriptions/L1-subscriptions#conditions where-pattern
 #[tokio::test]
 async fn narrowing_a_read_by_a_pattern_prefix_loses_no_match() {
     let mesh = Mesh::new();

@@ -69,7 +69,7 @@ fn assert_private(dir: &Path, expected: &[&str]) {
 
 const FILES: [&str; 4] = ["relay-4.db", "relay-4.db-wal", "relay-4.db-shm", "token"];
 
-// spec: docs/security/L1-security#sec-files
+// @special: docs/security/L1-security#security sec-files
 #[test]
 fn other_users_can_read_nothing_a_new_node_or_hub_stores() {
     let home = TempDir::new().unwrap();
@@ -94,7 +94,7 @@ fn other_users_can_read_nothing_a_new_node_or_hub_stores() {
     }
 }
 
-// spec: docs/security/L1-security#sec-files
+// @special: docs/security/L1-security#security sec-files
 #[test]
 fn open_files_from_an_earlier_version_are_closed() {
     let home = TempDir::new().unwrap();
@@ -112,7 +112,7 @@ fn open_files_from_an_earlier_version_are_closed() {
     assert_private(&dir, &FILES);
 }
 
-// spec: docs/security/L1-security#sec-files
+// @special: docs/security/L1-security#security sec-files
 #[test]
 fn a_directory_the_operator_made_keeps_its_mode_but_its_files_are_private() {
     let home = TempDir::new().unwrap();

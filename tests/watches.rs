@@ -7,7 +7,7 @@ fn state(pattern: &str, mode: &str) -> Value {
     json!({"where": {"collection": "state", "key": {"matches": pattern}}, "mode": mode})
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-owner
+// @special: docs/subscriptions/L1-subscriptions#watches watch-owner
 #[tokio::test]
 async fn a_watch_is_its_creators_until_cancelled_or_used_up() {
     let mesh = Mesh::new();
@@ -32,7 +32,7 @@ async fn a_watch_is_its_creators_until_cancelled_or_used_up() {
     assert!(mesh.deliveries("nora").await.is_empty());
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-where
+// @special: docs/subscriptions/L1-subscriptions#watches watch-where
 #[tokio::test]
 async fn a_watch_names_one_collection_and_says_something_about_its_key() {
     let mesh = Mesh::new();
@@ -80,9 +80,9 @@ async fn a_watch_names_one_collection_and_says_something_about_its_key() {
     }
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-default-actor
-// spec: docs/subscriptions/L1-subscriptions#watch-default-mode
-// spec: docs/subscriptions/L1-subscriptions#watch-returned
+// @special: docs/subscriptions/L1-subscriptions#watches watch-default-actor
+// @special: docs/subscriptions/L1-subscriptions#watches watch-default-mode
+// @special: docs/subscriptions/L1-subscriptions#watches watch-returned
 #[tokio::test]
 async fn a_watch_is_returned_in_full_and_can_be_sent_back() {
     let mesh = Mesh::new();
@@ -122,7 +122,7 @@ async fn a_watch_is_returned_in_full_and_can_be_sent_back() {
     );
 }
 
-// spec: docs/subscriptions/L1-subscriptions#where-pattern
+// @special: docs/subscriptions/L1-subscriptions#conditions where-pattern
 #[tokio::test]
 async fn hold_watches_match_overlapping_patterns_and_others_whole_keys() {
     let mesh = Mesh::new();
@@ -150,9 +150,9 @@ async fn hold_watches_match_overlapping_patterns_and_others_whole_keys() {
     );
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-modes
-// spec: docs/subscriptions/L1-subscriptions#queue-coalesce
-// spec: docs/subscriptions/L1-subscriptions#watch-condition-now
+// @special: docs/subscriptions/L1-subscriptions#watches watch-modes
+// @special: docs/subscriptions/L1-subscriptions#delivery queue-coalesce
+// @special: docs/subscriptions/L1-subscriptions#watches watch-condition-now
 #[tokio::test]
 async fn the_modes_deliver_all_the_latest_or_what_holds() {
     let mesh = Mesh::new();
@@ -186,7 +186,7 @@ async fn the_modes_deliver_all_the_latest_or_what_holds() {
     assert_eq!(fired[0]["key"], "older");
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-since
+// @special: docs/subscriptions/L1-subscriptions#watches watch-since
 #[tokio::test]
 async fn since_replays_what_was_stored_after_the_position() {
     let mesh = Mesh::new();
@@ -208,8 +208,8 @@ async fn since_replays_what_was_stored_after_the_position() {
     }
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-no-hidden
-// spec: docs/subscriptions/L1-subscriptions#watch-default-actor
+// @special: docs/subscriptions/L1-subscriptions#watches watch-no-hidden
+// @special: docs/subscriptions/L1-subscriptions#watches watch-default-actor
 #[tokio::test]
 async fn own_changes_are_left_out_only_by_a_condition_the_watch_shows() {
     let mesh = Mesh::new();
@@ -250,7 +250,7 @@ async fn own_changes_are_left_out_only_by_a_condition_the_watch_shows() {
     assert_eq!(written["_deliveries"][0]["watch"], json!(all));
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-scope
+// @special: docs/subscriptions/L1-subscriptions#watches watch-scope
 #[tokio::test]
 async fn a_watch_sees_only_what_its_session_may_read() {
     let mesh = Mesh::new();
@@ -264,9 +264,9 @@ async fn a_watch_sees_only_what_its_session_may_read() {
     assert_eq!(deliveries[0]["key"], "open/a");
 }
 
-// spec: docs/subscriptions/L1-subscriptions#queue-session
-// spec: docs/subscriptions/L1-subscriptions#queue-once
-// spec: docs/subscriptions/L1-subscriptions#queue-replay
+// @special: docs/subscriptions/L1-subscriptions#delivery queue-session
+// @special: docs/subscriptions/L1-subscriptions#delivery queue-once
+// @special: docs/subscriptions/L1-subscriptions#delivery queue-replay
 #[tokio::test]
 async fn one_channel_gets_each_delivery_and_events_can_replay_its_own() {
     let mesh = Mesh::new();
@@ -297,7 +297,7 @@ async fn one_channel_gets_each_delivery_and_events_can_replay_its_own() {
     assert_eq!(ids(&start), pushed);
 }
 
-// spec: docs/subscriptions/L1-subscriptions#queue-gap
+// @special: docs/subscriptions/L1-subscriptions#delivery queue-gap
 #[tokio::test]
 async fn unread_deliveries_past_retention_become_a_gap_or_the_current_value() {
     let mesh = Mesh::new();
@@ -324,7 +324,7 @@ async fn unread_deliveries_past_retention_become_a_gap_or_the_current_value() {
     assert_eq!((gaps[0].get("key"), gaps[0].get("change")), (None, None));
 }
 
-// spec: docs/interface/L1-interface#events-truncated
+// @special: docs/interface/L1-interface#events events-truncated
 #[tokio::test]
 async fn a_cursor_older_than_the_retained_queue_restarts_after_what_was_lost() {
     let mesh = Mesh::new();
@@ -350,8 +350,8 @@ async fn a_cursor_older_than_the_retained_queue_restarts_after_what_was_lost() {
     assert!(read("1").restart.is_none());
 }
 
-// spec: docs/interface/L1-interface#channel-attach
-// spec: docs/security/L1-security#sec-peer-data
+// @special: docs/interface/L1-interface#channels channel-attach
+// @special: docs/security/L1-security#security sec-peer-data
 #[tokio::test]
 async fn any_response_even_a_refusal_carries_pending_deliveries_with_their_actor() {
     let mesh = Mesh::new();
@@ -372,7 +372,7 @@ async fn any_response_even_a_refusal_carries_pending_deliveries_with_their_actor
     }
 }
 
-// spec: docs/interface/L1-interface#channel-wait
+// @special: docs/interface/L1-interface#channels channel-wait
 #[tokio::test]
 async fn wait_returns_at_once_or_blocks_until_a_delivery_or_the_timeout() {
     let mesh = Mesh::new();

@@ -5,9 +5,9 @@ use std::process::Command;
 use common::{TestNode, mesh::Mesh};
 use serde_json::{Value, json};
 
-// spec: docs/interface/L1-interface#tools-set
-// spec: docs/interface/L1-interface#tools-neutral
-// spec: docs/security/L1-security#sec-no-config
+// @special: docs/interface/L1-interface#tools tools-set
+// @special: docs/interface/L1-interface#tools tools-neutral
+// @special: docs/security/L1-security#security sec-no-config
 #[tokio::test]
 async fn the_node_offers_twelve_tools_that_prescribe_nothing() {
     let node = TestNode::start().await;
@@ -53,7 +53,7 @@ async fn the_node_offers_twelve_tools_that_prescribe_nothing() {
     }
 }
 
-// spec: docs/subscriptions/L1-subscriptions#watch-default-actor
+// @special: docs/subscriptions/L1-subscriptions#watches watch-default-actor
 #[tokio::test]
 async fn the_schema_of_where_describes_operators_fields_and_defaults() {
     let node = TestNode::start().await;
@@ -81,7 +81,7 @@ async fn the_schema_of_where_describes_operators_fields_and_defaults() {
     assert!(schema("watch_set").contains(r#"\"actor\": {\"not\": \"me\"}"#));
 }
 
-// spec: docs/interface/L1-interface#tools-output-schema
+// @special: docs/interface/L1-interface#tools tools-output-schema
 #[tokio::test]
 async fn every_tool_publishes_an_output_schema_matching_its_structured_result() {
     let node = TestNode::start().await;
@@ -196,8 +196,8 @@ async fn every_tool_publishes_an_output_schema_matching_its_structured_result() 
     }
 }
 
-// spec: docs/interface/L1-interface#tools-pos
-// spec: docs/state/L1-state#state-read-pos
+// @special: docs/interface/L1-interface#tools tools-pos
+// @special: docs/state/L1-state#state state-read-pos
 #[tokio::test]
 async fn every_read_returns_the_position_it_reflects() {
     let mesh = Mesh::new();
@@ -216,7 +216,7 @@ async fn every_read_returns_the_position_it_reflects() {
     }
 }
 
-// spec: docs/interface/L1-interface#events-modes
+// @special: docs/interface/L1-interface#events events-modes
 #[tokio::test]
 async fn the_node_advertises_one_event_type_over_poll_and_push() {
     let node = TestNode::start().await;
@@ -234,7 +234,7 @@ async fn the_node_advertises_one_event_type_over_poll_and_push() {
     assert_eq!(events[0]["delivery"], json!(["poll", "push"]));
 }
 
-// spec: docs/interface/L1-interface#channel-keep
+// @special: docs/interface/L1-interface#channels channel-keep
 #[tokio::test]
 async fn a_request_can_leave_deliveries_for_another_channel() {
     let node = TestNode::start().await;
@@ -269,7 +269,7 @@ async fn poll(client: &common::Client, cursor: Value) -> Value {
     response["result"].clone()
 }
 
-// spec: docs/interface/L1-interface#events-truncated
+// @special: docs/interface/L1-interface#events events-truncated
 #[tokio::test]
 async fn an_unusable_cursor_is_answered_with_truncated_and_a_fresh_one() {
     let node = TestNode::start().await;
@@ -302,8 +302,8 @@ async fn a_stream_ends_when_its_session_leaves() {
     assert_eq!(ended["error"]["data"]["reason"], "not_joined", "{ended}");
 }
 
-// spec: docs/topology/L1-topology#version-store
-// spec: docs/topology/L1-topology#version-token
+// @special: docs/topology/L1-topology#versions version-store
+// @special: docs/topology/L1-topology#versions version-token
 #[tokio::test]
 async fn a_new_store_leaves_an_earlier_one_alone_and_keeps_the_token() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -323,7 +323,7 @@ async fn a_new_store_leaves_an_earlier_one_alone_and_keeps_the_token() {
     assert_eq!(again["session"], joined["session"]);
 }
 
-// spec: docs/topology/L1-topology#node-loopback
+// @special: docs/topology/L1-topology#nodes node-loopback
 #[tokio::test]
 async fn a_loopback_node_refuses_web_pages_and_foreign_hosts() {
     let node = TestNode::start().await;
@@ -340,10 +340,10 @@ async fn a_loopback_node_refuses_web_pages_and_foreign_hosts() {
     assert_eq!(status("origin", &node.url).await, 200);
 }
 
-// spec: docs/security/L1-security#sec-no-exec
-// spec: docs/subscriptions/L1-subscriptions#queue-no-wake
-// spec: docs/jobs/L1-jobs#run-child
-// spec: docs/jobs/L1-jobs#run-optional
+// @special: docs/security/L1-security#security sec-no-exec
+// @special: docs/subscriptions/L1-subscriptions#delivery queue-no-wake
+// @special: docs/jobs/L1-jobs#run run-child
+// @special: docs/jobs/L1-jobs#run run-optional
 #[test]
 fn the_node_has_no_code_that_starts_processes_or_calls_out() {
     let mut files = vec![std::path::PathBuf::from(concat!(
@@ -401,8 +401,8 @@ fn relay(node: &TestNode, session: Option<&str>, args: &[&str]) -> (bool, Value,
     )
 }
 
-// spec: docs/interface/L1-interface#channel-cli
-// spec: docs/topology/L1-topology#node-alone
+// @special: docs/interface/L1-interface#channels channel-cli
+// @special: docs/topology/L1-topology#nodes node-alone
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cli_acts_as_its_session_and_prints_deliveries_to_stderr() {
     let node = TestNode::start().await;
@@ -564,7 +564,7 @@ async fn the_cli_releases_breaks_and_cancels() {
     assert_eq!(read["messages"][1]["content"], "answer", "{read}");
 }
 
-// spec: docs/interface/L1-interface#cli-where
+// @special: docs/interface/L1-interface#cli cli-where
 #[tokio::test(flavor = "multi_thread")]
 async fn every_reading_command_takes_where_options() {
     let node = TestNode::start().await;
@@ -712,7 +712,7 @@ fn readme(section: &str) -> String {
     text[..end].split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-// spec: docs/security/L1-security#sec-domain-doc
+// @special: docs/security/L1-security#security sec-domain-doc
 #[test]
 fn the_readme_says_that_a_mesh_is_one_trust_domain() {
     let security = readme("## Security");
@@ -722,7 +722,7 @@ fn the_readme_says_that_a_mesh_is_one_trust_domain() {
     );
 }
 
-// spec: docs/security/L1-security#sec-sandbox-doc
+// @special: docs/security/L1-security#security sec-sandbox-doc
 #[test]
 fn the_readme_lists_what_a_sandbox_must_block() {
     let sandboxed = readme("### Sandboxed agents");

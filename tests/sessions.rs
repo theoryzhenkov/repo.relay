@@ -9,7 +9,7 @@ use common::{
 use relay::{config::Config, store::Store};
 use serde_json::{Value, json};
 
-// spec: docs/sessions/L1-sessions#join-explicit
+// @special: docs/sessions/L1-sessions#joining join-explicit
 #[tokio::test]
 async fn only_join_creates_a_session() {
     let mesh = Mesh::new();
@@ -28,8 +28,8 @@ async fn only_join_creates_a_session() {
     assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
 }
 
-// spec: docs/sessions/L1-sessions#join-records
-// spec: docs/sessions/L1-sessions#join-idempotent
+// @special: docs/sessions/L1-sessions#joining join-records
+// @special: docs/sessions/L1-sessions#joining join-idempotent
 #[tokio::test]
 async fn join_records_what_it_is_told_and_updates_an_existing_session() {
     let mesh = Mesh::new();
@@ -84,7 +84,7 @@ async fn join_records_what_it_is_told_and_updates_an_existing_session() {
     assert_eq!(mesh.head(), head);
 }
 
-// spec: docs/sessions/L1-sessions#join-no-watch
+// @special: docs/sessions/L1-sessions#joining join-no-watch
 #[tokio::test]
 async fn a_session_without_watches_receives_nothing() {
     let mesh = Mesh::new();
@@ -96,7 +96,7 @@ async fn a_session_without_watches_receives_nothing() {
     assert_eq!(watches["watches"], json!([]));
 }
 
-// spec: docs/sessions/L1-sessions#leave-ends
+// @special: docs/sessions/L1-sessions#joining leave-ends
 #[tokio::test]
 async fn leaving_ends_the_session_its_holds_and_its_watches() {
     let mesh = Mesh::new();
@@ -127,7 +127,7 @@ async fn leaving_ends_the_session_its_holds_and_its_watches() {
     assert_eq!(ended, ["cancel", "release", "release", "leave"]);
 }
 
-// spec: docs/sessions/L1-sessions#last-seen
+// @special: docs/sessions/L1-sessions#joining last-seen
 #[tokio::test]
 async fn silence_only_marks_a_session_inactive() {
     let mesh = Mesh::new();
@@ -172,10 +172,10 @@ async fn silence_only_marks_a_session_inactive() {
     assert_eq!(mesh.summaries("nora").await, ["done"]);
 }
 
-// spec: docs/sessions/L1-sessions#id-credential
-// spec: docs/sessions/L1-sessions#id-arg-rejected
-// spec: docs/messages/L1-messages#msg-sender
-// spec: docs/security/L1-security#sec-actor
+// @special: docs/sessions/L1-sessions#identity id-credential
+// @special: docs/sessions/L1-sessions#identity id-arg-rejected
+// @special: docs/messages/L1-messages#sending msg-sender
+// @special: docs/security/L1-security#security sec-actor
 #[tokio::test]
 async fn only_the_connection_decides_who_acts() {
     let mesh = Mesh::new();
@@ -201,8 +201,8 @@ async fn only_the_connection_decides_who_acts() {
     );
 }
 
-// spec: docs/sessions/L1-sessions#credential-secret
-// spec: docs/sessions/L1-sessions#connection-secret
+// @special: docs/sessions/L1-sessions#identity credential-secret
+// @special: docs/sessions/L1-sessions#identity connection-secret
 #[tokio::test]
 async fn secrets_are_neither_listed_nor_logged_nor_stored() {
     let mesh = Mesh::new();
@@ -234,7 +234,7 @@ async fn secrets_are_neither_listed_nor_logged_nor_stored() {
     }
 }
 
-// spec: docs/sessions/L1-sessions#credential-bind
+// @special: docs/sessions/L1-sessions#identity credential-bind
 #[tokio::test]
 async fn a_binding_survives_a_node_restart_and_ends_with_the_session() {
     let node = TestNode::start().await;
@@ -263,7 +263,7 @@ async fn a_binding_survives_a_node_restart_and_ends_with_the_session() {
     );
 }
 
-// spec: docs/sessions/L1-sessions#credential-resume
+// @special: docs/sessions/L1-sessions#identity credential-resume
 #[tokio::test]
 async fn a_credential_resumes_the_session_on_a_new_connection() {
     let mesh = Mesh::new();
@@ -284,7 +284,7 @@ async fn a_credential_resumes_the_session_on_a_new_connection() {
     assert_eq!(holds["holds"].as_array().unwrap().len(), 1);
 }
 
-// spec: docs/sessions/L1-sessions#credential-node
+// @special: docs/sessions/L1-sessions#identity credential-node
 #[tokio::test]
 async fn a_credential_means_nothing_to_another_node() {
     let (here, there) = (Mesh::new(), Mesh::new());
@@ -293,7 +293,7 @@ async fn a_credential_means_nothing_to_another_node() {
     there.refused("nora", "join", resume).await;
 }
 
-// spec: docs/sessions/L1-sessions#token-join
+// @special: docs/sessions/L1-sessions#tokens token-join
 #[tokio::test]
 async fn joining_needs_a_token_whose_scope_then_stays() {
     let mesh = Mesh::new();
@@ -308,10 +308,10 @@ async fn joining_needs_a_token_whose_scope_then_stays() {
     mesh.refused("nora", "state_set", write).await;
 }
 
-// spec: docs/sessions/L1-sessions#token-mesh
-// spec: docs/sessions/L1-sessions#token-scoped
-// spec: docs/security/L1-security#sec-scope
-// spec: docs/messages/L1-messages#read-scope
+// @special: docs/sessions/L1-sessions#tokens token-mesh
+// @special: docs/sessions/L1-sessions#tokens token-scoped
+// @special: docs/security/L1-security#security sec-scope
+// @special: docs/messages/L1-messages#reading read-scope
 #[tokio::test]
 async fn a_scoped_session_reaches_only_what_its_token_lists() {
     let mesh = Mesh::new();
@@ -359,7 +359,7 @@ async fn a_scoped_session_reaches_only_what_its_token_lists() {
     assert_eq!(sessions["sessions"], json!([]));
 }
 
-// spec: docs/sessions/L1-sessions#token-mint
+// @special: docs/sessions/L1-sessions#tokens token-mint
 #[tokio::test]
 async fn a_token_mints_only_narrower_tokens() {
     let mesh = Mesh::new();
@@ -385,7 +385,7 @@ async fn a_token_mints_only_narrower_tokens() {
     assert!(error.contains("too complex to compare"), "{error}");
 }
 
-// spec: docs/sessions/L1-sessions#token-hold
+// @special: docs/sessions/L1-sessions#tokens token-hold
 #[tokio::test]
 async fn a_hold_must_lie_inside_the_tokens_write_patterns() {
     let mesh = Mesh::new();
@@ -402,8 +402,8 @@ async fn a_hold_must_lie_inside_the_tokens_write_patterns() {
     assert!(error.contains("too complex to compare"), "{error}");
 }
 
-// spec: docs/topology/L1-topology#retention-prune
-// spec: docs/state/L1-state#log-retention
+// @special: docs/topology/L1-topology#retention retention-prune
+// @special: docs/state/L1-state#change-log log-retention
 #[tokio::test]
 async fn retention_prunes_the_log_and_silent_sessions_but_not_state() {
     let mesh = Mesh::new();
@@ -442,7 +442,7 @@ async fn retention_prunes_the_log_and_silent_sessions_but_not_state() {
     assert_eq!(created["_deliveries"][0]["gap"], before);
 }
 
-// spec: docs/topology/L1-topology#node-store
+// @special: docs/topology/L1-topology#nodes node-store
 #[tokio::test]
 async fn everything_survives_reopening_the_store() {
     let mesh = Mesh::new();
@@ -486,8 +486,8 @@ fn listed(mesh: &Mesh, token: &str) -> Vec<String> {
         .collect()
 }
 
-// spec: docs/sessions/L1-sessions#token-list
-// spec: docs/sessions/L1-sessions#token-reach
+// @special: docs/sessions/L1-sessions#tokens token-list
+// @special: docs/sessions/L1-sessions#tokens token-reach
 #[tokio::test]
 async fn a_token_lists_and_revokes_only_what_it_minted() {
     let mesh = Mesh::new();
@@ -533,9 +533,9 @@ async fn a_token_lists_and_revokes_only_what_it_minted() {
     assert!(mesh.store.revoke(Some(&mesh.token), &node.id).is_err());
 }
 
-// spec: docs/sessions/L1-sessions#token-revoke
-// spec: docs/sessions/L1-sessions#token-revoke-minted
-// spec: docs/security/L1-security#sec-revoke
+// @special: docs/sessions/L1-sessions#tokens token-revoke
+// @special: docs/sessions/L1-sessions#tokens token-revoke-minted
+// @special: docs/security/L1-security#security sec-revoke
 #[tokio::test]
 async fn a_revoked_token_and_all_it_minted_end_at_once() {
     let mesh = Mesh::new();
@@ -599,7 +599,7 @@ async fn a_revoked_token_and_all_it_minted_end_at_once() {
     assert_eq!(mesh.value("other", "a").await, 1);
 }
 
-// spec: docs/sessions/L1-sessions#token-own-mesh
+// @special: docs/sessions/L1-sessions#tokens token-own-mesh
 #[tokio::test]
 async fn the_mesh_token_is_replaced_before_it_is_revoked() {
     let mesh = Mesh::new();
