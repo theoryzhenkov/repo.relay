@@ -39,6 +39,27 @@ pub struct Delivery {
     pub gap: Option<i64>,
 }
 
+/// A delivery attached to a tool result under `_deliveries`.
+#[derive(Clone, Debug, JsonSchema, Serialize)]
+pub struct ToolDelivery {
+    /// Delivery id.
+    pub id: String,
+    /// RFC 3339 time the delivery was queued.
+    pub time: String,
+    #[serde(flatten)]
+    pub delivery: Delivery,
+}
+
+impl From<Delivery> for ToolDelivery {
+    fn from(delivery: Delivery) -> Self {
+        Self {
+            id: delivery.id.clone(),
+            time: delivery.time.clone(),
+            delivery,
+        }
+    }
+}
+
 const DELIVERY: &str = "seq, id, at, watch, collection, key, change, actor, summary, gap";
 
 impl Delivery {

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rusqlite::params;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -36,6 +36,62 @@ fn first_line(content: &str, limit: usize) -> Option<&str> {
     Some(&line[..end])
 }
 
+/// A session holding a message's target handle.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct TargetHolder {
+    /// Public id of a session holding this handle.
+    pub session: String,
+    /// Whether one of that session's watches matches this message.
+    pub watching: bool,
+}
+
+/// Holders for one target handle addressed by `message_send`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct MessageTarget {
+    /// Target handle addressed.
+    pub handle: String,
+    /// Sessions holding this handle when the message was sent.
+    pub holders: Vec<TargetHolder>,
+}
+
+/// Result of `message_send`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct MessageSendResult {
+    /// Change log id of the message.
+    pub id: String,
+    /// Holders and watch status for each target handle.
+    pub targets: Vec<MessageTarget>,
+}
+
+/// One message returned by `message_observe`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct MessageRecord {
+    /// Change log id of the message.
+    pub id: String,
+    /// Public id of the sending session.
+    pub actor: String,
+    /// RFC 3339 time the message was sent.
+    pub time: String,
+    /// Change ids this message responds to.
+    pub refs: Vec<String>,
+    /// Key-value metadata attached to the message.
+    pub meta: Meta,
+    /// Handles the message was sent to.
+    pub targets: Vec<String>,
+    /// Full message body.
+    pub content: String,
+    /// Public ids of sessions that have read this message.
+    pub read_by: Vec<String>,
+    /// Change log position of this message.
+    pub pos: i64,
+}
+
+/// Result of `message_observe`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct MessageObserveResult {
+    pub messages: Vec<MessageRecord>,
+}
+
 impl Tx<'_> {
     pub fn message_send(&mut self, me: &Session, args: Send) -> Result<Value> {
         let summary = first_line(&args.content, self.config.limits.summary_bytes)
@@ -61,13 +117,19 @@ impl Tx<'_> {
             let mut holders = Vec::new();
             for session in self.holders(target)? {
                 let watching = self.is_watching(&session, &entry)?;
-                holders.push(json!({"session": session, "watching": watching}));
+                holders.push(TargetHolder { session, watching });
             }
             self.appended = true;
             self.apply(entry)?;
-            results.push(json!({"handle": target, "holders": holders}));
+            results.push(MessageTarget {
+                handle: target.clone(),
+                holders,
+            });
         }
-        Ok(json!({"id": message, "targets": results}))
+        Ok(serde_json::to_value(MessageSendResult {
+            id: message,
+            targets: results,
+        })?)
     }
 
     pub fn message_observe(
@@ -101,17 +163,28 @@ impl Tx<'_> {
                     params![id, me.id, self.now],
                 )?;
             }
-            messages.push(json!({
-                "id": id, "actor": entry.actor, "time": entry.time(),
-                "refs": entry.refs, "meta": entry.meta,
-                "targets": self.column(
-                    "SELECT key FROM log WHERE collection = 'inbox' AND id = ? ORDER BY pos", id)?,
-                "content": entry.data["content"],
-                "read_by": self.column("SELECT session FROM reads WHERE message = ? ORDER BY at", id)?,
-                "pos": entry.pos,
-            }));
+            messages.push(MessageRecord {
+                id: id.clone(),
+                actor: entry.actor.clone(),
+                time: entry.time(),
+                refs: entry.refs.clone(),
+                meta: entry.meta.clone(),
+                targets: self.column(
+                    "SELECT key FROM log WHERE collection = 'inbox' AND id = ? ORDER BY pos",
+                    id,
+                )?,
+                content: entry.data["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                read_by: self.column(
+                    "SELECT session FROM reads WHERE message = ? ORDER BY at",
+                    id,
+                )?,
+                pos: entry.pos,
+            });
         }
-        Ok(json!({"messages": messages}))
+        Ok(serde_json::to_value(MessageObserveResult { messages })?)
     }
 
     /// The message with this id and all that refs between messages connect to

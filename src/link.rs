@@ -4,13 +4,13 @@
 use std::{collections::VecDeque, future::Future, sync::Arc, sync::RwLock, time::Duration};
 
 use reqwest::{StatusCode, header::HeaderMap};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     store::{
-        Caller, Cas, Entry, Error, HoldSet, Reply, Request, Response, Result, Scope, Session,
-        StateSet, Store, Tx, Verdict,
+        Caller, Cas, Entry, Error, HoldSet, HoldSetResult, Reply, Request, Response, Result, Scope,
+        Session, StateSet, StateSetResult, Store, Tx, Verdict,
     },
     version::{self, Version},
 };
@@ -86,14 +86,13 @@ impl Store {
             Ok(args) => args,
             Err(error) => return self.request(caller, |_, _| Err(error)),
         };
-        let reply = |tx: &mut Tx<'_>, me: &Session, mut result: Value, why: Option<String>| {
-            result["taken"] = tx.taken(me, &args.take, why.is_none())?;
-            if let Some(why) = why {
-                for taken in result["taken"].as_array_mut().into_iter().flatten() {
-                    taken["incomplete"] = json!(why);
-                }
-            }
-            Ok(result)
+        let reply = |tx: &mut Tx<'_>, me: &Session, (released, broken), why: Option<String>| {
+            let taken = tx.taken(me, &args.take, why)?;
+            Ok(serde_json::to_value(HoldSetResult {
+                taken,
+                released,
+                broken,
+            })?)
         };
         let Some(upstream) = self.upstream().filter(|_| !args.take.is_empty()) else {
             return self.request(caller, |tx, me| {
@@ -131,7 +130,11 @@ impl Store {
             Err(error) => Err(error),
         };
         self.request(caller, |_, _| {
-            decided.map(|entry| json!({"key": entry.key, "id": entry.id}))
+            let entry = decided?;
+            Ok(serde_json::to_value(StateSetResult {
+                key: entry.key,
+                id: entry.id,
+            })?)
         })
     }
 }

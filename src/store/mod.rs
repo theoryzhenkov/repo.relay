@@ -23,6 +23,7 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -32,14 +33,14 @@ use uuid::Uuid;
 use crate::{config::Config, link::Upstream, pattern::Pattern, rev};
 
 pub use conditions::{Condition, Where};
-pub use deliveries::{Batch, Delivery};
-pub use holds::{Break, HoldSet, Take};
-pub use messages::Send;
-pub use sessions::{Join, Scope, Session};
-pub use state::StateSet;
+pub use deliveries::{Batch, Delivery, ToolDelivery};
+pub use holds::{Break, HoldObserveResult, HoldSet, HoldSetResult, Take};
+pub use messages::{MessageObserveResult, MessageSendResult, Send};
+pub use sessions::{Join, JoinResult, LeaveResult, Scope, Session, SessionObserveResult};
+pub use state::{StateObserveResult, StateSet, StateSetResult};
 pub use sync::{Absorbed, Cas, Reply, Request, Verdict, credential_scope};
 pub use tokens::Minted;
-pub use watches::{Collection, Mode, NewWatch, WatchSet};
+pub use watches::{Collection, Mode, NewWatch, WatchObserveResult, WatchSet, WatchSetResult};
 
 const SCHEMA: &str = include_str!("schema.sql");
 
@@ -174,6 +175,13 @@ pub struct Caller<'a> {
     pub connection: Option<&'a str>,
     /// Leave pending deliveries for another channel to hand out.
     pub keep_deliveries: bool,
+}
+
+/// Result of `wait`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct WaitResult {
+    /// Whether the timeout elapsed before a delivery arrived.
+    pub timed_out: bool,
 }
 
 /// What a request gets back: its own result, plus what every response carries.
@@ -341,7 +349,9 @@ impl Store {
             let queued = self.queued.notified();
             tokio::pin!(queued);
             queued.as_mut().enable();
-            let mut response = self.request(caller, |_, _| Ok(json!({"timed_out": false})));
+            let mut response = self.request(caller, |_, _| {
+                Ok(serde_json::to_value(WaitResult { timed_out: false })?)
+            });
             if response.result.is_err() || !response.deliveries.is_empty() {
                 return response;
             }
@@ -349,7 +359,8 @@ impl Store {
                 None => queued.await,
                 Some(deadline) => {
                     if tokio::time::timeout_at(deadline, queued).await.is_err() {
-                        response.result = Ok(json!({"timed_out": true}));
+                        response.result = serde_json::to_value(WaitResult { timed_out: true })
+                            .map_err(Into::into);
                         return response;
                     }
                 }

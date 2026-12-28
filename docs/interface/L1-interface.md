@@ -28,6 +28,7 @@ relay lists the revisions itself, so an SDK update cannot change them. A client 
 | tools-set | MUST | The node exposes exactly these tools: `join`, `leave`, `session_observe`, `hold_set`, `hold_observe`, `state_set`, `state_observe`, `message_send`, `message_observe`, `watch_set`, `watch_observe`, `wait`. |
 | tools-neutral | MUST | Tool descriptions and server instructions describe behavior only and prescribe no names, workflow, or team conventions. |
 | tools-pos | MUST | Every read returns the change log position its result reflects. |
+| tools-output-schema | MUST | Every tool publishes an MCP `outputSchema` matching its structured result, including the envelope fields (`pos`, `complete`, `incomplete`, `_deliveries`). |
 
 | Tool | Purpose |
 | --- | --- |

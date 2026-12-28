@@ -81,6 +81,121 @@ async fn the_schema_of_where_describes_operators_fields_and_defaults() {
     assert!(schema("watch_set").contains(r#"\"actor\": {\"not\": \"me\"}"#));
 }
 
+// spec: docs/interface/L1-interface#tools-output-schema
+#[tokio::test]
+async fn every_tool_publishes_an_output_schema_matching_its_structured_result() {
+    let node = TestNode::start().await;
+    let client = node.client("nora");
+    let listed = client.rpc("tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+
+    let expected_keys: &[(&str, &[&str])] = &[
+        ("join", &["session", "credential", "resumed", "id"]),
+        ("leave", &["left", "id", "released"]),
+        ("session_observe", &["sessions"]),
+        ("hold_set", &["taken", "released", "broken"]),
+        ("hold_observe", &["holds"]),
+        ("state_set", &["key", "id"]),
+        ("state_observe", &["values"]),
+        ("message_send", &["id", "targets"]),
+        ("message_observe", &["messages"]),
+        ("watch_set", &["created", "canceled"]),
+        ("watch_observe", &["watches"]),
+        ("wait", &["timed_out"]),
+    ];
+
+    let schema_of = |name: &str| {
+        tools.iter().find(|tool| tool["name"] == name).unwrap()["outputSchema"].clone()
+    };
+
+    for (name, keys) in expected_keys {
+        let schema = schema_of(name);
+        assert_eq!(schema["type"], "object", "{name}: {schema}");
+        let props = schema["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{name} outputSchema missing properties: {schema}"));
+        for key in ["pos", "complete", "incomplete", "_deliveries"]
+            .iter()
+            .chain(*keys)
+        {
+            assert!(
+                props.contains_key(*key),
+                "{name}: missing `{key}` in {schema}"
+            );
+        }
+    }
+
+    // Call every tool and verify its structuredContent matches its outputSchema's keys.
+    let assert_conforms = |name: &str, response: &Value| {
+        let result = &response["result"];
+        assert_ne!(result["isError"], true, "{name}: {response}");
+        let body = result["structuredContent"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{name}: missing structuredContent: {response}"));
+        let schema = schema_of(name);
+        let props = schema["properties"].as_object().unwrap();
+        for key in body.keys() {
+            assert!(
+                props.contains_key(key),
+                "{name}: undeclared key `{key}` in {schema}"
+            );
+        }
+        if let Some(required) = schema["required"].as_array() {
+            for key in required {
+                let key = key.as_str().unwrap();
+                assert!(
+                    body.contains_key(key),
+                    "{name}: missing required `{key}` in {body:?}"
+                );
+            }
+        }
+    };
+
+    let call_raw = |name: &'static str, args: Value| {
+        client.rpc("tools/call", json!({"name": name, "arguments": args}))
+    };
+
+    let joined = call_raw("join", json!({"summary": "testing schemas"})).await;
+    assert_conforms("join", &joined);
+    let session = joined["result"]["structuredContent"]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let calls = [
+        ("session_observe", json!({})),
+        (
+            "hold_set",
+            json!({"take": [{"pattern": "item:1", "context": "testing"}]}),
+        ),
+        ("hold_observe", json!({})),
+        (
+            "state_set",
+            json!({"key": "k", "value": {"ok": true}, "summary": "set k"}),
+        ),
+        ("state_observe", json!({})),
+        (
+            "watch_set",
+            json!({"create": [{"where": {"collection": "inbox", "key": format!("session:{session}")}}]}),
+        ),
+        ("watch_observe", json!({})),
+        (
+            "message_send",
+            json!({"targets": [format!("session:{session}")], "content": "hello"}),
+        ),
+        (
+            "message_observe",
+            json!({"where": {"key": format!("session:{session}")}}),
+        ),
+        ("wait", json!({"timeout_ms": 0})),
+        ("leave", json!({})),
+    ];
+    for (name, args) in calls {
+        let response = call_raw(name, args).await;
+        assert_conforms(name, &response);
+    }
+}
+
 // spec: docs/interface/L1-interface#tools-pos
 // spec: docs/state/L1-state#state-read-pos
 #[tokio::test]

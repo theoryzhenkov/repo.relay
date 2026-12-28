@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{
     Collection, Entry, Error, Meta, Note, Result, Tx, Where, hash,
-    holds::{own_handle, released_json},
+    holds::{ReleasedHold, own_handle, released_hold},
     iso, secret,
 };
 
@@ -49,6 +49,63 @@ pub struct Join {
     pub summary: Option<String>,
     /// Names and values that say what and where the session is, such as its harness or worktree. Replaces the earlier ones. relay does not interpret them.
     pub meta: Option<Meta>,
+}
+
+/// Result of `join`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct JoinResult {
+    /// Public id of this session.
+    pub session: String,
+    /// Secret credential that resumes this session from another connection.
+    pub credential: String,
+    /// Whether an existing session was resumed.
+    pub resumed: bool,
+    /// Change log id of the session's current entry.
+    pub id: Option<String>,
+}
+
+/// Result of `leave`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct LeaveResult {
+    /// Public id of the session that ended.
+    pub left: String,
+    /// Change log id of the leave entry.
+    pub id: String,
+    /// Holds released as the session ended.
+    pub released: Vec<ReleasedHold>,
+}
+
+/// One active session returned by `session_observe`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct SessionRecord {
+    /// Public session id.
+    pub session: String,
+    /// Host the session joined on.
+    pub host: String,
+    /// One-line summary set by the session, or null.
+    pub summary: Option<String>,
+    /// Key-value metadata attached to the session.
+    pub meta: Meta,
+    /// RFC 3339 time the session first joined.
+    pub joined_at: String,
+    /// RFC 3339 time of the session's last request.
+    pub last_seen: String,
+    /// Whether the session was seen within the inactivity window.
+    pub active: bool,
+    /// Change log id of the session's latest entry.
+    pub id: String,
+    /// Public id of the session that wrote the entry.
+    pub actor: String,
+    /// RFC 3339 time of the entry.
+    pub time: String,
+    /// Change ids this entry refers to.
+    pub refs: Vec<String>,
+}
+
+/// Result of `session_observe`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct SessionObserveResult {
+    pub sessions: Vec<SessionRecord>,
 }
 
 impl Tx<'_> {
@@ -133,20 +190,31 @@ impl Tx<'_> {
             self.write(&id, "hold", &own_handle(&id), "take", Note::default(), data)?;
         }
         let change = self.session_entry(&id)?.map(|entry| entry.id);
-        Ok((
-            json!({"session": id, "credential": credential, "resumed": resumed, "id": change}),
-            id,
-        ))
+        let result = JoinResult {
+            session: id.clone(),
+            credential,
+            resumed,
+            id: change,
+        };
+        Ok((serde_json::to_value(result)?, id))
     }
 
     pub fn leave(&mut self, me: &Session) -> Result<Value> {
         let (left, released) = self.end_session(&me.id, "leave")?;
-        Ok(json!({"left": me.id, "id": left.id, "released": released}))
+        Ok(serde_json::to_value(LeaveResult {
+            left: me.id.clone(),
+            id: left.id,
+            released,
+        })?)
     }
 
     /// Ends a session: its holds are released, and its watches, queue, and
     /// secrets go with it. Returns the entry that ended it and the releases.
-    pub(super) fn end_session(&mut self, id: &str, action: &str) -> Result<(Entry, Vec<Value>)> {
+    pub(super) fn end_session(
+        &mut self,
+        id: &str,
+        action: &str,
+    ) -> Result<(Entry, Vec<ReleasedHold>)> {
         for watch in self.watches_of(id)? {
             let data = json!({"action": "cancel"});
             self.write(id, "watch", &watch.id, "cancel", Note::default(), data)?;
@@ -154,7 +222,7 @@ impl Tx<'_> {
         let mut released = Vec::new();
         for hold in self.holds_of(id)? {
             let release = self.end_hold(id, id, &hold.key, "release")?;
-            released.push(released_json(release));
+            released.push(released_hold(release));
         }
         // The entry is the session's own, so it keeps the session's `meta` for
         // conditions that name it.
@@ -179,29 +247,32 @@ impl Tx<'_> {
             .iter()
             .map(|entry| self.describe(entry))
             .collect::<Result<_>>()?;
-        Ok(json!({"sessions": sessions}))
+        Ok(serde_json::to_value(SessionObserveResult { sessions })?)
     }
 
-    fn describe(&self, entry: &Entry) -> Result<Value> {
+    fn describe(&self, entry: &Entry) -> Result<SessionRecord> {
         let last_seen: u64 = self.db.query_row(
             "SELECT last_seen FROM sessions WHERE id = ?",
             [&entry.key],
             |row| row.get(0),
         )?;
         let silent = u128::from(self.now.saturating_sub(last_seen));
-        Ok(json!({
-            "session": entry.key,
-            "host": entry.data["host"],
-            "summary": entry.data["summary"],
-            "meta": entry.meta,
-            "joined_at": entry.data["joined_at"],
-            "last_seen": iso(last_seen),
-            "active": silent <= self.config.sessions.inactive_after.as_millis(),
-            "id": entry.id,
-            "actor": entry.actor,
-            "time": entry.time(),
-            "refs": entry.refs,
-        }))
+        Ok(SessionRecord {
+            session: entry.key.clone(),
+            host: entry.data["host"].as_str().unwrap_or_default().to_owned(),
+            summary: entry.data["summary"].as_str().map(str::to_owned),
+            meta: entry.meta.clone(),
+            joined_at: entry.data["joined_at"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            last_seen: iso(last_seen),
+            active: silent <= self.config.sessions.inactive_after.as_millis(),
+            id: entry.id.clone(),
+            actor: entry.actor.clone(),
+            time: entry.time(),
+            refs: entry.refs.clone(),
+        })
     }
 
     pub(super) fn session_data(&self, id: &str) -> Result<Value> {

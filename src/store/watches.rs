@@ -65,6 +65,34 @@ pub struct NewWatch {
     pub since: Option<i64>,
 }
 
+/// A watch shown in full, with its id and any defaults relay filled in.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct WatchRecord {
+    /// Watch id.
+    pub watch: String,
+    /// Conditions of the watch, including defaults filled in.
+    #[serde(rename = "where")]
+    pub where_: Where,
+    pub mode: Mode,
+    /// Whether the watch ends after its first delivery.
+    pub once: bool,
+}
+
+/// Result of `watch_set`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct WatchSetResult {
+    /// Watches created, shown in full with defaults filled in.
+    pub created: Vec<WatchRecord>,
+    /// Ids of watches canceled.
+    pub canceled: Vec<String>,
+}
+
+/// Result of `watch_observe`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct WatchObserveResult {
+    pub watches: Vec<WatchRecord>,
+}
+
 pub(super) struct Watch {
     pub id: String,
     pub session: String,
@@ -102,10 +130,13 @@ impl Watch {
     }
 
     /// The watch in the form `watch_set` accepts, plus its id.
-    fn shown(&self) -> Value {
-        let mut shown = json!(self.selector);
-        shown["watch"] = json!(self.id);
-        shown
+    fn shown(&self) -> WatchRecord {
+        WatchRecord {
+            watch: self.id.clone(),
+            where_: self.selector.where_.clone(),
+            mode: self.selector.mode,
+            once: self.selector.once,
+        }
     }
 }
 
@@ -154,7 +185,10 @@ impl Tx<'_> {
             created.push(watch.shown());
             self.catch_up(&watch, since)?;
         }
-        Ok(json!({"created": created, "canceled": args.cancel}))
+        Ok(serde_json::to_value(WatchSetResult {
+            created,
+            canceled: args.cancel,
+        })?)
     }
 
     /// The collection of a watch whose conditions are acceptable.
@@ -171,8 +205,8 @@ impl Tx<'_> {
     }
 
     pub fn watch_observe(&mut self, me: &Session) -> Result<Value> {
-        let watches: Vec<_> = self.watches_of(&me.id)?.iter().map(Watch::shown).collect();
-        Ok(json!({"watches": watches}))
+        let watches = self.watches_of(&me.id)?.iter().map(Watch::shown).collect();
+        Ok(serde_json::to_value(WatchObserveResult { watches })?)
     }
 
     /// Queues what a new watch already matches.

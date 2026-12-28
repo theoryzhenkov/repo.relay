@@ -1,7 +1,7 @@
 //! State keys with revisions and compare-and-set.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Collection, Entry, Error, Meta, Result, Session, Tx, Where};
@@ -27,6 +27,42 @@ pub struct StateSet {
     pub meta: Meta,
 }
 
+/// Result of `state_set`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct StateSetResult {
+    /// State key written or deleted.
+    pub key: String,
+    /// Change log id (revision) of the write.
+    pub id: String,
+}
+
+/// One state entry returned by `state_observe`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct StateRecord {
+    /// State key.
+    pub key: String,
+    /// Current JSON or text value of the key.
+    pub value: Value,
+    /// Change log id (revision) of this value.
+    pub id: String,
+    /// Public id of the session that wrote this value.
+    pub actor: String,
+    /// One-line summary of the write.
+    pub summary: String,
+    /// RFC 3339 time of the write.
+    pub time: String,
+    /// Change ids this write refers to.
+    pub refs: Vec<String>,
+    /// Key-value metadata attached to the write.
+    pub meta: Meta,
+}
+
+/// Result of `state_observe`.
+#[derive(Debug, JsonSchema, Serialize)]
+pub struct StateObserveResult {
+    pub values: Vec<StateRecord>,
+}
+
 impl Tx<'_> {
     pub fn state_set(&mut self, me: &Session, args: StateSet) -> Result<Value> {
         let expected = args.expected_rev.clone();
@@ -37,7 +73,10 @@ impl Tx<'_> {
         }
         self.appended = true;
         let entry = self.apply(entry)?;
-        Ok(json!({"key": entry.key, "id": entry.id}))
+        Ok(serde_json::to_value(StateSetResult {
+            key: entry.key,
+            id: entry.id,
+        })?)
     }
 
     /// The entry a write would store, once everything but `expected_rev` is checked.
@@ -76,18 +115,21 @@ impl Tx<'_> {
     }
 
     pub fn state_observe(&mut self, me: &Session, conditions: &Where) -> Result<Value> {
-        let values: Vec<_> = self
+        let values = self
             .select(me, Collection::State, conditions)?
-            .iter()
-            .map(|entry| {
-                json!({
-                    "key": entry.key, "value": entry.data["value"], "id": entry.id,
-                    "actor": entry.actor, "summary": entry.summary, "time": entry.time(),
-                    "refs": entry.refs, "meta": entry.meta,
-                })
+            .into_iter()
+            .map(|entry| StateRecord {
+                time: entry.time(),
+                key: entry.key,
+                value: entry.data["value"].clone(),
+                id: entry.id,
+                actor: entry.actor,
+                summary: entry.summary,
+                refs: entry.refs,
+                meta: entry.meta,
             })
             .collect();
-        Ok(json!({"values": values}))
+        Ok(serde_json::to_value(StateObserveResult { values })?)
     }
 
     fn state(&self, key: &str) -> Result<Option<Entry>> {

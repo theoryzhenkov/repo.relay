@@ -20,11 +20,14 @@ use rmcp::{
     },
 };
 use schemars::JsonSchema;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::store::{
-    self, Caller, Delivery, Error, HoldSet, Join, Response, Send, StateSet, Store, WatchSet, Where,
+    self, Caller, Delivery, Error, HoldObserveResult, HoldSet, HoldSetResult, Join, JoinResult,
+    LeaveResult, MessageObserveResult, MessageSendResult, Response, Send, SessionObserveResult,
+    StateObserveResult, StateSet, StateSetResult, Store, ToolDelivery, WaitResult,
+    WatchObserveResult, WatchSet, WatchSetResult, Where,
 };
 
 /// Header whose value identifies the client's connection. It acts as the
@@ -102,53 +105,77 @@ struct Wait {
     timeout_ms: u64,
 }
 
+/// Shared response wrapper emitted for every successful tool call.
+#[derive(JsonSchema, Serialize)]
+struct Envelope<T> {
+    #[serde(flatten)]
+    body: T,
+    /// Change log position this result reflects.
+    pos: i64,
+    /// Whether this node was caught up with its hub.
+    complete: bool,
+    /// Why the result may be incomplete when `complete` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incomplete: Option<String>,
+    /// Pending deliveries for this session, handed out once.
+    #[serde(rename = "_deliveries", skip_serializing_if = "Vec::is_empty")]
+    deliveries: Vec<ToolDelivery>,
+}
+
 fn tools() -> Vec<Tool> {
-    fn tool<Args: JsonSchema + 'static>(name: &'static str, description: &'static str) -> Tool {
+    fn tool<Args: JsonSchema + 'static, Out: JsonSchema + 'static>(
+        name: &'static str,
+        description: &'static str,
+    ) -> Tool {
         Tool::new(name, description, schema_for_type::<Args>())
+            .with_output_schema::<Envelope<Out>>()
     }
     vec![
-        tool::<Join>(
+        tool::<Join, JoinResult>(
             "join",
-            "Start a session on this connection, or update the one it already has. Returns the public session id and a secret credential that resumes the session from another connection.",
+            "Start a session on this connection, or update the one it already has. Returns the public `session` id and a secret `credential` that resumes the session from another connection.",
         ),
-        tool::<Nothing>(
+        tool::<Nothing, LeaveResult>(
             "leave",
             "End the session, release its holds, and cancel its watches.",
         ),
-        tool::<SessionObserve>(
+        tool::<SessionObserve, SessionObserveResult>(
             "session_observe",
             "List the sessions that match `where`, or all of them, with when each was last seen.",
         ),
-        tool::<HoldSet>(
+        tool::<HoldSet, HoldSetResult>(
             "hold_set",
             "Take, release, or break holds, each stating that a session is working on every handle its pattern matches. A take succeeds whatever it overlaps, notifies nobody, and returns the other sessions with overlapping holds as `neighbours`, where `decided` false marks an overlap too costly to settle.",
         ),
-        tool::<HoldObserve>(
+        tool::<HoldObserve, HoldObserveResult>(
             "hold_observe",
             "List the holds that match `where`, or all of them.",
         ),
-        tool::<StateSet>(
+        tool::<StateSet, StateSetResult>(
             "state_set",
             "Write or delete a state key, optionally only if it is still at an expected revision. Returns the new revision.",
         ),
-        tool::<StateObserve>(
+        tool::<StateObserve, StateObserveResult>(
             "state_observe",
             "Read the state keys that match `where`, or all of them.",
         ),
-        tool::<Send>(
+        tool::<Send, MessageSendResult>(
             "message_send",
             "Post a message to the inboxes of handles. Returns, for each target, the sessions holding it and whether each is `watching`, meaning one of its watches matches the message.",
         ),
-        tool::<MessageObserve>(
+        tool::<MessageObserve, MessageObserveResult>(
             "message_observe",
             "Read the messages that match `where`, which needs a condition on `key`, or a whole conversation. Marks the messages read by this session.",
         ),
-        tool::<WatchSet>(
+        tool::<WatchSet, WatchSetResult>(
             "watch_set",
             "Create or cancel this session's watches, which deliver the changes that match their conditions to this session. Returns each new watch in full, with the values relay filled in.",
         ),
-        tool::<Nothing>("watch_observe", "List this session's watches in full."),
-        tool::<Wait>(
+        tool::<Nothing, WatchObserveResult>(
+            "watch_observe",
+            "List this session's watches in full.",
+        ),
+        tool::<Wait, WaitResult>(
             "wait",
             "Return pending deliveries, or block until one arrives or the timeout passes.",
         ),
@@ -404,16 +431,9 @@ fn result(response: Response) -> CallToolResult {
         }
     }
     if !response.deliveries.is_empty() {
-        body["_deliveries"] = response
-            .deliveries
-            .iter()
-            .map(|delivery| {
-                let mut item = json!(delivery);
-                item["id"] = json!(delivery.id);
-                item["time"] = json!(delivery.time);
-                item
-            })
-            .collect();
+        let deliveries: Vec<ToolDelivery> =
+            response.deliveries.into_iter().map(Into::into).collect();
+        body["_deliveries"] = json!(deliveries);
     }
     if failed {
         CallToolResult::structured_error(body)
