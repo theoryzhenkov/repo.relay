@@ -2,7 +2,7 @@
 scope: L1
 summary: "Conventions for coordinating over relay: joining, watching your own inbox, naming handles, hold contexts, neighbours, conditions, messages, metadata, and state."
 depends:
-  - playbook/docs/L0-relay
+  - playbook/docs/L0-relay@9e4c025c2fd4
 ---
 
 # Relay coordination
