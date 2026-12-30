@@ -43,10 +43,11 @@ async fn a_message_lands_in_each_targets_inbox() {
     let keys: Vec<_> = mesh
         .log(start)
         .iter()
-        .map(|entry| json!([entry["collection"], entry["key"]]))
+        .map(|entry| json!([entry["collection"], entry["key"], entry["id"]]))
         .collect();
-    // `@.*` is a handle here, not a pattern that also reaches `@a`.
-    assert_eq!(json!(keys), json!([["inbox", "@a"], ["inbox", "@.*"]]));
+    // One entry. `@.*` is a handle here, not a pattern that also reaches `@a`.
+    assert_eq!(json!(keys), json!([["inbox", ["@a", "@.*"], sent["id"]]]));
+    assert!(inbox(&mesh, "milo", "@b").await.is_empty());
     let read = inbox(&mesh, "milo", "@a").await;
     assert_eq!(read[0]["id"], sent["id"]);
     assert_eq!(read[0]["content"], "hi");
@@ -162,6 +163,11 @@ async fn the_result_says_who_holds_each_target_and_whether_they_are_watching() {
         ]})
     };
 
+    // Every session starts with a watch on what it holds.
+    assert_eq!(holders("@nora").await, watching(true, true));
+    for who in ["nora", "iris"] {
+        mesh.unwatch(who).await;
+    }
     assert_eq!(holders("@nora").await, watching(false, false));
     // A watch counts only if it matches this message.
     let tagged = json!({"where": {"collection": "inbox", "key": "@nora", "meta.tag": "ask"}});
@@ -304,6 +310,30 @@ async fn a_session_reads_only_inboxes_it_may_and_what_it_sent() {
     assert!(error.contains("cannot read"), "{error}");
 }
 
+// @special: docs/messages/L1-messages#sending msg-inbox
+// @special: docs/messages/L1-messages#reading read-scope
+#[tokio::test]
+async fn a_message_to_several_handles_needs_scope_on_all_to_send_and_on_one_to_read() {
+    let mesh = Mesh::new();
+    let bot = mesh
+        .join_scoped("bot", &["inbox/open"], &["inbox/open", "hold/.*"])
+        .await;
+    mesh.join("milo").await;
+    let both = json!({"targets": ["hidden", "open"], "content": "hi"});
+    let start = mesh.head();
+    mesh.refused("bot", "message_send", both.clone()).await;
+    assert_eq!(mesh.head(), start);
+
+    mesh.hold("bot", "open").await;
+    let sent = mesh.ok("milo", "message_send", both).await;
+    let holder = json!([{"session": bot, "watching": true}]);
+    assert_eq!(sent["targets"][1]["holders"], holder);
+    let delivered = mesh.deliveries("bot").await;
+    assert_eq!(delivered[0]["key"], json!(["hidden", "open"]));
+    let read = inbox(&mesh, "bot", "open").await;
+    assert_eq!(read[0]["targets"], json!(["hidden", "open"]));
+}
+
 // @special: docs/messages/L1-messages#reading msg-conversation
 #[tokio::test]
 async fn a_conversation_is_everything_refs_between_messages_connect() {
@@ -368,11 +398,10 @@ async fn a_reply_that_arrives_first_is_connected_once_its_message_does() {
     let root = post(&a, "me", "x", "root", &[]).await;
     post(&a, "me", "y", "reply", &[&root]).await;
     let (asked, answered): (Vec<Entry>, Vec<Entry>) = a
-        .log(0)
+        .log_raw()
         .into_iter()
-        .filter(|entry| entry["collection"] == "inbox")
-        .map(|entry| serde_json::from_value(entry).unwrap())
-        .partition(|entry: &Entry| entry.key == "x");
+        .filter(|entry| entry.collection == "inbox")
+        .partition(|entry| entry.data["targets"][0] == "x");
 
     let b = Member::wide(&hub);
     b.join("me").await;

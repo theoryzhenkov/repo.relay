@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, HeaderValue};
 
 /// The version of the exchange between node and hub. It changes only when the
 /// exchange does. v0.3, which names none, counts as 1.
-pub const SYNC_VERSION: u32 = 2;
+pub const SYNC_VERSION: u32 = 3;
 const UNNAMED_SYNC_VERSION: u32 = 1;
 
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");

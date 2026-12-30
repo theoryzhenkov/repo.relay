@@ -560,7 +560,7 @@ async fn the_cli_releases_breaks_and_cancels() {
     let watch = ["watch", "add", "state", "k", "--mode", "stream"];
     let created = run(&nora, &watch)["created"][0]["watch"].clone();
     let watches = run(&nora, &["watch", "list"]);
-    assert_eq!(watches["watches"].as_array().unwrap().len(), 1, "{watches}");
+    assert_eq!(watches["watches"].as_array().unwrap().len(), 3, "{watches}");
     let canceled = run(&nora, &["watch", "cancel", created.as_str().unwrap()]);
     assert_eq!(canceled["canceled"], json!([created]));
 

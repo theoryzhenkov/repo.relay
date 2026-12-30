@@ -30,9 +30,10 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS log (
   pos INTEGER PRIMARY KEY AUTOINCREMENT,
   rev TEXT NOT NULL UNIQUE,
-  -- The change's id: a message's own, shared by its entries, or else the revision.
+  -- The change's id, which is the revision.
   id TEXT NOT NULL,
   collection TEXT NOT NULL,
+  -- Empty for a message, whose targets are in `data` and in `targets`.
   key TEXT NOT NULL,
   actor TEXT NOT NULL,
   summary TEXT NOT NULL,
@@ -43,6 +44,14 @@ CREATE TABLE IF NOT EXISTS log (
 );
 CREATE INDEX IF NOT EXISTS log_key ON log (collection, key, pos);
 CREATE INDEX IF NOT EXISTS log_id ON log (id);
+
+-- Which handles each message went to. Rows go with their log entries.
+CREATE TABLE IF NOT EXISTS targets (
+  target TEXT NOT NULL,
+  pos INTEGER NOT NULL REFERENCES log (pos) ON DELETE CASCADE,
+  PRIMARY KEY (target, pos)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS targets_pos ON targets (pos);
 
 -- Which log entries name a change in their refs. A referring entry can be here
 -- before the one it names. Rows go with their log entries.
@@ -135,10 +144,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   session TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
-  watch TEXT NOT NULL,
-  -- What the watch selects and may read, which outlives a `once` watch.
-  definition TEXT NOT NULL,
   collection TEXT NOT NULL,
+  -- As JSON: a string, or for a message the list of its targets.
   key TEXT,
   change TEXT,
   actor TEXT,
@@ -151,7 +158,17 @@ CREATE TABLE IF NOT EXISTS deliveries (
 CREATE INDEX IF NOT EXISTS deliveries_session ON deliveries (session, seq);
 CREATE INDEX IF NOT EXISTS deliveries_at ON deliveries (at);
 CREATE INDEX IF NOT EXISTS deliveries_pending ON deliveries (session, seq) WHERE handed IS NULL;
-CREATE INDEX IF NOT EXISTS deliveries_replaceable ON deliveries (watch, key) WHERE handed IS NULL;
+
+-- The watches that matched what a delivery tells of.
+CREATE TABLE IF NOT EXISTS delivery_watches (
+  id INTEGER PRIMARY KEY,
+  seq INTEGER NOT NULL REFERENCES deliveries (seq) ON DELETE CASCADE,
+  watch TEXT NOT NULL,
+  -- What the watch selects and may read, which outlives a `once` watch.
+  definition TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS delivery_watches_seq ON delivery_watches (seq);
+CREATE INDEX IF NOT EXISTS delivery_watches_watch ON delivery_watches (watch);
 
 CREATE TABLE IF NOT EXISTS reads (
   message TEXT NOT NULL,

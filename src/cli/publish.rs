@@ -11,7 +11,7 @@ use std::{
     },
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -241,8 +241,9 @@ struct Publisher {
     session: Option<String>,
     /// How much output the published value covers.
     published: Option<u64>,
-    /// The id of the job's published end.
-    ended: Option<String>,
+    /// The watch that tells the owner of a background job when it ends.
+    watch: Option<String>,
+    has_ended: bool,
 }
 
 /// Publishes the job, and once its end is published, deletes old jobs.
@@ -255,7 +256,7 @@ async fn publish(
 ) {
     let mut publisher = Publisher::new(start);
     publisher.follow(told, tail, warning, config).await;
-    if let (Some(_), Some(session)) = (&publisher.ended, &publisher.session) {
+    if let (true, Some(session)) = (publisher.has_ended, &publisher.session) {
         // The job has ended, so nobody waits for this: the warning's channel,
         // which `--bg` waits on, closed with the command.
         let key = publisher.key(session);
@@ -279,7 +280,8 @@ impl Publisher {
             start,
             session: None,
             published: None,
-            ended: None,
+            watch: None,
+            has_ended: false,
         }
     }
 }
@@ -341,6 +343,7 @@ impl Publisher {
                     lock(warning).take();
                 }
                 if refused {
+                    self.unwatch(limits.publish_timeout).await;
                     return;
                 }
             }
@@ -376,17 +379,39 @@ impl Publisher {
 
     /// Does what is left to do to publish the job as it is now.
     async fn step(&mut self, end: Option<&Outcome>, total: u64, output: &str) -> Result<()> {
-        if self.ended.is_none() {
-            let rev = self.write(end, output).await?;
-            self.published = Some(total);
-            if end.is_some() {
-                self.ended = Some(rev);
-            }
+        // Before the first write, so that if a lost answer leaves a second watch,
+        // both match the same end and make one delivery.
+        if self.watch.is_none() && self.start.job["background"] == true {
+            self.watch = Some(self.watch_end().await?);
         }
-        if let (Some(end), true) = (end, self.start.job["background"] == true) {
-            self.tell_owner(end, output).await?;
-        }
+        self.write(end, output).await?;
+        self.published = Some(total);
+        self.has_ended = end.is_some();
         Ok(())
+    }
+
+    /// Has the node tell the owning session when the job is no longer running.
+    async fn watch_end(&mut self) -> Result<String> {
+        let session = self.session().await?;
+        let watch = json!({
+            "where": {
+                "collection": "state", "key": self.key(&session), "actor": "me",
+                "value.status": {"not": "running"},
+            },
+            "mode": "condition", "once": true,
+        });
+        let create = json!({"create": [watch]});
+        let created = self.client.tool("watch_set", create).await?;
+        let watch = created["created"][0]["watch"].as_str();
+        Ok(watch.context("the node named no watch")?.to_owned())
+    }
+
+    /// Cancels the watch of a job that will never be published.
+    async fn unwatch(&mut self, patience: Duration) {
+        if let Some(watch) = self.watch.take() {
+            let cancel = self.client.tool("watch_set", json!({"cancel": [watch]}));
+            let _ = tokio::time::timeout(patience, cancel).await;
+        }
     }
 
     async fn session(&mut self) -> Result<String> {
@@ -402,7 +427,7 @@ impl Publisher {
         Ok(session)
     }
 
-    async fn write(&mut self, end: Option<&Outcome>, output: &str) -> Result<String> {
+    async fn write(&mut self, end: Option<&Outcome>, output: &str) -> Result<()> {
         let mut job = self.start.job.clone();
         job["output"] = json!(output);
         match end {
@@ -419,9 +444,8 @@ impl Publisher {
         let key = self.key(&session);
         let summary = self.summary(end);
         let write = json!({"key": key, "value": job, "summary": summary});
-        let written = self.client.tool("state_set", write).await?;
-        let rev = written["id"].as_str();
-        Ok(rev.context("the node named no id")?.to_owned())
+        self.client.tool("state_set", write).await?;
+        Ok(())
     }
 
     fn summary(&self, end: Option<&Outcome>) -> String {
@@ -437,19 +461,6 @@ impl Publisher {
             }
         };
         format!("job {} {status}", self.start.id)
-    }
-
-    async fn tell_owner(&mut self, end: &Outcome, output: &str) -> Result<()> {
-        let summary = self.summary(Some(end));
-        let (command, cwd) = (&self.start.job["command"], &self.start.job["cwd"]);
-        let content =
-            format!("{summary}\ncommand: {command}\ncwd: {cwd}\nend of output:\n{output}");
-        let message = json!({
-            "targets": [format!("session:{}", self.session().await?)],
-            "content": content, "refs": self.ended.as_slice(),
-        });
-        self.client.tool("message_send", message).await?;
-        Ok(())
     }
 }
 

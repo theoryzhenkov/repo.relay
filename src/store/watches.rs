@@ -52,9 +52,10 @@ pub struct WatchSet {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewWatch {
-    /// Conditions by field name; all must hold. Needs `collection` (a plain value: session, hold, state, or inbox) and a condition on `key` (session id, hold pattern, state key, or handle). Other fields: `actor`, `id`, and `meta.<name>` (on a session, the session's); on holds also `holder` and `action` (take, release, or break); on state also `value.<name>`, a top-level field of a JSON value. `me` as `actor` or `holder` stands for this session. Without a condition on `actor`, a watch on session, hold, or state gets `"actor": {"not": "me"}`.
+    /// Conditions by field name; all must hold. Needs `collection` (a plain value: session, hold, state, or inbox) and a condition on `key` (session id, hold pattern, state key, or for a message the handles it went to) or, for hold and inbox, on `holder`. Other fields: `actor`, `id`, and `meta.<name>` (on a session, the session's); on holds `holder` and `action` (take, release, or break); on inbox `holder`, the sessions that hold a handle the message went to; on state also `value.<name>`, a top-level field of a JSON value. `me` as `actor` or `holder` stands for this session. Without a condition on `actor`, a watch on session, hold, or state gets `"actor": {"not": "me"}`.
     #[serde(rename = "where")]
     pub where_: Where,
+    /// On inbox only `stream`.
     #[serde(default)]
     pub mode: Mode,
     /// End the watch after its first delivery.
@@ -140,6 +141,15 @@ impl Watch {
     }
 }
 
+/// What a session hears about unless it cancels these: messages to anything it
+/// holds, and holds of its that others break.
+pub(super) fn default_watches() -> serde_json::Result<Vec<NewWatch>> {
+    serde_json::from_value(json!([
+        {"where": {"collection": "inbox", "holder": "me", "actor": {"not": "me"}}},
+        {"where": {"collection": "hold", "holder": "me", "action": "break"}},
+    ]))
+}
+
 impl Tx<'_> {
     pub fn watch_set(&mut self, me: &Session, args: WatchSet) -> Result<Value> {
         for id in &args.cancel {
@@ -156,34 +166,8 @@ impl Tx<'_> {
             )?;
         }
         let mut created = Vec::new();
-        for mut selector in args.create {
-            let collection = self.check_watch(&selector.where_)?;
-            // A session already knows what it did itself, but may write to its own inbox.
-            if collection != Collection::Inbox {
-                let not_me = Condition::Not(json!("me"));
-                selector.where_.set_default("actor", not_me);
-            }
-            let since = selector.since;
-            let watch = Watch {
-                id: Uuid::new_v4().simple().to_string()[..12].to_owned(),
-                session: me.id.clone(),
-                selector,
-                collection,
-                read: std::iter::once(&me.scope)
-                    .chain(self.node_scope)
-                    .map(|scope| scope.read.clone())
-                    .collect(),
-            };
-            self.write(
-                &me.id,
-                "watch",
-                &watch.id,
-                "create",
-                Note::default(),
-                watch.definition(),
-            )?;
-            created.push(watch.shown());
-            self.catch_up(&watch, since)?;
+        for selector in args.create {
+            created.push(self.create_watch(me, selector)?);
         }
         Ok(serde_json::to_value(WatchSetResult {
             created,
@@ -191,14 +175,58 @@ impl Tx<'_> {
         })?)
     }
 
-    /// The collection of a watch whose conditions are acceptable.
-    pub(super) fn check_watch(&mut self, conditions: &Where) -> Result<Collection> {
+    pub(super) fn create_watch(
+        &mut self,
+        me: &Session,
+        mut selector: NewWatch,
+    ) -> Result<WatchRecord> {
+        let collection = self.check_watch(&selector)?;
+        // A session already knows what it did itself, but may write to its own inbox.
+        if collection != Collection::Inbox {
+            let not_me = Condition::Not(json!("me"));
+            selector.where_.set_default("actor", not_me);
+        }
+        let since = selector.since;
+        let watch = Watch {
+            id: Uuid::new_v4().simple().to_string()[..12].to_owned(),
+            session: me.id.clone(),
+            selector,
+            collection,
+            read: std::iter::once(&me.scope)
+                .chain(self.node_scope)
+                .map(|scope| scope.read.clone())
+                .collect(),
+        };
+        self.write(
+            &me.id,
+            "watch",
+            &watch.id,
+            "create",
+            Note::default(),
+            watch.definition(),
+        )?;
+        self.catch_up(&watch, since)?;
+        Ok(watch.shown())
+    }
+
+    /// The collection of a watch that is acceptable.
+    pub(super) fn check_watch(&mut self, selector: &NewWatch) -> Result<Collection> {
+        let conditions = &selector.where_;
         let collection = conditions.collection()?;
         self.check_fields(conditions, collection, true)?;
         self.prepare(conditions, true)?;
-        if conditions.get("key").is_none() {
+        let has_holder = matches!(collection, Collection::Hold | Collection::Inbox);
+        if conditions.get("key").is_none() && !(has_holder && conditions.get("holder").is_some()) {
+            let or_holder = if has_holder { " or `holder`" } else { "" };
+            return Err(Error::Refused(format!(
+                "`where` of a watch on {} needs a condition on `key`{or_holder}",
+                collection.name()
+            )));
+        }
+        if collection == Collection::Inbox && selector.mode != Mode::Stream {
             return Err(Error::Refused(
-                "`where` of a watch needs a condition on `key`".into(),
+                "a watch on inbox can only have mode `stream`: a message has no current value"
+                    .into(),
             ));
         }
         Ok(collection)
@@ -225,7 +253,7 @@ impl Tx<'_> {
                     [since, pruned],
                     |row| row.get(0),
                 )?;
-                self.insert_gap(watch, pruned - since - kept)?;
+                self.insert_gap(std::slice::from_ref(watch), pruned - since - kept)?;
                 if watch.selector.once {
                     return self.end_once(watch);
                 }
@@ -240,14 +268,14 @@ impl Tx<'_> {
                 "FROM log WHERE collection = ? AND pos > ? ORDER BY pos",
                 (collection, since),
             )?);
-            if watch.selector.mode == Mode::State && watch.collection != Collection::Inbox {
+            if watch.selector.mode == Mode::State {
                 // The latest match is the one with the highest revision.
                 entries.sort_by(|a, b| a.rev.cmp(&b.rev));
             }
         }
         for entry in entries {
             if self.matches(watch, &entry)? {
-                self.enqueue(watch, &entry)?;
+                self.enqueue(std::slice::from_ref(watch), &entry)?;
                 if watch.selector.once {
                     break;
                 }
@@ -256,20 +284,22 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Queues an entry for every watch of this node's sessions that it matches.
-    /// One that arrived after a newer entry for its key matters only to `stream`.
+    /// Queues an entry once for every session of this node that has watches it
+    /// matches. One that arrived after a newer entry for its key matters only to `stream`.
     pub(super) fn route(&mut self, entry: &Entry, is_current: bool) -> Result<()> {
         if entry.collection == "watch" {
             return Ok(());
         }
         for session in self.local_sessions()? {
+            let mut matching = Vec::new();
             for watch in self.watches_of(&session)? {
                 if (is_current || watch.selector.mode == Mode::Stream)
                     && self.matches(&watch, entry)?
                 {
-                    self.enqueue(&watch, entry)?;
+                    matching.push(watch);
                 }
             }
+            self.enqueue(&matching, entry)?;
         }
         Ok(())
     }
@@ -282,13 +312,12 @@ impl Tx<'_> {
         if !self.satisfies(&prepared, entry, &watch.session)? {
             return Ok(false);
         }
-        let name = format!("{}/{}", entry.collection, entry.key);
+        let mut readable = entry.names();
         for read in &watch.read {
-            if !self.stored(read)?.matches(&name) {
-                return Ok(false);
-            }
+            let read = self.stored(read)?;
+            readable.retain(|name| read.matches(name));
         }
-        Ok(true)
+        Ok(!readable.is_empty())
     }
 
     /// Whether one of the session's watches matches an entry.

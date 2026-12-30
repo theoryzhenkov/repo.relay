@@ -5,6 +5,7 @@ depends:
   - docs/L0-relay#boundary@c9445b3b6e5b
 code:
   - src/store/sessions.rs
+  - src/store/words.rs
   - src/store/tokens.rs
   - src/guide.rs
   - config/guide.default.md

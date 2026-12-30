@@ -175,6 +175,15 @@ impl Mesh {
         created["created"][0]["watch"].as_str().unwrap().to_owned()
     }
 
+    /// Cancels every watch of the session, those from joining included.
+    pub async fn unwatch(&self, connection: &str) {
+        let watches = self.ok(connection, "watch_observe", json!({})).await;
+        let watches = watches["watches"].as_array().unwrap().iter();
+        let ids: Vec<_> = watches.map(|watch| &watch["watch"]).collect();
+        self.ok(connection, "watch_set", json!({"cancel": ids}))
+            .await;
+    }
+
     pub async fn set(&self, connection: &str, key: &str, value: Value) -> String {
         let write = json!({"key": key, "value": value, "summary": format!("set {value}")});
         let written = self.ok(connection, "state_set", write).await;

@@ -117,15 +117,6 @@ impl Agent {
         .await
     }
 
-    async fn watch_inbox(&self) {
-        let inbox = format!("session:{}", self.session);
-        let watch =
-            json!({"where": {"collection": "inbox", "key": {"matches": inbox}}, "mode": "stream"});
-        self.client
-            .ok("watch_set", json!({"create": [watch]}))
-            .await;
-    }
-
     /// Writes a job as the session itself.
     async fn write_job(&self, id: &str, job: &Value) {
         let key = format!("jobs/{}/{id}", self.session);
@@ -176,7 +167,6 @@ fn kill(signal: &str, target: &str) {
 async fn a_command_behaves_as_if_run_directly_and_is_published() {
     let node = TestNode::start().await;
     let nora = Agent::join(&node).await;
-    nora.watch_inbox().await;
     let watch =
         json!({"where": {"collection": "state", "key": {"matches": "jobs/.*"}}, "mode": "stream"});
     nora.client
@@ -388,12 +378,12 @@ async fn a_terminal_goes_to_the_command_untouched() {
 }
 
 // @special: docs/jobs/L1-jobs#run run-bg
+// @special: docs/jobs/L1-jobs#run run-bg-notify
 // @special: docs/interface/L1-interface#channels channel-cli
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_of_a_background_job_reaches_a_waiting_session() {
     let node = TestNode::start().await;
     let nora = Agent::join(&node).await;
-    nora.watch_inbox().await;
     let script = "echo hello; while [ ! -e go ]; do sleep 0.02; done; exit 4";
     let finish = || std::fs::write(nora.dir.path().join("go"), "").unwrap();
 
@@ -410,17 +400,19 @@ async fn the_end_of_a_background_job_reaches_a_waiting_session() {
     let delivery: Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(delivery["summary"], format!("job {id} exited with 4"));
 
-    let inbox = json!({"where": {"key": format!("session:{}", nora.session)}});
+    // It tells of the job's published end, and no message was sent.
+    let key = format!("jobs/{}/{id}", nora.session);
+    let ended = json!({"where": {"key": key}});
+    let ended = nora.observer.ok("state_observe", ended).await["values"][0].clone();
+    assert_eq!(delivery["change"], ended["id"]);
+    assert_eq!(delivery["key"], json!(key));
+    assert_eq!(ended["value"]["output"], "hello\n");
+    let inbox = json!({"where": {"key": {"matches": ".*"}}});
     let messages = nora.client.ok("message_observe", inbox).await;
-    let messages = messages["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 1);
-    let content = messages[0]["content"].as_str().unwrap();
-    assert!(content.starts_with(&format!("job {id} exited with 4\n")));
-    assert!(content.ends_with("hello\n"));
-    // It refers to the job's published end.
-    let key = json!({"where": {"key": format!("jobs/{}/{id}", nora.session)}});
-    let ended = nora.observer.ok("state_observe", key).await;
-    assert_eq!(messages[0]["refs"], json!([ended["values"][0]["id"]]));
+    assert_eq!(messages["messages"], json!([]));
+    // The watch ended with it, so only those from joining are left.
+    let watches = nora.client.ok("watch_observe", json!({})).await;
+    assert_eq!(watches["watches"].as_array().unwrap().len(), 2);
     assert_eq!(nora.job("exited").await["exit_code"], 4);
 
     // Through an open Events stream.
@@ -605,7 +597,6 @@ async fn an_unpublishable_job_runs_with_one_warning() {
 async fn a_node_that_comes_back_gets_the_job_and_its_end() {
     let node = TestNode::start().await;
     let nora = Agent::join(&node).await;
-    nora.watch_inbox().await;
     let stopped = node.stop().await;
     let (id, warned) = nora.background("while [ ! -e go ]; do sleep 0.02; done; exit 6");
     assert!(warned.contains("cannot reach the node"), "{warned}");
@@ -802,10 +793,9 @@ async fn stalling(node: &str) -> (String, Arc<AtomicUsize>) {
 
 // @special: docs/jobs/L1-jobs#run run-prune-quiet
 #[tokio::test(flavor = "multi_thread")]
-async fn cleaning_up_delays_neither_the_command_nor_the_message_to_its_owner() {
+async fn cleaning_up_delays_neither_the_command_nor_the_news_of_its_end() {
     let node = TestNode::start().await;
     let mut nora = Agent::join(&node).await;
-    nora.watch_inbox().await;
     let (url, stalled) = stalling(&node.url).await;
     nora.url = url;
     let long = LIMITS.replace("publish_timeout = \"1s\"", "publish_timeout = \"60s\"");

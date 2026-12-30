@@ -13,7 +13,7 @@ pub struct HoldSet {
     /// Holds to take. Overlaps never block a take; the reply lists other sessions' overlapping holds.
     #[serde(default)]
     pub take: Vec<Take>,
-    /// Patterns to release: ends every hold of this session that overlaps one of them.
+    /// Holds of this session to end, each by the exact pattern it was taken with. If this session does not hold one of them, the call changes nothing.
     #[serde(default)]
     pub release: Vec<String>,
     /// Holds of other sessions to end.
@@ -188,16 +188,24 @@ impl Tx<'_> {
         me: &Session,
         args: &HoldSet,
     ) -> Result<(Vec<ReleasedHold>, Vec<BrokenHold>)> {
-        let mut released = Vec::new();
-        for source in &args.release {
-            let pattern = self.compile(source)?;
-            for hold in self.holds_of(&me.id)? {
-                // A session's own handle is held for as long as it exists.
-                if hold.key != own_handle(&me.id) && self.overlap(&pattern, &hold.key)?.possible() {
-                    let release = self.end_hold(&me.id, &me.id, &hold.key, "release")?;
-                    released.push(released_hold(release));
-                }
+        let mut released: Vec<ReleasedHold> = Vec::new();
+        let held = self.holds_of(&me.id)?;
+        for pattern in &args.release {
+            if *pattern == own_handle(&me.id) {
+                return Err(Error::Refused(
+                    "a session's own handle cannot be released".into(),
+                ));
             }
+            if !held.iter().any(|hold| hold.key == *pattern) {
+                return Err(Error::Refused(format!(
+                    "this session holds no pattern `{pattern}`, so nothing was changed; give the exact pattern of a hold"
+                )));
+            }
+            if released.iter().any(|hold| hold.pattern == *pattern) {
+                continue;
+            }
+            let release = self.end_hold(&me.id, &me.id, pattern, "release")?;
+            released.push(released_hold(release));
         }
         let mut broken = Vec::new();
         for target in &args.break_ {
@@ -429,9 +437,15 @@ impl Tx<'_> {
         Ok(holders)
     }
 
-    pub(super) fn holds_handle(&mut self, session: &str, handle: &str) -> Result<bool> {
+    fn holds_handle(&mut self, session: &str, handle: &str) -> Result<bool> {
+        self.holds_any(session, &[handle])
+    }
+
+    /// Whether the session holds a pattern that matches one of the handles.
+    pub(super) fn holds_any(&mut self, session: &str, handles: &[&str]) -> Result<bool> {
         for hold in self.holds_of(session)? {
-            if self.stored(&[hold.key])?.matches(handle) {
+            let pattern = self.stored(&[hold.key])?;
+            if handles.iter().any(|handle| pattern.matches(handle)) {
                 return Ok(true);
             }
         }

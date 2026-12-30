@@ -28,10 +28,7 @@ async fn why(node: &Member) -> String {
 
 /// The hub's entries as they travel.
 fn entries_of(store: &Mesh) -> Vec<Entry> {
-    let entries = store.log(0).into_iter();
-    entries
-        .map(|entry| serde_json::from_value(entry).unwrap())
-        .collect()
+    store.log_raw()
 }
 
 fn state_entry(actor: &str, key: &str, value: Value, rev: String) -> Entry {
@@ -464,7 +461,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         .collect();
     assert_eq!(
         foreign.iter().map(|entry| &*entry.key).collect::<Vec<_>>(),
-        ["open/a", "open/a"]
+        ["open/a", ""]
     );
 
     // A node that ignores its scope, or claims another's session, gets nowhere.
@@ -473,6 +470,11 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         collection: "hold".into(),
         data: json!({"action": action, "session": session, "context": "c"}),
         ..state_entry(actor, key, json!(0), stamp(n))
+    };
+    let message = |targets: Value, n| Entry {
+        collection: "inbox".into(),
+        data: json!({"targets": targets, "content": "forged"}),
+        ..state_entry(&me, "", json!(0), stamp(n))
     };
     let forged = vec![
         state_entry(&me, "secret", json!(2), stamp(1)),
@@ -496,9 +498,12 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         Entry {
             collection: "inbox".into(),
             id: theirs["id"].as_str().unwrap().into(),
-            data: json!({"content": "forged"}),
-            ..state_entry(&me, "open/b", json!(2), stamp(9))
+            data: json!({"targets": ["open/b"], "content": "forged"}),
+            ..state_entry(&me, "", json!(2), stamp(9))
         },
+        message(json!(["open/b", "secret"]), 10),
+        message(json!([]), 11),
+        message(json!(["open/b", 1]), 12),
     ];
     let before = hub.current();
     let request = Request {
@@ -511,7 +516,7 @@ async fn the_hub_holds_a_node_to_its_recorded_scope() {
         .unwrap();
     assert_eq!(
         (reply.taken, reply.refused.len()),
-        (10, 10),
+        (13, 13),
         "{:?}",
         reply.refused
     );
@@ -965,7 +970,8 @@ async fn a_session_the_hub_forgot_comes_back_with_its_node() {
     };
     a.sync();
     b.sync();
-    assert_eq!(at_b(), 3);
+    // The session, its two holds, and its two watches.
+    assert_eq!(at_b(), 5);
     for _ in 0..9 {
         for mesh in [&hub, &*a, &*b] {
             mesh.pass(5 * DAY);
@@ -978,7 +984,7 @@ async fn a_session_the_hub_forgot_comes_back_with_its_node() {
     assert_eq!(at_b(), 0);
     a.sync();
     b.sync();
-    assert_eq!(at_b(), 3);
+    assert_eq!(at_b(), 5);
     assert_eq!(a.current(), b.current());
 }
 
@@ -1154,9 +1160,11 @@ async fn step(
             }
         }
         6 => {
-            node.ok("me", "hold_set", json!({"release": [pattern]}))
-                .await;
-            let hold = (session.to_owned(), pattern);
+            let hold = (session.to_owned(), pattern.clone());
+            let release = json!({"release": [pattern]});
+            let released = node.call("me", "hold_set", release).await;
+            let was_held = expected.holds.contains(&hold);
+            assert_eq!(released["error"].is_null(), was_held, "{released}");
             expected.holds.retain(|held| *held != hold);
         }
         7 => {

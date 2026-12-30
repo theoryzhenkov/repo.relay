@@ -14,6 +14,7 @@ mod state;
 mod sync;
 mod tokens;
 mod watches;
+mod words;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -52,7 +53,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 /// The store's file. The number changes with the format, so that each format has
 /// a file of its own and no release touches another's.
-pub const FILE: &str = "relay-4.db";
+pub const FILE: &str = "relay-5.db";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -122,10 +123,10 @@ pub struct Entry {
     #[serde(skip)]
     pub pos: i64,
     pub rev: String,
-    /// The change's id. The entries of one message share it; any other entry's
-    /// is its revision.
+    /// The change's id, which is its revision.
     pub id: String,
     pub collection: String,
+    /// Empty for a message, which has targets instead; see [`Entry::keys`].
     pub key: String,
     pub actor: String,
     pub summary: String,
@@ -160,13 +161,49 @@ impl Entry {
         iso(rev::time_ms(&self.rev))
     }
 
+    /// What the entry is about: its key, or the handles a message went to.
+    fn keys(&self) -> Vec<&str> {
+        if self.collection != "inbox" {
+            return vec![&self.key];
+        }
+        let targets = self.data["targets"].as_array();
+        let targets = targets.into_iter().flatten();
+        targets.filter_map(Value::as_str).collect()
+    }
+
+    /// The names that read scopes apply to. Whoever may read one of them may
+    /// read the entry.
+    fn names(&self) -> Vec<String> {
+        let keys = self.keys().into_iter();
+        keys.map(|key| format!("{}/{key}", self.collection))
+            .collect()
+    }
+
+    /// The key as clients see it.
+    fn shown_key(&self) -> Key {
+        match self.collection.as_str() {
+            "inbox" => Key::Targets(self.keys().into_iter().map(str::to_owned).collect()),
+            _ => Key::One(self.key.clone()),
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
-            "pos": self.pos, "id": self.id, "rev": self.rev, "collection": self.collection, "key": self.key,
+            "pos": self.pos, "id": self.id, "rev": self.rev, "collection": self.collection, "key": self.shown_key(),
             "actor": self.actor, "summary": self.summary, "refs": self.refs,
             "meta": self.meta, "seen": self.seen, "time": self.time(), "data": self.data,
         })
     }
+}
+
+/// What a change is about, as clients see it.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Key {
+    /// A session id, a hold's pattern, or a state key.
+    One(String),
+    /// The handles a message went to.
+    Targets(Vec<String>),
 }
 
 fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
@@ -233,7 +270,7 @@ impl Store {
             }),
             config,
             clock,
-            host: hostname::get()?.to_string_lossy().into_owned(),
+            host: short_host(&hostname::get()?.to_string_lossy()),
             upstream: None,
             guide: None,
             queued: Notify::new(),
@@ -400,7 +437,7 @@ impl Store {
             let mut entries = tx.entries("FROM log WHERE pos > ? ORDER BY pos", [since])?;
             let mut readable = Vec::new();
             for entry in entries.drain(..) {
-                if tx.may_read(&scope, &entry.collection, &entry.key)? {
+                if tx.may_read_entry(&scope, &entry)? {
                     readable.push(entry.to_json());
                 }
             }
@@ -539,6 +576,14 @@ impl Tx<'_> {
             referring.execute(params![id, entry.pos])?;
         }
         drop(referring);
+        if entry.collection == "inbox" {
+            let mut addressed = self
+                .db
+                .prepare_cached("INSERT OR IGNORE INTO targets (target, pos) VALUES (?, ?)")?;
+            for target in entry.keys() {
+                addressed.execute(params![target, entry.pos])?;
+            }
+        }
         self.db
             .execute("UPDATE meta SET rev = max(rev, ?)", [&entry.rev])?;
         let is_current = self.update_current(&entry)?;
@@ -594,16 +639,9 @@ impl Tx<'_> {
         Ok(changed > 0)
     }
 
-    /// Current values in a collection. An inbox's is its newest message.
+    /// Current values in a collection. Messages are never replaced, so an inbox
+    /// has none.
     fn current(&self, collection: &str) -> Result<Vec<Entry>> {
-        if collection == "inbox" {
-            return self.entries(
-                "FROM log WHERE pos IN
-                 (SELECT pos FROM (SELECT pos, max(rev) FROM log
-                  WHERE collection = 'inbox' GROUP BY key)) ORDER BY pos",
-                [],
-            );
-        }
         self.entries(
             "FROM current WHERE collection = ? AND NOT ended ORDER BY pos",
             [collection],
@@ -673,12 +711,10 @@ impl Tx<'_> {
             )));
         }
         for id in &refs {
-            let mut known = false;
-            for entry in self.with_id(id)? {
-                known = known
-                    || entry.actor == me.id
-                    || self.may_read(&me.scope, &entry.collection, &entry.key)?;
-            }
+            let known = match self.with_id(id)? {
+                Some(entry) => entry.actor == me.id || self.may_read_entry(&me.scope, &entry)?,
+                None => false,
+            };
             if !known {
                 return Err(Error::Refused(format!(
                     "`{id}` in refs is not the id of a change this session can read"
@@ -703,13 +739,13 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// The entries of a change. A current value outlives its log entry.
-    fn with_id(&self, id: &str) -> Result<Vec<Entry>> {
-        let mut entries = self.entries("FROM log WHERE id = ? ORDER BY pos", [id])?;
+    /// The entry of a change. A current value outlives its log entry.
+    fn with_id(&self, id: &str) -> Result<Option<Entry>> {
+        let mut entries = self.entries("FROM log WHERE id = ?", [id])?;
         if entries.is_empty() {
             entries = self.entries("FROM current WHERE id = ?", [id])?;
         }
-        Ok(entries)
+        Ok(entries.pop())
     }
 
     fn handle(&self, what: &str, handle: &str) -> Result<()> {
@@ -757,6 +793,12 @@ fn within(what: &str, text: &str, key: &str, limit: usize) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// A machine's name as handles use it, such as `astra` for `Astra.local`.
+fn short_host(name: &str) -> String {
+    let first = name.split('.').next().unwrap_or_default();
+    first.to_lowercase()
 }
 
 fn iso(ms: u64) -> String {

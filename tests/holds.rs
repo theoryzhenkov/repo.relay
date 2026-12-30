@@ -37,10 +37,8 @@ async fn a_session_holds_its_own_handle_until_it_ends() {
     mesh.join("milo").await;
     let own = format!("session:{nora}");
 
-    let released = mesh
-        .ok("nora", "hold_set", json!({"release": [".*"]}))
+    mesh.refused("nora", "hold_set", json!({"release": [own]}))
         .await;
-    assert_eq!(released["released"], json!([]));
     let break_own = json!({"break": [{"holder": nora, "pattern": own}]});
     mesh.refused("milo", "hold_set", break_own).await;
     let sent = mesh.send("milo", &own, "still there?").await;
@@ -175,15 +173,15 @@ async fn a_take_tells_nobody_and_watches_nothing() {
     mesh.hold("milo", "a").await;
     assert!(mesh.deliveries("nora").await.is_empty());
 
-    mesh.send("nora", "a", "hello").await;
-    assert!(mesh.deliveries("milo").await.is_empty());
-    let watches = mesh.ok("milo", "watch_observe", json!({})).await;
-    assert_eq!(watches["watches"], json!([]));
+    let watches = async || mesh.ok("milo", "watch_observe", json!({})).await["watches"].clone();
+    let before = watches().await;
+    mesh.hold("milo", "b").await;
+    assert_eq!(watches().await, before);
 }
 
 // @special: docs/handles/L1-handles#holds hold-release
 #[tokio::test]
-async fn a_release_ends_the_callers_overlapping_holds_only() {
+async fn a_release_ends_exactly_the_holds_it_names_or_none() {
     let mesh = Mesh::new();
     mesh.join("nora").await;
     mesh.hold("nora", "a/1").await;
@@ -191,12 +189,20 @@ async fn a_release_ends_the_callers_overlapping_holds_only() {
     for pattern in ["a/1", "a/[0-9]", "b"] {
         mesh.hold("milo", pattern).await;
     }
-    let released = mesh
-        .ok("milo", "hold_set", json!({"release": ["a/.*"]}))
-        .await;
+    // One it does not hold, though it overlaps, undoes the rest of the call too.
+    let start = mesh.head();
+    let take = json!([{"pattern": "c", "context": "c"}]);
+    for pattern in ["a/.*", "a/2", "("] {
+        let release = json!({"release": ["a/1", pattern], "take": take});
+        let error = mesh.refused("milo", "hold_set", release).await;
+        assert!(error.contains(pattern), "{error}");
+    }
+    assert_eq!(mesh.head(), start);
+    let release = json!({"release": ["a/[0-9]", "a/[0-9]"]});
+    let released = mesh.ok("milo", "hold_set", release).await;
     let released = released["released"].as_array().unwrap();
     let patterns: Vec<_> = released.iter().map(|hold| &hold["pattern"]).collect();
-    assert_eq!(patterns, ["a/1", "a/[0-9]"]);
+    assert_eq!(patterns, ["a/[0-9]"]);
     let left = mesh
         .ok(
             "milo",
@@ -204,7 +210,7 @@ async fn a_release_ends_the_callers_overlapping_holds_only() {
             json!({"where": {"key": {"matches": "a/1|b"}}}),
         )
         .await;
-    assert_eq!(left["holds"].as_array().unwrap().len(), 2);
+    assert_eq!(left["holds"].as_array().unwrap().len(), 3);
 }
 
 // @special: docs/handles/L1-handles#holds hold-break
@@ -317,6 +323,7 @@ async fn releases_breaks_and_leaving_name_their_changes() {
     assert_ne!(broken["broken"][0]["hold"]["id"], logged[1]);
     assert!(taken["id"].is_string());
     // Leaving releases the other holds, and ends the session last.
-    assert_eq!(left["released"][0]["id"], logged[2]);
+    let last = logged.len() - 1;
+    assert_eq!(left["released"][1]["id"], logged[last - 1]);
     assert_eq!(left["id"], *logged.last().unwrap());
 }

@@ -1,18 +1,20 @@
 //! Pruning: what is older than the retention window goes, and watchers are told.
 
 use rusqlite::params;
+use serde_json::Value;
 
 use super::{
-    Entry, Result, Tx,
+    Key, Result, Tx,
+    deliveries::key_column,
     watches::{Mode, Watch},
 };
 use crate::rev;
 
 struct Overdue {
     seq: i64,
-    watch: Watch,
+    session: String,
     collection: String,
-    key: Option<String>,
+    key: Option<Key>,
     gap: Option<i64>,
 }
 
@@ -117,51 +119,63 @@ impl Tx<'_> {
     /// Deliveries that waited longer than the retention window.
     fn overdue(&self, floor: u64) -> Result<Vec<Overdue>> {
         let mut statement = self.db.prepare_cached(
-            "SELECT seq, watch, session, definition, collection, key, gap FROM deliveries
+            "SELECT seq, session, collection, key, gap FROM deliveries
              WHERE at < ? AND handed IS NULL ORDER BY +seq",
         )?;
         let rows = statement.query_map(params![floor], |row| {
             Ok(Overdue {
                 seq: row.get(0)?,
-                watch: Watch::new(row.get(1)?, row.get(2)?, row.get(3)?).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        3,
-                        rusqlite::types::Type::Text,
-                        error.into(),
-                    )
-                })?,
-                collection: row.get(4)?,
-                key: row.get(5)?,
-                gap: row.get(6)?,
+                session: row.get(1)?,
+                collection: row.get(2)?,
+                key: key_column(row, 3)?,
+                gap: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Puts the current value, or else a gap, in place of an overdue delivery.
+    /// The watches a delivery is for. None if the delivery is gone.
+    fn watches_behind(&self, overdue: &Overdue) -> Result<Vec<Watch>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT watch, definition FROM delivery_watches WHERE seq = ? ORDER BY id",
+        )?;
+        let rows: Vec<(String, Value)> = statement
+            .query_map([overdue.seq], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(id, definition)| Ok(Watch::new(id, overdue.session.clone(), definition)?))
+            .collect()
+    }
+
+    /// Puts the current value, for watches that want it, and a gap, for the
+    /// others, in place of an overdue delivery.
     fn replace(&mut self, overdue: Overdue) -> Result<()> {
+        let watches = self.watches_behind(&overdue)?;
         self.db
             .execute("DELETE FROM deliveries WHERE seq = ?", [overdue.seq])?;
-        let Overdue {
-            watch,
-            collection,
-            key,
-            gap,
-            ..
-        } = overdue;
-        if watch.selector.mode != Mode::Stream
-            && let Some(key) = key
-        {
-            let newest: Option<Entry> = self
-                .current(&collection)?
-                .into_iter()
-                .rfind(|entry| entry.key == key);
-            if let Some(entry) = newest
-                && self.matches(&watch, &entry)?
+        let newest = match &overdue.key {
+            Some(Key::One(key)) if watches.iter().any(|it| it.selector.mode != Mode::Stream) => {
+                let current = self.current(&overdue.collection)?;
+                current.into_iter().rfind(|entry| entry.key == *key)
+            }
+            _ => None,
+        };
+        let (mut told, mut missed) = (Vec::new(), Vec::new());
+        for watch in watches {
+            if let Some(entry) = &newest
+                && watch.selector.mode != Mode::Stream
+                && self.matches(&watch, entry)?
             {
-                return self.insert_match(&watch, &entry);
+                // One that is not overdue yet may tell of the same value.
+                self.withdraw(&watch, &entry.shown_key())?;
+                told.push(watch);
+            } else {
+                missed.push(watch);
             }
         }
-        self.insert_gap(&watch, gap.unwrap_or(1))
+        if let Some(entry) = &newest {
+            self.insert_match(&told, entry)?;
+        }
+        self.insert_gap(&missed, overdue.gap.unwrap_or(1))
     }
 }

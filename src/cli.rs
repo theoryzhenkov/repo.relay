@@ -247,9 +247,9 @@ pub enum Watch {
     Add {
         /// session, hold, state, or inbox
         collection: String,
-        /// Regular expression the key must match.
+        /// Regular expression the key must match. On hold and inbox, `--where holder=me` can take its place.
         pattern: Option<String>,
-        /// stream (the default), state, or condition
+        /// stream (the default), state, or condition; on inbox only stream
         #[arg(long)]
         mode: Option<String>,
         #[command(flatten)]

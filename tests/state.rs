@@ -108,7 +108,7 @@ async fn every_kind_of_write_appends_one_numbered_entry() {
             ["session", milo],
             ["hold", "a"],
             ["state", "k"],
-            ["inbox", "@nora"],
+            ["inbox", ["@nora"]],
             ["watch", watch]
         ])
     );
@@ -164,9 +164,9 @@ async fn every_change_is_read_back_with_the_same_fields() {
         assert_eq!(read["meta"], json!({"commit": "abc"}));
     }
     let log = mesh.log(start);
-    assert_eq!(log[0]["id"], log[0]["rev"]);
-    assert_eq!((&log[2]["id"], &log[3]["id"]), (&sent["id"], &sent["id"]));
-    assert_ne!(log[2]["rev"], log[3]["rev"]);
+    assert_eq!(log.len(), 3);
+    assert!(log.iter().all(|entry| entry["id"] == entry["rev"]));
+    assert_eq!(log[2]["id"], sent["id"]);
 }
 
 // @special: docs/state/L1-state#changes change-set-by-relay

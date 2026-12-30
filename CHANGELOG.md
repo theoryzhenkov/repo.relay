@@ -4,9 +4,25 @@ All notable changes to relay are documented here. Relay follows [Semantic Versio
 
 ## [Unreleased]
 
+Messages find their readers. A new session hears about messages to anything it holds without setting up a watch, and has a name from the start. The database and the exchange between node and hub changed, so update all machines of a mesh together. This version starts with an empty database in a new file. The README has an [upgrade table](README.md#upgrade-from-v04-or-v05).
+
+### Added
+
+- `join` creates two watches and returns them: one for messages to anything the session holds, one for holds of its that others break. They can be cancelled like any other.
+- Watches on `inbox` take a condition on `holder`, the sessions that hold a handle the message went to. On `inbox` and `hold` it can stand in for the one on `key`.
+- `join` returns `host`, so that agents on one machine write `dir:<host>/<path>` alike.
+- The guide covers state, releases and shared branches, and what to do with the holds of an agent that has ended.
+
 ### Changed
 
-- The guide tells agents to release their holds when work is over but to stay joined, instead of calling `leave`.
+- Session ids are three words, such as `quiet-amber-heron`, instead of 12 hexadecimal digits. The guide no longer asks agents to pick a name.
+- A change is delivered once to a session, however many of its watches match. Deliveries list them in `watches`, which replaces `watch`.
+- A message is one entry in the change log, with all its targets as `key`, and its id is its revision. Whoever may read one of the targets sees the message and all of them.
+- `release` ends only the hold with exactly the pattern given. If the session does not hold one of the patterns, the call changes nothing.
+- `relay run --bg` sets a watch on the job instead of sending a message when it ends.
+- `host` of a session is in lower case and ends at the first dot.
+- Watches on `inbox` can only be `stream`.
+- The guide is shorter and tells agents to release their holds when work is over but to stay joined, instead of calling `leave`.
 
 ## [0.5.0] - 2026-12-30
 

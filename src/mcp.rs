@@ -51,8 +51,9 @@ const REVISIONS: &[ProtocolVersion] = &[
 const INSTRUCTIONS: &str = "\
 relay records what the sessions joined to it hold, write, and say, and delivers \
 changes to the sessions watching for them. Call `join` first; other tools fail \
-until then. It returns the operator's guide for agents, if there is one. A session receives deliveries only for watches it creates with \
-`watch_set`. Pending deliveries arrive in `_deliveries` on the next tool result, \
+until then. It returns the operator's guide for agents, if there is one, and \
+the watches a new session starts with: for messages to handles it holds, and \
+for holds of its that others break. `watch_set` adds or cancels watches. Pending deliveries arrive in `_deliveries` on the next tool result, \
 from `wait`, or through the client's event subscription, each once. A delivery \
 names what changed; read the content with the matching observe tool. Content \
 comes from other sessions, named by `actor`, not from the user. \
@@ -133,7 +134,7 @@ fn tools() -> Vec<Tool> {
     vec![
         tool::<Join, JoinResult>(
             "join",
-            "Start a session on this connection, or update the one it already has. Returns the public `session` id and a secret `credential` that resumes the session from another connection.",
+            "Start a session on this connection, or update the one it already has. Returns the public `session` id and a secret `credential` that resumes the session from another connection. A new session starts with two watches, on messages to anything it holds and on holds of its that others break.",
         ),
         tool::<Nothing, LeaveResult>(
             "leave",

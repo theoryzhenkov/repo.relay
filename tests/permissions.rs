@@ -67,7 +67,7 @@ fn assert_private(dir: &Path, expected: &[&str]) {
     }
 }
 
-const FILES: [&str; 4] = ["relay-4.db", "relay-4.db-wal", "relay-4.db-shm", "token"];
+const FILES: [&str; 4] = ["relay-5.db", "relay-5.db-wal", "relay-5.db-shm", "token"];
 
 // @special: docs/security/L1-security#security sec-files
 #[test]

@@ -209,10 +209,9 @@ impl Tx<'_> {
                 break;
             }
             if let Err(reason) = self.admit(node, scope, entry)? {
-                reply.refused.push(format!(
-                    "{}/{} by {}: {reason}",
-                    entry.collection, entry.key, entry.actor
-                ));
+                let names = entry.names().join(", ");
+                let refused = format!("{names} by {}: {reason}", entry.actor);
+                reply.refused.push(refused);
             }
             reply.taken += 1;
         }
@@ -229,7 +228,7 @@ impl Tx<'_> {
         }
 
         let read = self.stored(&scope.read)?;
-        let readable = |entry: &Entry| read.matches(&format!("{}/{}", entry.collection, entry.key));
+        let readable = |entry: &Entry| entry.names().iter().any(|name| read.matches(name));
         let forgotten: i64 = self
             .db
             .query_row("SELECT forgotten_pos FROM meta", [], |row| row.get(0))?;
@@ -359,7 +358,7 @@ impl Tx<'_> {
         if !rev::is_valid(&entry.rev) {
             return refuse("malformed revision");
         }
-        if entry.collection != "inbox" && entry.id != entry.rev {
+        if entry.id != entry.rev {
             return refuse("malformed id");
         }
         if self.home(&entry.actor)?.is_some_and(|home| home != node) {
@@ -374,7 +373,7 @@ impl Tx<'_> {
             ("watch", "create") => {
                 let watch = Watch::from_entry(entry.clone())
                     .map_err(|_| Error::Refused("malformed watch".into()))?;
-                self.check_watch(&watch.selector.where_)?;
+                self.check_watch(&watch.selector)?;
                 for read in &watch.read {
                     self.stored(read)?;
                 }
@@ -394,22 +393,31 @@ impl Tx<'_> {
                 let pattern: Pattern = self.compile(&entry.key)?;
                 self.require_holdable(&entry.key, &pattern, &scope.write, "the node's credential")
             }
-            ("state", "" | "delete") => self.require_node_write(scope, "key", entry),
+            ("state", "" | "delete") => self.require_node_write(scope, "key", "state", &entry.key),
             ("inbox", "") if is_content(&entry.data["content"]) => {
-                let known = self.with_id(&entry.id)?;
-                let is_theirs = |it: &Entry| it.collection != "inbox" || it.actor != entry.actor;
-                if entry.id.is_empty() || known.iter().any(is_theirs) {
-                    return refuse("not an id its message could have");
+                let targets = entry.keys();
+                let listed = entry.data["targets"].as_array().map_or(0, Vec::len);
+                if targets.is_empty() || targets.len() != listed || !entry.key.is_empty() {
+                    return refuse("malformed targets");
                 }
-                self.require_node_write(scope, "target", entry)
+                for target in targets {
+                    self.require_node_write(scope, "target", "inbox", target)?;
+                }
+                Ok(())
             }
             _ => refuse("not an entry its session could have written"),
         }
     }
 
-    fn require_node_write(&mut self, scope: &Scope, what: &str, entry: &Entry) -> Result<()> {
-        self.handle(what, &entry.key)?;
-        let name = format!("{}/{}", entry.collection, entry.key);
+    fn require_node_write(
+        &mut self,
+        scope: &Scope,
+        what: &str,
+        collection: &str,
+        key: &str,
+    ) -> Result<()> {
+        self.handle(what, key)?;
+        let name = format!("{collection}/{key}");
         if self.stored(&scope.write)?.matches(&name) {
             return Ok(());
         }

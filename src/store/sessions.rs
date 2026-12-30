@@ -4,7 +4,6 @@ use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use crate::guide::Guide;
 
@@ -12,6 +11,8 @@ use super::{
     Collection, Entry, Error, Meta, Note, Result, Tx, Where, hash,
     holds::{ReleasedHold, own_handle, released_hold},
     iso, secret,
+    watches::{WatchRecord, default_watches},
+    words,
 };
 
 /// Patterns over `<collection>/<key>` that a token may read and write.
@@ -62,8 +63,13 @@ pub struct JoinResult {
     pub credential: String,
     /// Whether an existing session was resumed.
     pub resumed: bool,
+    /// This machine's name, the same for every session on it.
+    pub host: String,
     /// Change log id of the session's current entry.
     pub id: Option<String>,
+    /// The watches a new session starts with: one for messages to anything it holds, one for holds of its that others break.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watches: Option<Vec<WatchRecord>>,
     /// The operator's guide for agents, given to a new session if there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide: Option<Guide>,
@@ -141,7 +147,7 @@ impl Tx<'_> {
             Some(session) => (session.id, true),
             None => {
                 let (token, scope) = self.token(args.token.as_deref().or(connection_token))?;
-                let id = Uuid::new_v4().simple().to_string()[..12].to_owned();
+                let id = self.new_session_id()?;
                 self.db.execute(
                     "INSERT INTO sessions (id, scope, token, last_seen) VALUES (?, ?, ?, ?)",
                     params![id, serde_json::to_string(&scope)?, token, self.now],
@@ -189,20 +195,48 @@ impl Tx<'_> {
                 data,
             )?;
         }
+        let mut watches = None;
         if !resumed {
             let data =
                 json!({"action": "take", "session": id, "context": "this session's own handle"});
             self.write(&id, "hold", &own_handle(&id), "take", Note::default(), data)?;
+            let me = self.session_on(Some(connection))?;
+            let mut created = Vec::new();
+            for selector in default_watches()? {
+                created.push(self.create_watch(&me, selector)?);
+            }
+            watches = Some(created);
         }
         let change = self.session_entry(&id)?.map(|entry| entry.id);
         let result = JoinResult {
             session: id.clone(),
             credential,
             resumed,
+            host: self.host.to_owned(),
             id: change,
+            watches,
             guide: None,
         };
         Ok((serde_json::to_value(result)?, id))
+    }
+
+    /// An id made of words, which nothing in this store has ever been called.
+    fn new_session_id(&self) -> Result<String> {
+        loop {
+            let id = words::pick();
+            let is_known: bool = self.db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)
+                 OR EXISTS (SELECT 1 FROM log WHERE actor = ?1)
+                 OR EXISTS (SELECT 1 FROM current WHERE actor = ?1 OR holder = ?1)
+                 OR EXISTS (SELECT 1 FROM homes WHERE session = ?1)
+                 OR EXISTS (SELECT 1 FROM reads WHERE session = ?1)",
+                [&id],
+                |row| row.get(0),
+            )?;
+            if !is_known {
+                return Ok(id);
+            }
+        }
     }
 
     pub fn leave(&mut self, me: &Session) -> Result<Value> {
@@ -380,6 +414,17 @@ impl Tx<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the scope covers what the entry is about, or for a message one of
+    /// the handles it went to.
+    pub(crate) fn may_read_entry(&mut self, scope: &Scope, entry: &Entry) -> Result<bool> {
+        for key in entry.keys() {
+            if self.may_read(scope, &entry.collection, key)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn may_read(&mut self, scope: &Scope, collection: &str, key: &str) -> Result<bool> {

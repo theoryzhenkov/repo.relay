@@ -38,8 +38,10 @@ async fn a_watched_message_is_pushed_without_its_body() {
     let event = frames.next("notifications/events/event").await;
     let from = milo.ok("session_observe", json!({})).await;
     assert_eq!(event["name"], "relay.delivery", "{event}");
-    assert_eq!(event["data"]["watch"], watch["created"][0]["watch"]);
-    assert_eq!(event["data"]["key"], "@nora");
+    let watches = event["data"]["watches"].as_array().unwrap();
+    assert_eq!(watches.len(), 2, "{event}");
+    assert!(watches.contains(&watch["created"][0]["watch"]));
+    assert_eq!(event["data"]["key"], json!(["@nora"]));
     assert_eq!(event["data"]["summary"], "review?");
     assert_eq!(event["data"]["actor"], from["sessions"][1]["session"]);
     assert!(!event.to_string().contains("long secret body"));

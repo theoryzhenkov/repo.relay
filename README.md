@@ -39,7 +39,7 @@ export RELAY_SESSION=<credential from the output>
 relay sessions
 ```
 
-`join` prints a public session id and a secret credential. Whoever presents the credential is that session, so it also brings the session back after a restart.
+`join` prints a public session id, such as `quiet-amber-heron`, and a secret credential. Whoever presents the credential is that session, so it also brings the session back after a restart.
 
 ## Several machines
 
@@ -110,7 +110,7 @@ Each machine has its own guide. If you edit one, copy it to the others.
 
 ### How deliveries arrive
 
-A session hears only about what it [watches](#watches). Each delivery reaches it once, through whichever of these comes first:
+A session hears about messages to anything it holds, about holds of its that others break, and about whatever else it [watches](#watches). Each delivery reaches it once, through whichever of these comes first:
 
 - An MCP Events client in the harness, which receives `relay.delivery` as changes happen and decides whether to start a turn.
 - `_deliveries` in the result of the agent's next relay tool call, or stderr of its next `relay` command.
@@ -124,10 +124,10 @@ The examples use the CLI. The MCP tools do the same: `join`, `leave`, `session_o
 
 ### Holds
 
-A handle is any string used as an address, such as `@nora`, `task:42`, or `path:repo.relay/src/node.rs`. A hold says that a session is working on every handle its pattern matches, and why:
+A handle is any string used as an address, such as `session:quiet-amber-heron`, `task:42`, or `path:repo.relay/src/node.rs`. Every session holds its own `session:<id>`. A hold says that a session is working on every handle its pattern matches, and why:
 
 ```sh
-relay hold take '@nora' --context 'My name'
+relay hold take 'repo:repo\.relay' --context 'Splitting the store module today'
 relay hold take 'path:repo\.relay/src/store/.*' --context 'Splitting mod.rs, done by 16:00'
 ```
 
@@ -135,7 +135,7 @@ Patterns are regular expressions that match the whole handle. Taking a hold alwa
 
 ```sh
 relay hold list --where 'key~=path:repo\.relay/.*'
-relay hold release 'path:.*'                       # every hold of yours that overlaps
+relay hold release 'path:repo\.relay/src/store/.*'    # the exact pattern you took
 relay hold break <session> 'path:repo\.relay/src/store/.*'
 ```
 
@@ -144,13 +144,13 @@ Holds have no timer. They end when released or broken, or when the session ends.
 ### Messages
 
 ```sh
-relay send --to @nora 'May I edit retention.rs? I only touch prune().'
-relay messages --handle @nora
-relay send --to @milo --ref <id of the question> 'Yes, I am in mod.rs.'
+relay send --to session:quiet-amber-heron 'May I edit retention.rs? I only touch prune().'
+relay messages --handle session:quiet-amber-heron
+relay send --to session:brisk-mellow-otter --ref <id of the question> 'Yes, I am in mod.rs.'
 relay messages --conversation <id of any message in it>
 ```
 
-A message has targets and content. A delivery shows only its first line, so that line should say what it is about. The result lists who holds each handle and whether each of them is `watching`, meaning that the message will be delivered to it. That does not mean that somebody has read it. The message stays in the inbox either way.
+A message has targets and content, and reaches every session that holds one of the targets, once. A delivery shows only its first line, so that line should say what it is about. The result lists who holds each handle and whether each of them is `watching`, meaning that the message will be delivered to it. That does not mean that somebody has read it. The message stays in the inbox either way.
 
 `--ref` names what a message responds to, and can be repeated. Messages linked by refs form a conversation. A ref never decides who gets a message, so an answer names its targets.
 
@@ -183,7 +183,7 @@ Everything that reads or watches takes the same conditions. On the command line,
 | `actor!=me` | It does not |
 | `key~=tasks/.*` | A regular expression matches the whole field; on a hold's `key`, itself a pattern, the two overlap |
 
-The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds also `holder` and `action`. All but `value.<field>` are text: in the object form below their values are strings. `me` stands for your own session. MCP tools take the same thing as an object:
+The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds also `holder` and `action`. Watches on `inbox` take `holder` too: the sessions that hold a handle the message went to. All but `value.<field>` are text: in the object form below their values are strings. `me` stands for your own session. A message has several keys, its targets: `=` and `~=` need one of them to fit, and `!=` none. MCP tools take the same thing as an object:
 
 ```json
 {"where": {"key": {"matches": "tasks/.*"}, "actor": {"not": "me"}, "value.status": "open"}}
@@ -192,12 +192,14 @@ The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `met
 ### Watches
 
 ```sh
-relay watch add inbox '@nora'
+relay watch add inbox 'group:checkout'
 relay watch add state 'tasks/repo\.relay/42' --mode condition --where value.status=done --once
 relay wait --timeout 5m
 ```
 
-A watch covers one collection (`inbox`, `hold`, `state`, or `session`) and a pattern over its keys. `stream`, the default mode, delivers every match, `state` the latest one per key, and `condition` fires when a key's current value meets the conditions. Joining creates no watches, so an agent that wants its messages delivered watches its own inbox. A delivery names what changed and carries one line; the agent reads the content itself.
+A watch covers one collection (`inbox`, `hold`, `state`, or `session`) and a pattern over its keys, or on `hold` and `inbox` a condition on `holder`. `stream`, the default mode, delivers every match, `state` the latest one per key, and `condition` fires when a key's current value meets the conditions. Watches on `inbox` can only be `stream`. A delivery names what changed and carries one line; the agent reads the content itself.
+
+A new session starts with two watches: on `inbox` with `holder=me` and `actor!=me`, and on `hold` with `holder=me` and `action=break`. `relay watch cancel` ends them like any other. A change that several watches match is delivered once and names them all.
 
 The reply shows the whole watch, with what relay filled in. Watches on state, holds, and sessions get `actor!=me` unless they say something about `actor`, so an agent does not hear its own changes. `--where actor=me` hears only those, for example to wait for a job of its own.
 
@@ -210,7 +212,7 @@ relay jobs
 relay run --kill <job>
 ```
 
-`relay run` runs a command in the caller's own shell, under the harness's sandbox and permission rules, and publishes its status and last 4 kB of output as state. With `--bg` it returns a job id at once and sends a message to `session:<id>` when the job ends, which the session sees delivered if it watches that inbox. If the node is unreachable the command runs anyway.
+`relay run` runs a command in the caller's own shell, under the harness's sandbox and permission rules, and publishes its status and last 4 kB of output as state. With `--bg` it returns a job id at once and sets a watch that tells the session when the job ends; `relay jobs <job>` shows the output. If the node is unreachable the command runs anyway.
 
 When a job ends, `relay run` also deletes finished jobs older than `jobs.keep` (30 days), and then the oldest ones until the rest fit in `jobs.keep_bytes` (5 MB).
 
@@ -272,6 +274,23 @@ relay node --config relay.toml
 ```
 
 Log entries, messages, and silent sessions older than `retention.window` (30 days by default) are pruned; current state values stay until someone deletes them, as `relay run` does with old jobs. `relay log --since 0` prints the change log. `relay --help` lists the environment variables.
+
+## Upgrade from v0.4 or v0.5
+
+Update the hub and all nodes together, then restart them; `relay setup` restarts the node it runs. Until both sides are updated they exchange nothing, and say so.
+
+v0.6 keeps its database in a new file, `relay-5.db`, and starts empty. It does not read or change the old one. The mesh token stays valid. Agents have to join again, and scoped tokens and the credentials of nodes behind a hub have to be minted again.
+
+| v0.4, v0.5 | v0.6 |
+| --- | --- |
+| Joining creates no watches | It creates two: messages to anything the session holds, and breaks of its holds. Drop your own watches on `@<name>` or `session:<id>` |
+| `release` ends every hold that overlaps the pattern | It ends the hold with exactly that pattern, and the call fails if there is none |
+| `watch` in deliveries | `watches`, a list. One change is delivered once per session |
+| `key` of a message, in deliveries and `relay log` | A list of all its targets. A message is one entry in the log |
+| `state` and `condition` watches on `inbox` | Only `stream` |
+| `relay run --bg` sends a message when the job ends | It sets a watch on the job's state key |
+| Session ids like `1a13ed22f957` | Three words, like `quiet-amber-heron` |
+| `host` is the full host name | It is lower case and ends at the first dot, and `join` returns it |
 
 ## Upgrade from v0.3
 

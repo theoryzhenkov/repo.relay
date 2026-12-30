@@ -69,7 +69,7 @@ impl JsonSchema for Where {
         json_schema!({
             "type": "object",
             "additionalProperties": {
-                "description": "A value the field must equal, {\"not\": value}, or {\"matches\": pattern}, where the pattern is a regular expression that must match the whole string. `key`, `actor`, `id`, `holder`, `action`, and `meta.<name>` are text, so their values are strings. On a hold's `key`, `matches` holds when the two patterns overlap.",
+                "description": "A value the field must have, {\"not\": value}, or {\"matches\": pattern}, where the pattern is a regular expression that must match the whole string. A message has several keys, its targets, and can have several holders: equality and `matches` need one of them to fit, and `not` needs none to. `key`, `actor`, `id`, `holder`, `action`, and `meta.<name>` are text, so their values are strings. On a hold's `key`, `matches` holds when the two patterns overlap.",
                 "anyOf": [
                     {"type": ["string", "number", "boolean", "null", "array"]},
                     {
@@ -133,8 +133,10 @@ fn is_text(name: &str) -> bool {
 }
 
 /// The fields conditions on a collection apply to; `<name>` stands for any.
-fn fields(collection: Collection) -> &'static [&'static str] {
+fn fields(collection: Collection, is_watch: bool) -> &'static [&'static str] {
     match collection {
+        // Who holds a message's targets changes, so only a watch can ask for it.
+        Collection::Inbox if is_watch => &["key", "actor", "id", "holder", "meta.<name>"],
         Collection::Session | Collection::Inbox => &["key", "actor", "id", "meta.<name>"],
         Collection::Hold => &["key", "actor", "id", "holder", "action", "meta.<name>"],
         Collection::State => &["key", "actor", "id", "value.<name>", "meta.<name>"],
@@ -151,21 +153,24 @@ fn is_field(allowed: &[&str], name: &str) -> bool {
 }
 
 impl Entry {
-    fn field(&self, name: &str) -> Option<Cow<'_, Value>> {
-        let text = |text: &str| Some(Cow::Owned(json!(text)));
-        match name {
-            "collection" => text(&self.collection),
-            "key" => text(&self.key),
-            "actor" => text(&self.actor),
-            "id" => text(&self.id),
+    /// The values of a field: usually one, and none if the entry lacks it. A
+    /// message's holders are not in its entry.
+    fn field(&self, name: &str) -> Vec<Cow<'_, Value>> {
+        let text = |text: &str| Cow::Owned(json!(text));
+        let value = match name {
+            "key" => return self.keys().into_iter().map(text).collect(),
+            "collection" => Some(text(&self.collection)),
+            "actor" => Some(text(&self.actor)),
+            "id" => Some(text(&self.id)),
             "holder" => self.data.get("session").map(Cow::Borrowed),
             "action" => self.data.get("action").map(Cow::Borrowed),
-            _ => match name.split_once('.')? {
-                ("value", field) => self.data["value"].get(field).map(Cow::Borrowed),
-                ("meta", field) => self.meta.get(field).and_then(|value| text(value)),
+            _ => match name.split_once('.') {
+                Some(("value", field)) => self.data["value"].get(field).map(Cow::Borrowed),
+                Some(("meta", field)) => self.meta.get(field).map(|value| text(value)),
                 _ => None,
             },
-        }
+        };
+        value.into_iter().collect()
     }
 }
 
@@ -178,7 +183,7 @@ impl Tx<'_> {
         collection: Collection,
         is_watch: bool,
     ) -> Result<()> {
-        let allowed = fields(collection);
+        let allowed = fields(collection, is_watch);
         for (name, condition) in &conditions.0 {
             if !(is_field(allowed, name) || is_watch && name == "collection") {
                 let watch = if is_watch { "collection, " } else { "" };
@@ -230,27 +235,40 @@ impl Tx<'_> {
         me: &str,
     ) -> Result<bool> {
         for (name, condition) in &prepared.conditions.0 {
-            let field = entry.field(name);
             let is_me = matches!(name.as_str(), "actor" | "holder");
-            let equals = |wanted: &Value| {
-                field.as_deref().is_some_and(|found| match wanted.as_str() {
-                    Some("me") if is_me => found == me,
-                    _ => found == wanted,
-                })
+            let resolve = |wanted: &'_ Value| match wanted.as_str() {
+                Some("me") if is_me => json!(me),
+                _ => wanted.clone(),
             };
+            let of_message = entry.collection == "inbox" && name == "holder";
+            let field = entry.field(name);
             let met = match condition {
-                Condition::Equals(wanted) => equals(wanted),
-                Condition::Not(unwanted) => !equals(unwanted),
-                Condition::Matches(source) => match field.as_deref() {
-                    Some(Value::String(text)) => {
-                        let pattern = &prepared.patterns[source.as_str()];
-                        match entry.collection == "hold" && name == "key" {
-                            true => self.overlap(pattern, text)?.possible(),
-                            false => pattern.matches(text),
+                Condition::Equals(value) | Condition::Not(value) => {
+                    let value = resolve(value);
+                    let has = match value.as_str() {
+                        // Cheaper than finding every holder, and what most ask.
+                        Some(session) if of_message => self.holds_any(session, &entry.keys())?,
+                        _ => field.iter().any(|found| **found == value),
+                    };
+                    has == matches!(condition, Condition::Equals(_))
+                }
+                Condition::Matches(source) => {
+                    let pattern = &prepared.patterns[source.as_str()];
+                    let mut met = false;
+                    if of_message {
+                        for target in entry.keys() {
+                            let mut holders = self.holders(target)?.into_iter();
+                            met |= holders.any(|holder| pattern.matches(&holder));
                         }
                     }
-                    _ => false,
-                },
+                    for text in field.iter().filter_map(|found| found.as_str()) {
+                        met |= match entry.collection == "hold" && name == "key" {
+                            true => self.overlap(pattern, text)?.possible(),
+                            false => pattern.matches(text),
+                        };
+                    }
+                    met
+                }
             };
             if !met {
                 return Ok(false);
@@ -285,7 +303,7 @@ impl Tx<'_> {
         let mut found = Vec::new();
         for entry in self.candidates(collection, conditions)? {
             let visible = (collection == Collection::Inbox && entry.actor == me.id)
-                || self.may_read(&me.scope, collection.name(), &entry.key)?;
+                || self.may_read_entry(&me.scope, &entry)?;
             if visible && self.satisfies(&prepared, &entry, &me.id)? {
                 found.push(entry);
             }
@@ -296,22 +314,30 @@ impl Tx<'_> {
     /// Entries that can meet the conditions, narrowed by the one on `key` as far
     /// as an index can.
     fn candidates(&self, collection: Collection, conditions: &Where) -> Result<Vec<Entry>> {
-        let from = match collection {
-            Collection::Inbox => "FROM log WHERE collection = ?1",
-            _ => "FROM current WHERE collection = ?1 AND NOT ended",
-        };
         // `+pos` keeps SQLite from walking the whole table in order instead.
         let name = collection.name();
+        if collection == Collection::Inbox {
+            const SENT: &str = "FROM log WHERE pos IN (SELECT pos FROM targets WHERE";
+            return match conditions.get("key") {
+                Some(Condition::Equals(Value::String(key))) => {
+                    self.entries(&format!("{SENT} target = ?) ORDER BY +pos"), [key])
+                }
+                Some(Condition::Matches(pattern)) => self.entries(
+                    &format!(
+                        "{SENT} target >= CAST(? AS TEXT) AND target < CAST(? AS TEXT)) ORDER BY +pos"
+                    ),
+                    prefix_range(pattern),
+                ),
+                _ => self.entries("FROM log WHERE collection = ? ORDER BY +pos", [name]),
+            };
+        }
+        let from = "FROM current WHERE collection = ?1 AND NOT ended";
         match conditions.get("key") {
             Some(Condition::Equals(Value::String(key))) => {
                 self.entries(&format!("{from} AND key = ?2 ORDER BY +pos"), (name, key))
             }
-            Some(Condition::Matches(pattern))
-                if matches!(collection, Collection::State | Collection::Inbox) =>
-            {
-                let low = literal_prefix(pattern);
-                // No UTF-8 text has this byte, so it ends the range of the prefix.
-                let high = [low.as_slice(), &[0xff]].concat();
+            Some(Condition::Matches(pattern)) if collection == Collection::State => {
+                let (low, high) = prefix_range(pattern);
                 self.entries(
                     &format!(
                         "{from} AND key >= CAST(?2 AS TEXT) AND key < CAST(?3 AS TEXT) ORDER BY +pos"
@@ -322,6 +348,14 @@ impl Tx<'_> {
             _ => self.entries(&format!("{from} ORDER BY +pos"), [name]),
         }
     }
+}
+
+/// The range of texts that start as every match of the pattern does.
+fn prefix_range(pattern: &str) -> (Vec<u8>, Vec<u8>) {
+    let low = literal_prefix(pattern);
+    // No UTF-8 text has this byte, so it ends the range of the prefix.
+    let high = [low.as_slice(), &[0xff]].concat();
+    (low, high)
 }
 
 #[cfg(test)]

@@ -1,0 +1,1 @@
+The words of session ids. Both lists come from the medium lists of [petname](https://github.com/allenap/rust-petname) 2.0.2, `adjectives.txt` and `nouns.txt`, which are under the Apache License 2.0 in `LICENSE`. They were changed: sorted, one word to a line, without words that are suggestive, unkind, or easily taken for something else in a session id.

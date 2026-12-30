@@ -29,6 +29,7 @@ async fn only_join_creates_a_session() {
 }
 
 // @special: docs/sessions/L1-sessions#joining join-records
+// @special: docs/sessions/L1-sessions#joining join-host
 // @special: docs/sessions/L1-sessions#joining join-idempotent
 #[tokio::test]
 async fn join_records_what_it_is_told_and_updates_an_existing_session() {
@@ -70,8 +71,13 @@ async fn join_records_what_it_is_told_and_updates_an_existing_session() {
     );
     assert_eq!(sessions[0]["id"], again["id"]);
     assert_ne!(again["id"], first["id"]);
-    let host = hostname::get().unwrap().to_string_lossy().into_owned();
+    let host = hostname::get().unwrap().to_string_lossy().to_lowercase();
+    let host = host.split('.').next().unwrap();
     assert_eq!(sessions[0]["host"], json!(host));
+    assert_eq!(
+        (&first["host"], &again["host"]),
+        (&json!(host), &json!(host))
+    );
 
     let head = mesh.head();
     let unchanged = json!({"credential": first["credential"], "summary": "parser"});
@@ -84,16 +90,67 @@ async fn join_records_what_it_is_told_and_updates_an_existing_session() {
     assert_eq!(mesh.head(), head);
 }
 
-// @special: docs/sessions/L1-sessions#joining join-no-watch
+// @special: docs/sessions/L1-sessions#joining join-id
 #[tokio::test]
-async fn a_session_without_watches_receives_nothing() {
+async fn a_session_id_is_three_words() {
     let mesh = Mesh::new();
     let nora = mesh.join("nora").await;
+    let words: Vec<_> = nora.split('-').collect();
+    assert_eq!(words.len(), 3, "{nora}");
+    for word in words {
+        assert!(!word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase()));
+    }
+    assert_ne!(mesh.join("milo").await, nora);
+}
+
+// @special: docs/sessions/L1-sessions#joining join-watches
+#[tokio::test]
+async fn a_new_session_hears_messages_to_its_holds_and_breaks_of_them() {
+    let mesh = Mesh::new();
+    let joined = mesh.ok("nora", "join", json!({})).await;
+    let nora = joined["session"].as_str().unwrap();
+    let not_me = json!({"not": "me"});
+    let conditions: Vec<_> = joined["watches"].as_array().unwrap().iter().collect();
+    let shown = |watch: &Value| {
+        let mut watch = watch.clone();
+        watch.as_object_mut().unwrap().remove("watch");
+        watch
+    };
+    assert_eq!(
+        json!([shown(conditions[0]), shown(conditions[1])]),
+        json!([
+            {"where": {"collection": "inbox", "holder": "me", "actor": not_me}, "mode": "stream", "once": false},
+            {"where": {"collection": "hold", "holder": "me", "action": "break", "actor": not_me}, "mode": "stream", "once": false},
+        ])
+    );
+    let observed = mesh.ok("nora", "watch_observe", json!({})).await;
+    assert_eq!(observed["watches"], joined["watches"]);
+
     mesh.join("milo").await;
-    mesh.send("milo", &format!("session:{nora}"), "hello").await;
+    mesh.hold("nora", "@nora").await;
+    mesh.hold("nora", "file:.*").await;
+    for handle in [&*format!("session:{nora}"), "@nora", "file:a", "@milo"] {
+        mesh.send("milo", handle, handle).await;
+    }
+    let heard = mesh.summaries("nora").await;
+    assert_eq!(heard, [&*format!("session:{nora}"), "@nora", "file:a"]);
+    let own = mesh.send("nora", "@nora", "to myself").await;
+    assert_eq!(own.get("_deliveries"), None);
+    mesh.hold("milo", "file:a").await;
+    let break_ = json!({"break": [{"holder": nora, "pattern": "file:.*"}]});
+    mesh.ok("milo", "hold_set", break_).await;
+    mesh.send("milo", "file:a", "too late").await;
+    assert_eq!(mesh.summaries("nora").await, ["break"]);
+
+    // Cancelling opts out, and coming back does not opt in again.
+    mesh.unwatch("nora").await;
+    let back = json!({"credential": joined["credential"]});
+    for connection in ["nora", "elsewhere"] {
+        let back = mesh.ok(connection, "join", back.clone()).await;
+        assert_eq!(back.get("watches"), None);
+    }
+    mesh.send("milo", "@nora", "hello?").await;
     assert!(mesh.deliveries("nora").await.is_empty());
-    let watches = mesh.ok("nora", "watch_observe", json!({})).await;
-    assert_eq!(watches["watches"], json!([]));
 }
 
 // @special: docs/sessions/L1-sessions#joining leave-ends
@@ -124,7 +181,10 @@ async fn leaving_ends_the_session_its_holds_and_its_watches() {
         .iter()
         .map(|entry| entry["data"]["action"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(ended, ["cancel", "release", "release", "leave"]);
+    assert_eq!(
+        ended,
+        ["cancel", "cancel", "cancel", "release", "release", "leave"]
+    );
 }
 
 // @special: docs/sessions/L1-sessions#joining last-seen
@@ -163,9 +223,6 @@ async fn silence_only_marks_a_session_inactive() {
 
     // What it watches still queues for it, such as the end of a job.
     let inbox = format!("session:{nora}");
-    let watch =
-        json!({"where": {"collection": "inbox", "key": {"matches": inbox}}, "mode": "stream"});
-    mesh.watch("nora", watch).await;
     mesh.pass(DAY);
     assert_eq!(nora_now().await["active"], false);
     mesh.send("milo", &inbox, "done").await;

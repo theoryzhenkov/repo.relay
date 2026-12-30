@@ -6,7 +6,6 @@ use rusqlite::params;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use super::{Collection, Entry, Error, Meta, Result, Session, Tx, Where};
 
@@ -104,30 +103,29 @@ impl Tx<'_> {
         let mut seen = HashSet::new();
         targets.retain(|target| seen.insert(target.clone()));
 
-        let message = Uuid::new_v4().simple().to_string();
-        let data = json!({"content": args.content});
-        let mut results = Vec::new();
         for target in &targets {
             self.handle("target", target)?;
             self.require_write(&me.scope, "inbox", target)?;
-            let note = note.clone();
-            let mut entry = self.draft(&me.id, "inbox", target, summary, note, data.clone())?;
-            entry.id.clone_from(&message);
-            // Looked up before the write, which ends a matching `once` watch.
+        }
+        let data = json!({"targets": targets, "content": args.content});
+        let entry = self.draft(&me.id, "inbox", "", summary, note, data)?;
+        // Looked up before the write, which ends a matching `once` watch.
+        let mut results = Vec::new();
+        for target in targets {
             let mut holders = Vec::new();
-            for session in self.holders(target)? {
+            for session in self.holders(&target)? {
                 let watching = self.is_watching(&session, &entry)?;
                 holders.push(TargetHolder { session, watching });
             }
-            self.appended = true;
-            self.apply(entry)?;
             results.push(MessageTarget {
-                handle: target.clone(),
+                handle: target,
                 holders,
             });
         }
+        self.appended = true;
+        let entry = self.apply(entry)?;
         Ok(serde_json::to_value(MessageSendResult {
-            id: message,
+            id: entry.id,
             targets: results,
         })?)
     }
@@ -151,9 +149,6 @@ impl Tx<'_> {
             }
         };
         entries.retain(|entry| since.is_none_or(|since| entry.pos > since));
-        // A message to several handles is one message with several entries.
-        let mut shown = HashSet::new();
-        entries.retain(|entry| shown.insert(entry.id.clone()));
         let mut messages = Vec::new();
         for entry in entries {
             let id = &entry.id;
@@ -169,10 +164,7 @@ impl Tx<'_> {
                 time: entry.time(),
                 refs: entry.refs.clone(),
                 meta: entry.meta.clone(),
-                targets: self.column(
-                    "SELECT key FROM log WHERE collection = 'inbox' AND id = ? ORDER BY pos",
-                    id,
-                )?,
+                targets: entry.keys().into_iter().map(str::to_owned).collect(),
                 content: entry.data["content"]
                     .as_str()
                     .unwrap_or_default()
@@ -194,12 +186,10 @@ impl Tx<'_> {
         let mut reached = HashSet::from([id.to_owned()]);
         let mut next = vec![id.to_owned()];
         while let Some(message) = next.pop() {
-            let entries = self.entries(
-                "FROM log WHERE id = ? AND collection = 'inbox' ORDER BY pos",
-                [&message],
-            )?;
+            let mut entries =
+                self.entries("FROM log WHERE id = ? AND collection = 'inbox'", [&message])?;
             // Not a message here, so nothing is connected through it.
-            let Some(first) = entries.first() else {
+            let Some(entry) = entries.pop() else {
                 continue;
             };
             let replies = self.column(
@@ -207,20 +197,15 @@ impl Tx<'_> {
                  WHERE refs.ref = ? AND log.collection = 'inbox'",
                 &message,
             )?;
-            for linked in first.refs.iter().cloned().chain(replies) {
+            for linked in entry.refs.iter().cloned().chain(replies) {
                 if reached.insert(linked.clone()) {
                     next.push(linked);
                 }
             }
-            let mut visible = false;
-            for entry in entries {
-                if entry.actor == me.id || self.may_read(&me.scope, "inbox", &entry.key)? {
-                    visible = true;
-                    found.push(entry);
-                }
-            }
-            // The same answer whether the message is missing or out of reach.
-            if !visible && message == id {
+            if entry.actor == me.id || self.may_read_entry(&me.scope, &entry)? {
+                found.push(entry);
+            } else if message == id {
+                // The same answer whether the message is missing or out of reach.
                 break;
             }
         }

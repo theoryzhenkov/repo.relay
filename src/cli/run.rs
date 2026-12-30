@@ -49,7 +49,7 @@ pub enum Wrapper {
 
 #[derive(Args)]
 pub struct Run {
-    /// Detach the command, print its job id, and get a message when it ends.
+    /// Detach the command, print its job id, and get a delivery when it ends.
     #[arg(long)]
     bg: bool,
     /// End a job of this session that was started with --bg.
