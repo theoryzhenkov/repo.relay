@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::guide::Guide;
+
 use super::{
     Collection, Entry, Error, Meta, Note, Result, Tx, Where, hash,
     holds::{ReleasedHold, own_handle, released_hold},
@@ -62,6 +64,9 @@ pub struct JoinResult {
     pub resumed: bool,
     /// Change log id of the session's current entry.
     pub id: Option<String>,
+    /// The operator's guide for agents, given to a new session if there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide: Option<Guide>,
 }
 
 /// Result of `leave`.
@@ -195,6 +200,7 @@ impl Tx<'_> {
             credential,
             resumed,
             id: change,
+            guide: None,
         };
         Ok((serde_json::to_value(result)?, id))
     }

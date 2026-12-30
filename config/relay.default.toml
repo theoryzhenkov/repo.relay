@@ -1,6 +1,11 @@
 # Default limits for relay. The binary embeds this file; an operator's file
 # (`--config <path>` or RELAY_CONFIG) overrides single keys. Unknown keys are rejected.
 
+[guide]
+# Whether `join` gives agents the guide, `guide.md` in the node's state
+# directory. The node writes a default there; edit it as you like.
+enabled = true
+
 [sessions]
 # Sessions silent for longer than this are listed as inactive.
 inactive_after = "15m"

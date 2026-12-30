@@ -36,7 +36,12 @@ async fn the_node_offers_twelve_tools_that_prescribe_nothing() {
         ]
     );
     let server = client.rpc("server/discover", json!({})).await;
-    let text = format!("{listed}{}", server["result"]["instructions"]).to_lowercase();
+    // Only the guide's first paragraph, which is the operator's, comes before
+    // relay's own instructions.
+    let instructions = server["result"]["instructions"].as_str().unwrap();
+    let (opening, own) = instructions.split_once("\n\n").unwrap();
+    assert!(relay::guide::SHIPPED.contains(&format!("\n\n{opening}\n\n")));
+    let text = format!("{listed}{own}").to_lowercase();
     assert!(text.contains("call `join` first"));
     // Conventions belong to the agents, not to these texts.
     for convention in [
@@ -90,7 +95,7 @@ async fn every_tool_publishes_an_output_schema_matching_its_structured_result() 
     let tools = listed["result"]["tools"].as_array().unwrap();
 
     let expected_keys: &[(&str, &[&str])] = &[
-        ("join", &["session", "credential", "resumed", "id"]),
+        ("join", &["session", "credential", "resumed", "id", "guide"]),
         ("leave", &["left", "id", "released"]),
         ("session_observe", &["sessions"]),
         ("hold_set", &["taken", "released", "broken"]),
@@ -360,6 +365,8 @@ fn the_node_has_no_code_that_starts_processes_or_calls_out() {
         } else if ![
             "src/main.rs",
             "src/cli.rs",
+            "src/cli/bridge.rs",
+            "src/cli/setup.rs",
             "src/cli/run.rs",
             "src/cli/process.rs",
             "src/cli/prune.rs",

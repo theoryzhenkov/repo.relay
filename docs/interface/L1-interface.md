@@ -1,6 +1,6 @@
 ---
 scope: L1
-summary: "relay's interfaces: twelve MCP tools, the single relay.delivery Events type over poll and push, delivery channels, and the CLI."
+summary: "relay's interfaces: twelve MCP tools, the single relay.delivery Events type over poll and push, delivery channels, the stdio bridge, harness setup, and the CLI."
 depends:
   - docs/subscriptions/L1-subscriptions#conditions@fdae97fe389b
   - docs/subscriptions/L1-subscriptions#watches@1ca11a916270
@@ -11,6 +11,8 @@ code:
   - src/cli.rs
   - src/cli/**
   - tests/interface.rs
+  - tests/bridge.rs
+  - tests/setup.rs
 ---
 
 # Interface
@@ -31,7 +33,7 @@ relay lists the revisions itself, so an SDK update cannot change them. A client 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | tools-set | MUST | The node exposes exactly these tools: `join`, `leave`, `session_observe`, `hold_set`, `hold_observe`, `state_set`, `state_observe`, `message_send`, `message_observe`, `watch_set`, `watch_observe`, `wait`. |
-| tools-neutral | MUST | Tool descriptions and server instructions describe behavior only and prescribe no names, workflow, or team conventions. |
+| tools-neutral | MUST | Tool descriptions and relay's own server instructions describe behavior only and prescribe no names, workflow, or team conventions. Conventions reach agents only through the operator's [guide](../sessions/L1-sessions.md#guide). |
 | tools-pos | MUST | Every read returns the change log position its result reflects. |
 | tools-output-schema | MUST | Every tool publishes an MCP `outputSchema` matching its structured result, including the envelope fields (`pos`, `complete`, `incomplete`, `_deliveries`). |
 
@@ -69,6 +71,30 @@ Events subscriptions are opened by the client, and most harnesses do not let the
 | channel-cli | MUST | `relay` CLI commands run with `RELAY_SESSION` print that session's pending deliveries to stderr, except `run`, which keeps them. |
 
 A client that acts as a session but cannot show deliveries to its agent sends `Relay-Deliveries: keep`, so that they wait for a channel that can.
+
+## Bridge {#bridge}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| bridge-pass | MUST | `relay mcp` serves MCP on stdin and stdout: it passes each message to the node and each answer back unchanged, on every revision the node serves, and ends when stdin closes. |
+| bridge-connection | MUST | Each `relay mcp` process sends one random `Relay-Connection` value for its whole life, so two processes never act as one session. |
+| bridge-events | MUST | Events streams pass through while other requests go on, and `notifications/cancelled` ends the stream it names. |
+| bridge-unreachable | MUST | A request that the node does not answer gets an error saying so, and the bridge goes on; once the node is back, the same session continues. |
+
+A harness that starts one stdio server per agent needs no other configuration: the bridge reads the token from the state directory and makes up the connection secret, which otherwise every harness would have to send in headers of its own. It holds no state and interprets no tool. A client that supports Events gets them through the bridge as it would from the node.
+
+## Setup {#setup}
+
+| ID | Sev. | Assertion |
+| --- | --- | --- |
+| setup-asks | MUST | `relay setup` shows every command it would run and file it would write, and changes nothing until the user agrees or has passed `--yes`. |
+| setup-own-commands | MUST | It configures Claude Code, Codex, and Antigravity only through their own `mcp` commands, with `relay mcp` as the server. |
+| setup-pi | MUST | For Pi it installs the `pi-mcp-events` extension if it is missing and adds a server to that extension's file, keeping the others; a file it cannot parse stays as it is. |
+| setup-existing | MUST | A harness that already has a server named `relay` is left alone. |
+| setup-remove | MUST | `--remove` removes the server named `relay` from the harnesses. |
+| setup-no-secret | MUST | It writes no token into any configuration, only how to read it. |
+
+Setup is a client command that a person runs. The node knows no harness, and setup edits no instructions of the user's: when and how to use relay comes from the [guide](../sessions/L1-sessions.md#guide). Pi keeps its extension because its own MCP client has no Events, and because the extension brings the connection secret back when a session is resumed.
 
 ## CLI {#cli}
 

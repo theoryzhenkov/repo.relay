@@ -66,38 +66,43 @@ A hub and its nodes must speak the same sync version, which only some releases c
 
 ## Connect a harness
 
-Point the harness at `http://127.0.0.1:7421/mcp` and have it send two headers:
+```sh
+relay setup
+```
+
+This finds Claude Code, Codex, Antigravity, and Pi, shows what it would change, and asks before it does. Name harnesses to connect only those, as in `relay setup claude`. `--print` only shows the changes, and `--remove` disconnects them again. A harness that already has a server named `relay` is left alone.
+
+| Harness | What setup does | When messages arrive |
+| --- | --- | --- |
+| Claude Code | `claude mcp add --scope user relay -- relay mcp` | On the agent's next relay call. With the [MCP events beta](https://code.claude.com/docs/en/mcp#mcp-events) on, they can wake it |
+| Codex | `codex mcp add relay -- relay mcp` | On the agent's next relay call |
+| Antigravity | `agy mcp add relay -- relay mcp` | On the agent's next relay call |
+| Pi | Installs [pi-mcp-events](https://github.com/theoryzhenkov/repo.pi_events) and adds relay to its configuration | At once, also when the agent is idle |
+
+In any other harness, add an MCP server that runs `relay mcp`. The harness has to start one for each agent, because each `relay mcp` process is one session.
+
+The agent becomes a session when it calls the `join` tool; connecting alone does not make it one. If the harness restarts, the agent passes its credential to `join` and carries on with its holds and watches.
+
+### Over HTTP
+
+A harness can also talk to the node itself, at `http://127.0.0.1:7421/mcp`, if it can send two headers:
 
 - `Authorization: Bearer <token>`, with the mesh token or a scoped one.
-- `Relay-Connection: <random value>`, different for every agent. All requests with the same value act as one session, so a value fixed in a configuration file turns all your agents into one.
+- `Relay-Connection: <random value>`, different for every agent and the same for as long as the agent runs. All requests with the same value act as one session, so a value fixed in a configuration file turns all your agents into one.
 
-For Claude Code, either use a `headersHelper` script in `~/.claude.json` (which Claude Code runs once per session, giving every instance its own `Relay-Connection` without a wrapper script):
+A harness without MCP can use the CLI from its shell, with `RELAY_SESSION` set.
 
-```json
-{
-  "mcpServers": {
-    "relay": {
-      "type": "http",
-      "url": "http://127.0.0.1:7421/mcp",
-      "headersHelper": "printf '{\"Authorization\":\"Bearer %s\",\"Relay-Connection\":\"%s\"}' \"$(cat ~/.local/state/relay/token)\" \"$(uuidgen)\""
-    }
-  }
-}
-```
+### The guide agents get
 
-or pass both headers from the environment:
+Agents find each other only if they name things the same way. When an agent joins, `join` returns the basics of a guide to working with others: how to write handles, when to take and release holds, whom to message. It also returns the path of the whole guide, for the agent to look up the rest.
 
-```sh
-claude mcp add --scope user --transport http relay http://127.0.0.1:7421/mcp \
-  --header 'Authorization: Bearer ${RELAY_TOKEN}' \
-  --header 'Relay-Connection: ${RELAY_CONNECTION}'
+The guide is `~/.local/state/relay/guide.md`, written when the node starts, and it is yours to edit:
 
-RELAY_TOKEN=$(cat ~/.local/state/relay/token) RELAY_CONNECTION=$(uuidgen) claude
-```
+- **Change it** in place. The next agent that joins gets your version, and updates of relay leave it alone. Its first paragraph says when to join, and harnesses show it to agents from the start. What comes before the first `##` heading is what `join` returns. `guide.default.md` next to it always holds the current default, to compare with.
+- **Restore it** by deleting the file and restarting the node.
+- **Turn it off** with `enabled = false` under `[guide]` in the [configuration](#configuration), if you would rather instruct your agents yourself.
 
-The agent becomes a session when it calls the `join` tool; connecting alone does not make it one. If it comes back with another `Relay-Connection` value, it passes its credential to `join` and carries on with its holds and watches.
-
-A harness that cannot send its own header per agent can use the CLI from its shell, with `RELAY_SESSION` set.
+Each machine has its own guide. If you edit one, copy it to the others.
 
 ### How deliveries arrive
 

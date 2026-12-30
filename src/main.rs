@@ -47,6 +47,8 @@ enum Command {
         #[arg(long, env = "RELAY_CONFIG")]
         config: Option<PathBuf>,
     },
+    /// Connect the coding agents on this machine to the node.
+    Setup(cli::setup::Setup),
     #[command(flatten)]
     Wrapper(cli::run::Wrapper),
     #[command(flatten)]
@@ -68,6 +70,7 @@ fn main() -> Result<()> {
 
 #[tokio::main]
 async fn serve_or_call(cli: Cli) -> Result<()> {
+    let named_state_dir = cli.state_dir.is_some();
     let state_dir = match cli.state_dir {
         Some(dir) => dir,
         None => {
@@ -104,6 +107,7 @@ async fn serve_or_call(cli: Cli) -> Result<()> {
             eprintln!("relay hub listening on http://{}", hub.address()?);
             hub.serve().await
         }
+        Command::Setup(setup) => setup.run(&cli.target, named_state_dir, &state_dir),
         Command::Client(command) => command.run(cli.target, state_dir).await,
         Command::Wrapper(_) => unreachable!("handled in main"),
     }

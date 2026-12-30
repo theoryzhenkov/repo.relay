@@ -1,9 +1,11 @@
 //! Client commands: the node's tools and operator endpoints, over HTTP.
 
+mod bridge;
 mod process;
 mod prune;
 mod publish;
 pub mod run;
+pub mod setup;
 
 use std::{path::PathBuf, sync::OnceLock, time::Duration};
 
@@ -20,6 +22,9 @@ use serde_json::{Map, Value, json};
 #[error("{0}")]
 struct Refused(String);
 
+/// Where a node listens unless told otherwise.
+const DEFAULT_URL: &str = "http://127.0.0.1:7421";
+
 const PROTOCOL: &str = "2026-07-28";
 
 #[derive(Args)]
@@ -28,7 +33,7 @@ pub struct Target {
     #[arg(
         long,
         env = "RELAY_URL",
-        default_value = "http://127.0.0.1:7421",
+        default_value = DEFAULT_URL,
         global = true
     )]
     url: String,
@@ -95,6 +100,8 @@ pub enum Command {
         #[arg(long, value_parser = humantime::parse_duration)]
         timeout: Duration,
     },
+    /// Serve MCP to one agent on stdin and stdout, for a harness to start.
+    Mcp,
     /// List jobs started with `relay run`, or show one with its output.
     Jobs { job: Option<String> },
     /// Manage tokens.
@@ -291,6 +298,7 @@ impl Command {
             other_release: OnceLock::new(),
         };
         let result = match self {
+            Self::Mcp => return bridge::serve(client).await,
             Self::Token(Token::Mint { node, read, write }) => {
                 let scope = json!({"read": read, "write": write});
                 let kind = if node { "node" } else { "token" };
@@ -424,7 +432,7 @@ impl Command {
             Self::Watch(Watch::Cancel { id }) => ("watch_set", json!({"cancel": [id]})),
             Self::Watch(Watch::List) => ("watch_observe", json!({})),
             Self::Wait { timeout } => ("wait", json!({"timeout_ms": timeout.as_millis() as u64})),
-            Self::Jobs { .. } | Self::Token(_) | Self::Log { .. } | Self::Gc => {
+            Self::Mcp | Self::Jobs { .. } | Self::Token(_) | Self::Log { .. } | Self::Gc => {
                 unreachable!("these do more than call a tool")
             }
         })

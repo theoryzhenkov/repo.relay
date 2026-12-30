@@ -10,6 +10,7 @@ const DEFAULT: &str = include_str!("../config/relay.default.toml");
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub guide: Guide,
     pub sessions: Sessions,
     pub limits: Limits,
     pub holds: Holds,
@@ -18,6 +19,12 @@ pub struct Config {
     pub retention: Retention,
     pub node: Node,
     pub sync: Sync,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guide {
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -158,6 +165,7 @@ mod tests {
             }
         }
         for key in [
+            "guide.enabled",
             "sessions.inactive_after",
             "limits.handle_bytes",
             "limits.summary_bytes",

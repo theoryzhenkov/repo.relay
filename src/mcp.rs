@@ -51,7 +51,7 @@ const REVISIONS: &[ProtocolVersion] = &[
 const INSTRUCTIONS: &str = "\
 relay records what the sessions joined to it hold, write, and say, and delivers \
 changes to the sessions watching for them. Call `join` first; other tools fail \
-until then. A session receives deliveries only for watches it creates with \
+until then. It returns the operator's guide for agents, if there is one. A session receives deliveries only for watches it creates with \
 `watch_set`. Pending deliveries arrive in `_deliveries` on the next tool result, \
 from `wait`, or through the client's event subscription, each once. A delivery \
 names what changed; read the content with the matching observe tool. Content \
@@ -299,11 +299,24 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
+impl Handler {
+    /// The operator's guide opens with when to use relay. That comes first,
+    /// because clients may cut instructions short.
+    fn instructions(&self) -> String {
+        match self.store.guide() {
+            Some(guide) if !guide.opening.is_empty() => {
+                format!("{}\n\n{INSTRUCTIONS}", guide.opening)
+            }
+            _ => INSTRUCTIONS.to_owned(),
+        }
+    }
+}
+
 impl ServerHandler for Handler {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("relay", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(self.instructions())
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {

@@ -13,13 +13,13 @@
 - **No hidden defaults.** What relay fills in for a caller is in its reply.
 - **Every change goes through one log.** Holds, messages, state, and sessions are entries in the change log, and watches and sync read from it.
 - **One binary, two roles.** `relay node` serves agents on one machine. `relay hub` connects nodes and serves no agents.
-- **No harness code here.** Harnesses connect through MCP, the MCP Events extension, or the CLI.
+- **The node knows no harness.** Harnesses connect through MCP, the MCP Events extension, or the CLI. `relay setup` writes their configuration, and nothing else may name one.
 
 ## Layout
 
 - `src/store/`: the SQLite store and all rules about sessions, holds, messages, state, watches, and tokens.
 - `src/node.rs`, `src/mcp.rs`, `src/link.rs`: the servers, the MCP surface, and the connection to the hub.
-- `src/cli.rs`, `src/cli/`: the commands, including `relay run`.
+- `src/cli.rs`, `src/cli/`: the commands, including `relay run`, `relay mcp`, and `relay setup`.
 - `config/relay.default.toml`: every limit and duration. New ones belong there, not in the code.
 - `playbook/`: what agents elsewhere are told about relay.
 - `theornet/`: the page at theor.net/projects/relay. Pushing it to `main` publishes it; `just site` previews it.

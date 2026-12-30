@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 
 use crate::{
     config::Config,
+    guide,
     link::{HttpHub, Link, Upstream},
     mcp,
     store::{self, Scope, Store, system_clock},
@@ -65,6 +66,9 @@ impl Node {
     ) -> Result<Self> {
         let max_silence = config.sync.max_silence;
         let (listener, mut store) = open(address, state_dir, config).await?;
+        if store.config().guide.enabled {
+            store = store.guided_by(guide::install(state_dir)?);
+        }
         let mut link = None;
         if let Some(HubAddress { url, credential }) = hub {
             let scope = store::credential_scope(&credential)
@@ -373,6 +377,16 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
         .mode(0o600)
         .open(path)?;
     Ok(file.write_all(text.as_bytes())?)
+}
+
+/// Writes a file whole or not at all.
+pub(crate) fn replace_private(path: &Path, text: &str) -> Result<()> {
+    let new = path.with_extension("new");
+    if new.exists() {
+        std::fs::remove_file(&new)?;
+    }
+    write_private(&new, text)?;
+    Ok(std::fs::rename(new, path)?)
 }
 
 /// Keeps web pages out: a loopback node answers only requests addressed to a

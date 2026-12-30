@@ -17,7 +17,7 @@ mod watches;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     sync::Mutex,
 };
@@ -30,7 +30,13 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::{config::Config, link::Upstream, pattern::Pattern, rev};
+use crate::{
+    config::Config,
+    guide::{self, Guide},
+    link::Upstream,
+    pattern::Pattern,
+    rev,
+};
 
 pub use conditions::{Condition, Where};
 pub use deliveries::{Batch, Delivery, ToolDelivery};
@@ -86,6 +92,8 @@ pub struct Store {
     host: String,
     /// The hub this node belongs to, if one is configured.
     upstream: Option<Upstream>,
+    /// The file with the guide that joining agents get, if they get one.
+    guide: Option<PathBuf>,
     /// Signalled after a transaction that queued a delivery.
     queued: Notify,
     /// Signalled after a transaction that stored what other stores should get.
@@ -227,6 +235,7 @@ impl Store {
             clock,
             host: hostname::get()?.to_string_lossy().into_owned(),
             upstream: None,
+            guide: None,
             queued: Notify::new(),
             appended: Notify::new(),
         })
@@ -237,6 +246,16 @@ impl Store {
     pub fn behind(mut self, upstream: Upstream) -> Self {
         self.upstream = Some(upstream);
         self
+    }
+
+    /// Gives every session that joins the guide in this file.
+    pub fn guided_by(mut self, guide: PathBuf) -> Self {
+        self.guide = Some(guide);
+        self
+    }
+
+    pub(crate) fn guide(&self) -> Option<Guide> {
+        self.guide.as_deref().and_then(guide::read)
     }
 
     pub fn config(&self) -> &Config {
@@ -308,7 +327,12 @@ impl Store {
 
     pub fn join(&self, caller: Caller<'_>, token: Option<&str>, args: Join) -> Response {
         self.respond(caller, |tx| {
-            let (value, id) = tx.join(caller.connection, token, args)?;
+            let (mut value, id) = tx.join(caller.connection, token, args)?;
+            if value["resumed"] == false
+                && let Some(guide) = self.guide()
+            {
+                value["guide"] = json!(guide);
+            }
             Ok((Ok(value), id))
         })
     }

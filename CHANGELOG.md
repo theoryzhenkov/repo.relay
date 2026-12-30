@@ -2,6 +2,14 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
+## [Unreleased]
+
+### Added
+
+- A guide for agents. `join` returns the basics of working with others and the path of the rest, `guide.md` in the node's state directory. Edit that file to change it, or set `guide.enabled` to false. Its first paragraph, on when to join, opens the server instructions.
+- `relay setup` connects Claude Code, Codex, Antigravity, and Pi to the node. It shows what it will change and asks first.
+- `relay mcp`, an MCP server on stdin and stdout for one agent. It passes everything on to the node, events included, and spares the harness the token and `Relay-Connection` headers.
+
 ## [0.4.1] - 2026-12-28
 
 ### Added
