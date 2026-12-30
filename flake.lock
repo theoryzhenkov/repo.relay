@@ -49,11 +49,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797176844,
-        "narHash": "sha256-1UCh4V8vr2l/OrYeVgwVdDHORYG0XsY0PHi1rqJRqpg=",
+        "lastModified": 1798621785,
+        "narHash": "sha256-1jZdLsenuY5nvU7+WCqmy65/XgqZNudenUdmkUj7R/0=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "620b6d10bec8609fc1978eeab96076a56cbf8221",
+        "rev": "dc0ed2f6afc305ab037ef68366c83e51af2ad3bf",
         "type": "github"
       },
       "original": {
@@ -94,11 +94,11 @@
         "theor-project": "theor-project_2"
       },
       "locked": {
-        "lastModified": 1798455780,
-        "narHash": "sha256-r6bvyDETmNFeLBmKFUULWJn7Q8pXg6C261CUgZ0Jv44=",
+        "lastModified": 1798464998,
+        "narHash": "sha256-fZh3WxR3GA9cXB60YKTB9KIWkInY0bbHUD+UMzFvvh4=",
         "owner": "theoryzhenkov",
         "repo": "SPECial",
-        "rev": "6a0cde684534660ff7b8c31ff3ae785a70a5a10a",
+        "rev": "1361cfe482e3bfffc5db52e25e501462ce3d47b0",
         "type": "github"
       },
       "original": {
@@ -114,11 +114,11 @@
         "special": "special"
       },
       "locked": {
-        "lastModified": 1798456120,
-        "narHash": "sha256-o3E5TtHGW2TD/bzst4RHQjvxFZC03uXSs+fifSNXCRc=",
+        "lastModified": 1798672362,
+        "narHash": "sha256-mujylbIVl6X524XElenFXev6vSyJ6yVzLy1PUHVwWb8=",
         "owner": "theoryzhenkov",
         "repo": "repo.nix_project",
-        "rev": "d29d63c2310424c63c4e436558804f767b58af36",
+        "rev": "779a46872454db7c65d70d59d2c82bdd571c03a7",
         "type": "github"
       },
       "original": {
