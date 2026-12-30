@@ -5,7 +5,7 @@ depends:
   - docs/state/L1-state#change-log@08d94c81af9e
   - docs/state/L1-state#changes@c67e751b4ecf
   - docs/handles/L1-handles#patterns@f17da799af36
-  - docs/sessions/L1-sessions#joining@dd873c9edc3e
+  - docs/sessions/L1-sessions#joining@d0b56f14e6da
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
 code:
   - src/store/conditions.rs

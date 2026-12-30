@@ -2,7 +2,7 @@
 scope: L1
 summary: "Messages posted to handles: durable inboxes, conversations linked by refs, and the per-target send result."
 depends:
-  - docs/handles/L1-handles#handles@2452372043cc
+  - docs/handles/L1-handles#handles@2f389380fb44
   - docs/handles/L1-handles#patterns@f17da799af36
   - docs/subscriptions/L1-subscriptions#watches@81856ccec4e3
   - docs/state/L1-state#changes@c67e751b4ecf

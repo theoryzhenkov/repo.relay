@@ -39,7 +39,7 @@ relay lists the revisions itself, so an SDK update cannot change them. A client 
 
 | Tool | Purpose |
 | --- | --- |
-| `join`, `leave` | Start the session (returns its credential; sets `summary` and `meta`) or end it |
+| `join`, `leave` | Start the session (returns its id, credential, and host; sets `summary` and `meta`) or end it |
 | `session_observe` | List the sessions that match a `where`, with their `last_seen` |
 | `hold_set`, `hold_observe` | Take holds with a context (the reply lists neighbours), release, or break them; list the holds that match a `where` |
 | `state_set`, `state_observe` | Write a key, optionally with `expected_rev`; read the keys that match a `where` |

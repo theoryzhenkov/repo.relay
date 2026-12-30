@@ -23,6 +23,8 @@ A session is one running agent that has joined relay. Joining is the agent's own
 | --- | --- | --- |
 | join-explicit | MUST | A session exists only after the agent calls `join`; nothing else creates sessions. |
 | join-records | MUST | `join` records the session's host and optionally a one-line `summary` and [`meta`](../state/L1-state.md#metadata); relay interprets none of them. |
+| join-id | MUST | relay gives each new session a public id of three lowercase English words of ASCII letters joined by hyphens, such as `frivolous-young-martin`, picked at random from at least a billion combinations and never one that appears in the node's store. |
+| join-host | MUST | `join` returns the session's `host`: the machine's host name in lower case, up to its first dot. `session_observe` shows the same value. |
 | join-meta | MUST | Joining again with `meta` replaces the session's `meta`, and without it keeps it. It ends with the session. |
 | join-idempotent | MUST | Calling `join` with an existing session credential updates that session instead of creating another; if that changes nothing, no entry is written. |
 | join-watches | MUST | A `join` that starts a session creates two ordinary watches and returns them: one on `inbox` with `holder` equal to `me` and `actor` not `me`, and one on `hold` with `holder` equal to `me` and `action` equal to `break`. Both use `mode` `stream` and `once` false. Resuming or updating a session does not recreate them. |
@@ -31,7 +33,11 @@ A session is one running agent that has joined relay. Joining is the agent's own
 
 An open Events stream counts as requests for `last_seen`: it means the client is alive and reachable, which is what someone deciding whether to break a hold needs to know.
 
-An agent that never joins is simply absent, which is a normal state. A newly joined session receives messages to anything it holds and notices if another session breaks one of its holds; cancelling either default watch opts out, and resuming keeps that choice. A session that cancels its inbox watch stays present and addressable: messages to it are stored, and the send result shows that it is not watching. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)). A session ends when it leaves or when retention prunes it after long silence.
+An agent that never joins is simply absent, which is a normal state. A newly joined session receives messages to anything it holds and notices if another session breaks one of its holds; cancelling either default watch opts out, and resuming keeps that choice. A session that cancels its inbox watch stays present and addressable: messages to it are stored, and the send result shows that it is not watching. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)).
+
+The id is made of words because agents copy it into messages, briefs, and conditions, and people read it. It also gives every session a name without asking: agents that choose their own converge on the same few. Nodes pick ids without asking each other, so two of them could in principle pick the same one; the number of combinations makes that negligible for the sessions one mesh keeps. The id is public and proves nothing; only the [credential](#identity) does. `join` returns the host so that every agent on a machine writes it the same way in handles.
+
+A session ends when it leaves or when retention prunes it after long silence.
 
 ## Guide {#guide}
 
