@@ -37,7 +37,7 @@ Keys are strings that relay does not interpret, and values are text or JSON. Nam
 | log-every-write | MUST | Every write to sessions, holds, state, inboxes, and watches appends one change log entry in the same transaction. |
 | log-rev | MUST | Each entry has a unique revision made of a hybrid logical clock time and the id of the node that wrote it; revisions order the same everywhere, and a node's new revision is higher than every one it has seen. |
 | log-pos | MUST | Each store numbers entries in the order they arrive; that position is local to the store. |
-| log-fields | MUST | Each entry records collection, key, revision, actor session, `refs`, `meta`, and a line of at most `limits.summary_bytes` bytes that deliveries show. |
+| log-fields | MUST | Each entry records collection, key (or, for `inbox`, its list of target keys), revision, actor session, `refs`, `meta`, and a line of at most `limits.summary_bytes` bytes that deliveries show. |
 | log-seen | MUST | Each entry records the actor's delivery cursor at the time of the write. |
 | log-retention | MUST | Entries older than `retention.window` are pruned, and cursors older than the oldest entry are reported as gaps. |
 
@@ -49,7 +49,7 @@ relay cannot see when a turn starts, so it does not guess which delivery prompte
 
 | ID | Sev. | Assertion |
 | --- | --- | --- |
-| change-id | MUST | Every change has an `id`. The entries of one message share an id; the id of any other change is its revision. |
+| change-id | MUST | Every change has an `id`, which is the revision of its entry. A message is one entry, however many targets it has. |
 | change-id-shown | MUST | Writes, reads, and deliveries return the id of every change they report. |
 | change-fields | MUST | Reads return every change with its `id`, `actor`, `time`, `refs`, and `meta`, under those names. |
 | change-set-by-relay | MUST | relay sets `id`, `actor`, and `time`; a request that supplies one is rejected. |

@@ -2,7 +2,7 @@
 scope: L1
 summary: "Handles and holds: string addresses, regex patterns, required hold contexts, and how a take always succeeds and returns its neighbours."
 depends:
-  - docs/sessions/L1-sessions#joining@d50e0b22eb13
+  - docs/sessions/L1-sessions#joining@dd873c9edc3e
   - docs/sessions/L1-sessions#tokens@e9d3e0d8bac7
 code:
   - src/pattern.rs
@@ -47,7 +47,7 @@ relay decides overlap by walking both patterns' automata together; the walk yiel
 | hold-complete | MUST | The reply to a take says whether its neighbours are complete, which they are only when the node was [connected and caught up](../topology/L1-topology.md#sync). Complete neighbours still leave out holds outside the node's scope. |
 | hold-retake | MUST | Taking a pattern the session already holds replaces its context, `refs`, and `meta` and returns the current neighbours. |
 | hold-no-notify | MUST | relay tells no other session about a take. |
-| hold-release | MUST | A release names a pattern and ends every hold of the caller whose pattern overlaps it. |
+| hold-release | MUST | A release names a pattern and ends only the caller's hold with that exact pattern. If any pattern in a release list is not held by the caller, the call fails and changes nothing. |
 | hold-break | MUST | A session with write scope can end another session's hold by naming that session and the pattern; the reply carries the broken hold's context. |
 | hold-no-expiry | MUST | Holds never expire on a timer; they end when released, broken, or when the holding session ends. |
 | hold-logged | MUST | Every take, release, and break is a change log entry in collection `hold`, keyed by the pattern and naming the actor. |

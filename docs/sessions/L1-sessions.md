@@ -25,13 +25,13 @@ A session is one running agent that has joined relay. Joining is the agent's own
 | join-records | MUST | `join` records the session's host and optionally a one-line `summary` and [`meta`](../state/L1-state.md#metadata); relay interprets none of them. |
 | join-meta | MUST | Joining again with `meta` replaces the session's `meta`, and without it keeps it. It ends with the session. |
 | join-idempotent | MUST | Calling `join` with an existing session credential updates that session instead of creating another; if that changes nothing, no entry is written. |
-| join-no-watch | MUST | Joining creates no watches; a session receives no deliveries until it creates one. |
+| join-watches | MUST | A `join` that starts a session creates two ordinary watches and returns them: one on `inbox` with `holder` equal to `me` and `actor` not `me`, and one on `hold` with `holder` equal to `me` and `action` equal to `break`. Both use `mode` `stream` and `once` false. Resuming or updating a session does not recreate them. |
 | leave-ends | MUST | `leave` ends the session, releases its holds, and cancels its watches. |
 | last-seen | MUST | Every request updates the session's `last_seen`; sessions silent for longer than `sessions.inactive_after` are listed as inactive and nothing else changes. |
 
 An open Events stream counts as requests for `last_seen`: it means the client is alive and reachable, which is what someone deciding whether to break a hold needs to know.
 
-An agent that never joins is simply absent, which is a normal state. A joined session without watches is present and addressable: messages to it are stored, and the send result shows that it is not watching. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)). A session ends when it leaves or when retention prunes it after long silence.
+An agent that never joins is simply absent, which is a normal state. A newly joined session receives messages to anything it holds and notices if another session breaks one of its holds; cancelling either default watch opts out, and resuming keeps that choice. A session that cancels its inbox watch stays present and addressable: messages to it are stored, and the send result shows that it is not watching. Each session's public id doubles as the handle `session:<id>` ([handles](../handles/L1-handles.md#handles)). A session ends when it leaves or when retention prunes it after long silence.
 
 ## Guide {#guide}
 

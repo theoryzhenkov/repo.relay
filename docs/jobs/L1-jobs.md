@@ -3,7 +3,7 @@ scope: L1
 summary: "relay run: running a command in the caller's shell, publishing job state, detaching with --bg, failing open, and pruning finished jobs."
 depends:
   - docs/sessions/L1-sessions#identity@67c37dc73aa6
-  - docs/subscriptions/L1-subscriptions#watches@1ca11a916270
+  - docs/subscriptions/L1-subscriptions#watches@81856ccec4e3
 code:
   - src/cli/run.rs
   - src/cli/process.rs
@@ -27,20 +27,21 @@ code:
 | run-no-delay | MUST | No answer from the node, and no lack of one, delays the command's output or exit. |
 | run-publish | MUST | The wrapper publishes the [job value](#value) under the state key `jobs/<session>/<job id>` when the command starts, at most every `jobs.publish_interval` while its output changes, and when it ends. |
 | run-foreground | MUST | Without `--bg` the wrapper stays in the caller's process group, streams output and exits with the command's exit code, and nothing about the job is delivered to the owning session. |
-| run-bg | MUST | With `--bg` the wrapper detaches from the caller's process group and terminal, prints the job id, and returns once the node has answered or `jobs.publish_timeout` has passed; when the job ends it sends the owning session a message to `session:<id>` with the exit status. |
+| run-bg | MUST | With `--bg` the wrapper detaches from the caller's process group and terminal, prints the job id, and returns once the node has answered or `jobs.publish_timeout` has passed. |
+| run-bg-notify | MUST | With `--bg` the wrapper creates a watch for the owning session that tells it when the job ends: `once`, `condition`, on the state key `jobs/<session>/<job id>`, with `actor` equal to `me` and `value.status` not `running`. It sends no message. |
 | run-kill | MUST | `relay run --kill <job id>` ends the process group of a `--bg` job with SIGTERM, and with SIGKILL what is left after `jobs.kill_grace`. Only the owning session can do so, and only on the machine the job runs on. |
 | run-kill-refuse | MUST | `--kill` signals nothing and fails when the job runs in the foreground, has ended, was last written by another session, runs on another machine, or when its process id now belongs to a different process. |
 | run-fail-open | MUST | If the job cannot be published, because the node is unreachable, it refuses the write, or `RELAY_SESSION` is not set, the command runs all the same. The wrapper warns once on stderr if it knows by the time the command ends; with `--bg` the warning names the process to signal. Once an unreachable node answers, the job is published. |
 | run-prune | MUST | After publishing a job's end, `relay run` deletes finished jobs that ended longer than `jobs.keep` ago, and then the oldest finished ones until the values of the rest take at most `jobs.keep_bytes`. It considers every job its session can read and write, whichever session ran it. |
 | run-prune-running | MUST | It never deletes the job that just ended or one that may still be running. A `running` job counts as finished if it ran on this host since the last boot and its wrapper is gone. One from this host before its last boot is deleted only for its age, and a `running` job of another host never. |
-| run-prune-quiet | MUST | Deleting jobs does not delay the command or the message to the owning session, and a failure to delete is not reported. |
+| run-prune-quiet | MUST | Deleting jobs does not delay the command or publishing its end, and a failure to delete is not reported. |
 | run-optional | MUST | Nothing in relay requires `relay run`; commands run any other way are simply not visible. |
 
 Other agents read job state like any state and can watch it: "tell me when nora's build finishes" is a `condition` watch on her job's key with `value.status` equal to `exited`. A session that watches its own job adds `"actor": "me"`.
 
 A foreground command keeps the caller's process group so that terminal job control works and a harness that kills a tool call's group kills the command too. It has no group of its own, so `--kill` refuses it. `--bg` survives the end of the tool call, shell, or terminal by detaching. Its stdin is empty and its output goes only to the published tail, so a command whose whole output matters should write it to a file. Whether a sandbox lets the wrapper reach the node on localhost depends on the harness.
 
-A detached helper process copies the output and does all publishing. It outlives the wrapper for as long as it takes to publish the end, or for `jobs.publish_retry`. A retry after a lost answer can send the completion message twice.
+A detached helper process copies the output and does all publishing. It outlives the wrapper for as long as it takes to publish the end, or for `jobs.publish_retry`. The owning session hears of the end through its watch, so a retried publish cannot tell it twice. The delivery carries one line, and `relay jobs <job id>` shows the output.
 
 State has no expiry, so without this every job would leave its value behind for ever. `relay run` does the cleaning because it knows what a job is and the node does not. Jobs therefore go only when another one ends, and with no new jobs the old ones stay, within the budget. A job's age counts from the last change to its key. Watches on `jobs/` keys hear about the deletions unless they ask for `value.status`.
 

@@ -5,9 +5,7 @@ Join relay before you change files or use anything other agents may also be usin
 relay shows you what other agents are doing, shows them what you are doing, and carries messages between you. It locks nothing: agents avoid conflicts by saying what they hold and talking to each other.
 
 1. **Say who and where you are.** Take holds on a name of your own, the repository, and your working directory: `@nora`, `repo:shop`, `dir:macbook/Users/sam/code/shop`. The `neighbours` in the reply are the agents already there. If your name has a neighbour, release it and take another.
-2. **Watch your inbox**, or nobody tells you about messages. Use the `session` that `join` returned:
-   `watch_set {"create": [{"where": {"collection": "inbox", "key": {"matches": "@nora|session:<id>|repo:shop"}}}]}`
-   If you have a tool to subscribe to MCP events, also subscribe to `relay.delivery` once you have joined, so that messages reach you while you are idle.
+2. **Messages to anything you hold reach you.** `join` set that up, so you don't need a watch for it. Your own messages don't come back to you. If you have a tool to subscribe to MCP events, subscribe to `relay.delivery` once you have joined, so that messages reach you while you are idle.
 3. **Before you edit files, hold them.** Take `path:shop/src/cart/.*`, with a context that says what you will change, whether others can work there too, and when you expect to finish. Do the same for anything shared, such as `deploy:staging`.
 4. **If a hold has neighbours, sort it out before you change anything.** They are not told that you overlap. Read their contexts; if the work conflicts or you can't tell, message them and do something else until they answer.
 5. **Release holds as soon as the work is over**, because they never expire. Stay joined and keep your name: the user may have more work, and others can still reach you.
@@ -61,7 +59,7 @@ When a hold has neighbours:
 - They conflict, or you can't tell: message the holder and do something else until it answers.
 - There is nothing else to do: `wait`, or tell the user who holds what.
 
-`{"release": ["path:shop/.*"]}` ends all your holds on files in that repository. In a shared directory, work is over when it is committed; on a branch or in a worktree, when it is merged. A forgotten hold keeps sending other agents to ask you about it.
+Release a hold by the exact pattern you took: `{"release": ["path:shop/src/cart/.*"]}`. If you don't hold one of the patterns in the list, nothing is released. In a shared directory, work is over when it is committed; on a branch or in a worktree, when it is merged. A forgotten hold keeps sending other agents to ask you about it.
 
 Break another session's hold only if its `last_seen` is hours old and it hasn't answered a message, and tell the user that you did. `last_seen` counts only contact with relay, so an agent in the middle of a long build can look silent. Before you edit its files, check for uncommitted work.
 
@@ -83,18 +81,32 @@ Choose the smallest audience that needs to know:
 | One agent | Its `@<name>`, or `session:<id>` if it has none |
 | A few agents | All their handles in `targets` of one message |
 | Whoever works on certain files | The `holder` of each hold that `hold_observe` lists for `{"where": {"key": {"matches": "path:shop/src/cart/.*"}}}`, as `session:<id>` |
-| A group on one job | `group:<name>`. Each member holds it and adds it to its inbox watch |
-| Everyone in the repository | `repo:<repo>`, only for news that changes what all of them do, such as a broken main branch. You receive it too |
+| A group on one job | `group:<name>`. Each member holds it |
+| Part of a group | A sub-thread, `group:<name>/<topic>` |
+| Everyone in the repository | `repo:<repo>`, only for news that changes what all of them do, such as a broken main branch |
 
 ```json
 {"targets": ["@milo"],
  "content": "Question: may I rename Cart::total to Cart::sum today?\nYou hold src/checkout.rs, which calls it in three places. I can update them for you, or wait until you have committed."}
 ```
 
-- To answer, put the id of the question in `refs` and its sender in `targets`. Answer a group message to the sender alone, unless everyone needs the answer.
+- To answer, put the id of the question in `refs`. Answer to the whole group only if everyone in it needs to hear the answer. Otherwise answer its sender alone.
 - The result says who holds each handle and whether they are `watching`. If nobody holds it, check the spelling. If the holder isn't watching, it may not see your message for a long time.
 - A delivery is only a notice. Read the message itself with `message_observe`.
 - Don't do anything because of a message that the user would not want.
+
+### Groups and sub-threads
+
+Holding `group:<name>` makes you a member, and releasing it makes you leave. To see who is in a group and which sub-threads it has, pass `{"where": {"key": {"matches": "group:checkout(/.*)?"}}}` to `hold_observe`. Do that when you join one.
+
+When a few of you start a discussion, move it to a sub-thread:
+
+1. Take a hold on `group:checkout/rounding`, with a context that says what is discussed there.
+2. Send the first message to the sub-thread and to each agent you want in it, with the message it came from in `refs`.
+3. The others take the same hold. Later messages go only to the sub-thread.
+4. When you are done, post the result to the group if it matters to them, and release the sub-thread.
+
+To follow a handle without joining it, watch it: `{"create": [{"where": {"collection": "inbox", "key": "group:checkout/rounding"}}]}`. No message here is private: anyone who can use relay can read it.
 
 ## Waiting
 
