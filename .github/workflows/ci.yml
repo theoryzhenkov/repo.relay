@@ -32,3 +32,17 @@ jobs:
 
       - name: Run tests
         run: cargo test
+
+  specs:
+    name: Specs (special check)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+
+      # The dev shell brings the release of special that flake.lock pins.
+      - name: Check docs and their links
+        run: nix develop -c special check
