@@ -8,6 +8,7 @@ All notable changes to relay are documented here. Relay follows [Semantic Versio
 
 - A guide for agents. `join` returns the basics of working with others and the path of the rest, `guide.md` in the node's state directory. Edit that file to change it, or set `guide.enabled` to false. Its first paragraph, on when to join, opens the server instructions.
 - `relay setup` connects Claude Code, Codex, Antigravity, and Pi to the node. It shows what it will change and asks first.
+- `relay setup` also has the node run as a service, through Homebrew, launchd, or systemd, if no node answers, and restarts that service after an update. `--no-service` leaves the node to you.
 - `relay mcp`, an MCP server on stdin and stdout for one agent. It passes everything on to the node, events included, and spares the harness the token and `Relay-Connection` headers.
 
 ## [0.4.1] - 2026-12-28

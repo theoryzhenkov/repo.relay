@@ -90,11 +90,13 @@ A harness that starts one stdio server per agent needs no other configuration: t
 | setup-asks | MUST | `relay setup` shows every command it would run and file it would write, and changes nothing until the user agrees or has passed `--yes`. |
 | setup-own-commands | MUST | It configures Claude Code, Codex, and Antigravity only through their own `mcp` commands, with `relay mcp` as the server. |
 | setup-pi | MUST | For Pi it installs the `pi-mcp-events` extension if it is missing and adds a server to that extension's file, keeping the others; a file it cannot parse stays as it is. |
+| setup-service | MUST | If no node answers at an address of this machine, it installs one as the user's own service: through Homebrew if relay came from there, else as a launchd agent or systemd user unit. It installs none on NixOS, with `--no-service`, or for another machine's address, and says how to start one. |
+| setup-service-restart | MUST | If the node that answers is of another release, it restarts the service it or Homebrew installed, and otherwise says that the node needs a restart. |
 | setup-existing | MUST | A harness that already has a server named `relay` is left alone. |
-| setup-remove | MUST | `--remove` removes the server named `relay` from the harnesses. |
+| setup-remove | MUST | `--remove` removes the server named `relay` from the harnesses and, unless harnesses are named, the node's service. It keeps the state directory. |
 | setup-no-secret | MUST | It writes no token into any configuration, only how to read it. |
 
-Setup is a client command that a person runs. The node knows no harness, and setup edits no instructions of the user's: when and how to use relay comes from the [guide](../sessions/L1-sessions.md#guide). Pi keeps its extension because its own MCP client has no Events, and because the extension brings the connection secret back when a session is resumed.
+Setup is a client command that a person runs. The node knows no harness, and setup edits no instructions of the user's: when and how to use relay comes from the [guide](../sessions/L1-sessions.md#guide). The service runs a node without a hub: one that belongs to a mesh needs a credential, so the operator runs it. The bridge never starts a node, because one started inside a harness would live in its sandbox and end with it, and would come up without its hub. Pi keeps its extension because its own MCP client has no Events, and because the extension brings the connection secret back when a session is resumed.
 
 ## CLI {#cli}
 

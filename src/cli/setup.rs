@@ -1,13 +1,14 @@
-//! `relay setup`: connects the harnesses on this machine to the node, through
-//! their own commands where they have them. It shows what it will do first.
+//! `relay setup`: has a node run on this machine and connects the harnesses to
+//! it, through their own commands where they have them. It shows what it will do
+//! first.
 
 use std::{
     ffi::OsStr,
     io::{IsTerminal, Write},
-    net::ToSocketAddrs,
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -15,7 +16,10 @@ use clap::{Args, ValueEnum};
 use relay::node::token_path;
 use serde_json::{Value, json};
 
-use super::{DEFAULT_URL, Target};
+use super::{
+    DEFAULT_URL, Target,
+    service::{self, Plan},
+};
 
 /// The name the harnesses know the server by.
 const SERVER: &str = "relay";
@@ -29,7 +33,10 @@ pub struct Setup {
     /// Harnesses to connect [default: all that are installed]
     #[arg(value_enum)]
     harnesses: Vec<Harness>,
-    /// Disconnect them instead.
+    /// Leave it to me to run the node.
+    #[arg(long)]
+    no_service: bool,
+    /// Disconnect them instead, and without names also remove the node's service.
     #[arg(long)]
     remove: bool,
     /// Show what would change, and change nothing.
@@ -48,8 +55,11 @@ enum Harness {
     Pi,
 }
 
-enum Step {
+pub enum Step {
     Run(Vec<String>),
+    /// Run, and again for a while if it fails.
+    Retry(Vec<String>),
+    Delete(PathBuf),
     /// Replace the file's content. The part that changes is shown.
     Write {
         path: PathBuf,
@@ -59,15 +69,16 @@ enum Step {
 }
 
 /// How harnesses reach the node.
-struct Node {
-    url: String,
-    state_dir: PathBuf,
+pub struct Node {
+    pub url: String,
+    pub state_dir: PathBuf,
+    named_state_dir: bool,
     /// The command that harnesses start for each agent.
     bridge: Vec<String>,
 }
 
 impl Setup {
-    pub fn run(self, target: &Target, named_state_dir: bool, state_dir: &Path) -> Result<()> {
+    pub async fn run(self, target: &Target, named_state_dir: bool, state_dir: &Path) -> Result<()> {
         let node = Node::new(target, named_state_dir, state_dir)?;
         let harnesses = if self.harnesses.is_empty() {
             let all = Harness::value_variants().iter().copied();
@@ -75,16 +86,30 @@ impl Setup {
         } else {
             self.harnesses.clone()
         };
-        if harnesses.is_empty() {
-            bail!(
-                "found none of claude, codex, agy, and pi. In another harness, add an MCP server that runs `{}`",
-                shown(&node.bridge)
-            );
+        let mut failed = false;
+
+        // The node comes first, because harnesses connect to it as they start.
+        let service = if self.no_service {
+            Plan::Fine
+        } else if !self.remove {
+            service::plan_install(&node).await?
+        } else if self.harnesses.is_empty() {
+            Plan::Steps(service::plan_remove()?)
+        } else {
+            Plan::Fine
+        };
+        let (service, advice) = match service {
+            Plan::Fine => (Vec::new(), None),
+            Plan::Advice(advice) => (Vec::new(), Some(advice)),
+            Plan::Steps(steps) => (steps, None),
+        };
+        if !service.is_empty() {
+            println!("Node:");
+            service.iter().for_each(Step::show);
         }
 
         let mut plans = Vec::new();
-        let mut failed = false;
-        for harness in harnesses {
+        for &harness in &harnesses {
             let name = harness.name();
             match harness.plan(&node, self.remove) {
                 Ok(steps) if steps.is_empty() && self.remove => {
@@ -105,10 +130,27 @@ impl Setup {
             }
         }
 
-        if !plans.is_empty() && !self.print {
+        if harnesses.is_empty() && !self.remove {
+            eprintln!(
+                "Found none of claude, codex, agy, and pi. In another harness, add an MCP server that runs `{}`",
+                shown(&node.bridge)
+            );
+            failed = true;
+        }
+
+        if !self.print && !(plans.is_empty() && service.is_empty()) {
             if !self.yes && !confirmed()? {
                 println!("Nothing changed.");
                 return Ok(());
+            }
+            if !service.is_empty() {
+                match self.change_service(&service, &node).await {
+                    Ok(done) => println!("Node: {done}"),
+                    Err(error) => {
+                        eprintln!("Node: {error:#}");
+                        failed = true;
+                    }
+                }
             }
             for (harness, steps) in plans {
                 let name = harness.name();
@@ -131,16 +173,25 @@ impl Setup {
                 }
             }
         }
-        if !self.remove && !node.answers() {
-            println!(
-                "No node answers at {}. Start one with `relay node`.",
-                node.url
-            );
+        if let Some(advice) = advice {
+            println!("{advice}");
         }
         if failed {
-            bail!("not every harness could be set up");
+            bail!("not everything could be set up");
         }
         Ok(())
+    }
+
+    async fn change_service(&self, steps: &[Step], node: &Node) -> Result<String> {
+        steps.iter().try_for_each(Step::take)?;
+        if self.remove {
+            let data = node.state_dir.display();
+            return Ok(format!("its service is gone. Its data stays in {data}."));
+        }
+        if !service::starts(&node.url).await {
+            bail!("its service started, but nothing answers at {}", node.url);
+        }
+        Ok(format!("running at {}, and after every login.", node.url))
     }
 }
 
@@ -164,17 +215,22 @@ impl Node {
         Ok(Self {
             url: target.url.clone(),
             state_dir,
+            named_state_dir,
             bridge,
         })
     }
 
-    fn answers(&self) -> bool {
-        let address = self.url.trim_start_matches("http://").trim_end_matches('/');
-        address.to_socket_addrs().is_ok_and(|mut addresses| {
-            addresses.any(|address| {
-                std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok()
-            })
-        })
+    /// Whether a plain `relay node` is the one meant.
+    pub fn is_default(&self) -> bool {
+        self.url == DEFAULT_URL && !self.named_state_dir
+    }
+
+    /// The address to listen on, if it is one of this machine's own.
+    pub fn loopback(&self) -> Option<String> {
+        let address = self.url.strip_prefix("http://")?.trim_end_matches('/');
+        let address = address.replace("localhost", "127.0.0.1");
+        let parsed: SocketAddr = address.parse().ok()?;
+        parsed.ip().is_loopback().then_some(address)
     }
 }
 
@@ -252,9 +308,7 @@ impl Harness {
 fn plan_pi(node: &Node, remove: bool) -> Result<Vec<Step>> {
     let dir = match std::env::var_os("PI_CODING_AGENT_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None => {
-            PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".pi/agent")
-        }
+        None => home()?.join(".pi/agent"),
     };
     let path = dir.join("mcp-events.json");
     let mut config = read_json(&path)?;
@@ -310,7 +364,8 @@ fn plan_pi(node: &Node, remove: bool) -> Result<Vec<Step>> {
 impl Step {
     fn show(&self) {
         match self {
-            Self::Run(command) => println!("  run    {}", shown(command)),
+            Self::Run(command) | Self::Retry(command) => println!("  run    {}", shown(command)),
+            Self::Delete(path) => println!("  delete {}", path.display()),
             Self::Write { path, change, .. } => println!("  write  {} {change}", path.display()),
         }
     }
@@ -327,6 +382,17 @@ impl Step {
                     bail!("`{}` failed: {status}", shown(command));
                 }
             }
+            Self::Retry(command) => {
+                let started = Instant::now();
+                while let Err(error) = Self::Run(command.clone()).take() {
+                    if started.elapsed() > Duration::from_secs(5) {
+                        return Err(error);
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+            Self::Delete(path) => std::fs::remove_file(path)
+                .with_context(|| format!("cannot delete {}", path.display()))?,
             Self::Write { path, content, .. } => {
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir)?;
@@ -351,7 +417,7 @@ fn confirmed() -> Result<bool> {
 }
 
 /// What a command prints, or nothing if it fails.
-fn output(program: &str, args: &[&str]) -> Result<Option<String>> {
+pub fn output(program: &str, args: &[&str]) -> Result<Option<String>> {
     let output = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -371,7 +437,7 @@ fn read_json(path: &Path) -> Result<Value> {
     }
 }
 
-fn on_path(program: impl AsRef<OsStr>) -> bool {
+pub fn on_path(program: impl AsRef<OsStr>) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let program = program.as_ref();
     std::env::var_os("PATH").is_some_and(|path| {
@@ -383,7 +449,12 @@ fn on_path(program: impl AsRef<OsStr>) -> bool {
     })
 }
 
-fn text(path: &Path) -> Result<String> {
+pub fn home() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(home.into())
+}
+
+pub fn text(path: &Path) -> Result<String> {
     let text = path.to_str();
     Ok(text
         .with_context(|| format!("{} is not UTF-8", path.display()))?

@@ -107,7 +107,7 @@ async fn serve_or_call(cli: Cli) -> Result<()> {
             eprintln!("relay hub listening on http://{}", hub.address()?);
             hub.serve().await
         }
-        Command::Setup(setup) => setup.run(&cli.target, named_state_dir, &state_dir),
+        Command::Setup(setup) => setup.run(&cli.target, named_state_dir, &state_dir).await,
         Command::Client(command) => command.run(cli.target, state_dir).await,
         Command::Wrapper(_) => unreachable!("handled in main"),
     }

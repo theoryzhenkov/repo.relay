@@ -5,6 +5,7 @@ mod process;
 mod prune;
 mod publish;
 pub mod run;
+mod service;
 pub mod setup;
 
 use std::{path::PathBuf, sync::OnceLock, time::Duration};

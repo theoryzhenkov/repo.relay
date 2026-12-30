@@ -19,26 +19,35 @@ impl Machine {
         let dir = TempDir::new().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
+        let machine = Self { dir };
         for (name, script) in programs {
-            let log = dir.path().join("log");
-            let script = format!(
-                "#!/bin/sh\necho \"{name} $*\" >> '{}'\n{script}\n",
-                log.display()
-            );
-            let file = bin.join(name);
-            std::fs::write(&file, script).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            machine.add(name, script);
         }
-        Self { dir }
+        machine
+    }
+
+    fn add(&self, name: &str, script: &str) {
+        let log = self.dir.path().join("log");
+        let script = format!(
+            "#!/bin/sh\necho \"{name} $*\" >> '{}'\n{script}\n",
+            log.display()
+        );
+        let file = self.dir.path().join("bin").join(name);
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn setup(&self, args: &[&str]) -> Output {
+        // Nothing listens there, and no service manager is on the PATH.
+        let node = ["--url", "http://127.0.0.1:1", "setup"];
+        self.relay(&[&node, args].concat())
+    }
+
+    fn relay(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_relay"))
             .env_clear()
             .env("HOME", self.dir.path())
             .env("PATH", self.dir.path().join("bin"))
-            // Nothing listens there.
-            .args(["--url", "http://127.0.0.1:1", "setup"])
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -172,4 +181,156 @@ fn without_a_known_harness_it_says_what_to_configure() {
     let output = Machine::with(&[RELAY]).setup(&[]);
     assert!(!output.status.success());
     assert!(said(&output).contains("runs `relay --url http://127.0.0.1:1 mcp`"));
+}
+
+/// A machine whose service manager really starts a node, and the arguments
+/// that make it the node in question.
+struct Serviced {
+    machine: Machine,
+    url: String,
+    state: String,
+}
+
+impl Serviced {
+    fn new() -> Self {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap().to_string();
+        drop(free);
+        let machine = Machine::with(&[RELAY]);
+        let root = machine.dir.path().to_str().unwrap().to_owned();
+        let state = format!("{root}/state");
+        let relay = env!("CARGO_BIN_EXE_relay");
+        // Both managers know a service only once it has been started.
+        let script = format!(
+            "case \"$*\" in
+               print*) [ -e '{root}/pid' ] ;;
+               bootstrap*|*' restart '*)
+                 '{relay}' --state-dir '{state}' node --bind {address} >/dev/null 2>&1 &
+                 echo $! > '{root}/pid' ;;
+               bootout*|*' disable '*) kill \"$(/bin/cat '{root}/pid')\"; /bin/rm '{root}/pid' ;;
+             esac"
+        );
+        machine.add(MANAGER, &script);
+        Self {
+            machine,
+            url: format!("http://{address}"),
+            state,
+        }
+    }
+
+    fn setup(&self, args: &[&str]) -> Output {
+        let node = ["--url", &self.url, "--state-dir", &self.state];
+        self.machine.relay(&[&node, &["setup"][..], args].concat())
+    }
+
+    fn file(&self) -> std::path::PathBuf {
+        self.machine.dir.path().join(if cfg!(target_os = "macos") {
+            "Library/LaunchAgents/net.theor.relay.node.plist"
+        } else {
+            ".config/systemd/user/relay-node.service"
+        })
+    }
+}
+
+impl Drop for Serviced {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(self.machine.dir.path().join("pid")) {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+const MANAGER: &str = if cfg!(target_os = "macos") {
+    "launchctl"
+} else {
+    "systemctl"
+};
+
+// @special: docs/interface/L1-interface#setup setup-service
+// @special: docs/interface/L1-interface#setup setup-remove
+#[test]
+fn it_has_a_node_run_as_a_service_and_takes_it_away_again() {
+    let at = Serviced::new();
+    at.machine.add("claude", UNKNOWN);
+    let plan = at.setup(&["--print"]);
+    assert!(plan.status.success(), "{}", said(&plan));
+    assert!(said(&plan).contains(at.file().to_str().unwrap()));
+    assert!(!at.file().exists());
+
+    let output = at.setup(&["--yes"]);
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(said(&output).contains("Node: running at"));
+    let service = std::fs::read_to_string(at.file()).unwrap();
+    let relay = at.machine.dir.path().join("bin/relay");
+    for word in [
+        relay.to_str().unwrap(),
+        "node",
+        "--bind",
+        at.url.strip_prefix("http://").unwrap(),
+        &at.state,
+    ] {
+        assert!(service.contains(word), "{word}\n{service}");
+    }
+
+    // The node answers now, so there is nothing left to do for it.
+    assert!(!said(&at.setup(&["--print"])).contains("Node:"));
+    // Disconnecting one harness leaves it to the others.
+    assert!(!said(&at.setup(&["claude", "--remove", "--print"])).contains("Node:"));
+
+    let output = at.setup(&["--remove", "--yes"]);
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(!at.file().exists());
+    assert!(Path::new(&at.state).join("token").exists());
+    assert!(!said(&at.setup(&["--remove", "--print"])).contains("Node:"));
+}
+
+// @special: docs/interface/L1-interface#setup setup-service
+#[test]
+fn it_starts_no_node_when_told_not_to_or_when_it_is_elsewhere() {
+    let at = Serviced::new();
+    at.machine.add("claude", UNKNOWN);
+    assert!(at.setup(&["--yes", "--no-service"]).status.success());
+    let elsewhere = ["--url", "http://192.0.2.1:7421", "setup", "--yes"];
+    let output = at.machine.relay(&elsewhere);
+    assert!(
+        said(&output).contains("No node answers"),
+        "{}",
+        said(&output)
+    );
+    assert!(!at.file().exists());
+    assert!(!at.machine.log().contains(MANAGER), "{}", at.machine.log());
+}
+
+// @special: docs/interface/L1-interface#setup setup-service-restart
+#[test]
+fn a_node_of_another_release_is_restarted_only_if_it_is_a_known_service() {
+    let at = Serviced::new();
+    at.machine.add("claude", UNKNOWN);
+    let old = std::net::TcpListener::bind(at.url.strip_prefix("http://").unwrap()).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in old.incoming().flatten() {
+            use std::io::{Read, Write};
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 405 No\r\nrelay-release: 0.0.1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        }
+    });
+    let output = at.setup(&["--print"]);
+    assert!(
+        said(&output).contains("runs relay 0.0.1"),
+        "{}",
+        said(&output)
+    );
+    assert!(!said(&output).contains("Node:"));
+
+    std::fs::create_dir_all(at.file().parent().unwrap()).unwrap();
+    std::fs::write(at.file(), "").unwrap();
+    let output = said(&at.setup(&["--print"]));
+    let restart = if cfg!(target_os = "macos") {
+        "launchctl kickstart -k gui/"
+    } else {
+        "systemctl --user restart relay-node.service"
+    };
+    assert!(output.contains(restart), "{output}");
 }

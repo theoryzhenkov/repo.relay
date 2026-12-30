@@ -366,6 +366,7 @@ fn the_node_has_no_code_that_starts_processes_or_calls_out() {
             "src/main.rs",
             "src/cli.rs",
             "src/cli/bridge.rs",
+            "src/cli/service.rs",
             "src/cli/setup.rs",
             "src/cli/run.rs",
             "src/cli/process.rs",

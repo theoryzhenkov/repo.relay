@@ -33,6 +33,24 @@ jobs:
       - name: Run tests
         run: cargo test
 
+      # The tests use a stand-in for systemd; this is the real one.
+      - name: Set up a node as a systemd service
+        run: |
+          set -euo pipefail
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep 0.2; done
+          mkdir "$RUNNER_TEMP/harness"
+          printf '#!/bin/sh\n[ "$2" != get ]\n' > "$RUNNER_TEMP/harness/claude"
+          chmod +x "$RUNNER_TEMP/harness/claude"
+          export PATH="$PWD/target/debug:$RUNNER_TEMP/harness:$PATH"
+          relay setup claude --yes
+          systemctl --user is-active relay-node.service
+          systemctl --user is-enabled relay-node.service
+          relay join --summary ci
+          relay setup --remove --yes
+          if systemctl --user is-active relay-node.service; then exit 1; fi
+
   specs:
     name: Specs (special check)
     runs-on: ubuntu-latest

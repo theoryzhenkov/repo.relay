@@ -22,8 +22,12 @@ nix profile install github:theoryzhenkov/repo.relay                           # 
 ## One machine
 
 ```sh
-relay node
+relay setup
 ```
+
+This starts a node, now and after every login, and [connects your coding agents](#connect-a-harness) to it. It shows what it will do and asks first. The service is Homebrew's (`brew services`) if relay came from there, else a launchd agent or a systemd user unit. With `--no-service` it only connects the agents, and you run `relay node` yourself; on NixOS, enable `services.relay-node`.
+
+After an update, run `relay setup` again to restart the node.
 
 The node listens on `127.0.0.1:7421` and keeps its database and a mesh token in `~/.local/state/relay`. The mesh token lets a session read and write everything. Commands run by the same user find it there.
 
@@ -52,7 +56,7 @@ relay --url http://127.0.0.1:7420 --state-dir ~/.local/state/relay-hub \
   token mint --node --read '.*' --write '.*'
 ```
 
-Then start the node on its machine:
+Then start the node on its machine. `relay setup` does not do this, because its service knows no hub:
 
 ```sh
 RELAY_NODE_CREDENTIAL=<credential> relay node --hub http://hub-host:7420
@@ -70,7 +74,7 @@ A hub and its nodes must speak the same sync version, which only some releases c
 relay setup
 ```
 
-This finds Claude Code, Codex, Antigravity, and Pi, shows what it would change, and asks before it does. Name harnesses to connect only those, as in `relay setup claude`. `--print` only shows the changes, and `--remove` disconnects them again. A harness that already has a server named `relay` is left alone.
+Besides starting the node, this finds Claude Code, Codex, Antigravity, and Pi, and connects them. Name harnesses to connect only those, as in `relay setup claude`. `--print` only shows the changes, and `--remove` undoes them, the service included unless you name harnesses. A harness that already has a server named `relay` is left alone.
 
 | Harness | What setup does | When messages arrive |
 | --- | --- | --- |
