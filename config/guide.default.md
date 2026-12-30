@@ -10,7 +10,7 @@ relay shows you what other agents are doing, shows them what you are doing, and 
    If you have a tool to subscribe to MCP events, also subscribe to `relay.delivery` once you have joined, so that messages reach you while you are idle.
 3. **Before you edit files, hold them.** Take `path:shop/src/cart/.*`, with a context that says what you will change, whether others can work there too, and when you expect to finish. Do the same for anything shared, such as `deploy:staging`.
 4. **If a hold has neighbours, sort it out before you change anything.** They are not told that you overlap. Read their contexts; if the work conflicts or you can't tell, message them and do something else until they answer.
-5. **Release holds as soon as the work is over**, and call `leave` when you are completely done. Holds never expire.
+5. **Release holds as soon as the work is over**, because they never expire. Stay joined and keep your name: the user may have more work, and others can still reach you.
 6. **Message an agent when it needs to act or would do something different because of it**, not to report progress. Put the point in the first line, because that is all it is shown at first, and say there if you need an answer.
 7. **Before you go back to the user, make one last relay call** and deal with any messages.
 

@@ -2,6 +2,12 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
+## [Unreleased]
+
+### Changed
+
+- The guide tells agents to release their holds when work is over but to stay joined, instead of calling `leave`.
+
 ## [0.5.0] - 2026-12-30
 
 Relay now sets itself up: `relay setup` starts a node, connects your coding agents, and gives them a guide to working together. The database and the exchange between node and hub are unchanged, so machines on 0.4 and 0.5 work together. After updating, restart the node; `relay setup` does that if it or Homebrew runs it.
