@@ -18,7 +18,7 @@
         let
           relay = pkgs.rustPlatform.buildRustPackage {
             pname = "relay";
-            version = "0.4.0";
+            inherit ((pkgs.lib.importTOML ./Cargo.toml).package) version;
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
