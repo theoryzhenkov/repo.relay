@@ -1,7 +1,7 @@
 schema = 1
 id = "relay"
 description = "Relay coordination for coding agents: sessions, holds, messages, shared state, and watches"
-prompt_rule = "Relay shows parallel agents who is working on what and carries messages between them. Its `join` tool gives a session an address; deliveries come only from watches the session creates. A hold never blocks anyone: whoever takes one that overlaps another finds out from the holder whether both can go ahead (`{{AGENT_HOME}}/docs/relay/L1-relay-coordination.md`)."
+prompt_rule = "Relay shows parallel agents who is working on what and carries messages between them. Its `join` tool gives a session a name, and messages to anything it holds then reach it. A hold never blocks anyone: whoever takes one that overlaps another finds out from the holder whether both can go ahead (`{{AGENT_HOME}}/docs/relay/L1-relay-coordination.md`)."
 
 [[triggers]]
 doc = "L0-relay"

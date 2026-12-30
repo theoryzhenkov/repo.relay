@@ -11,10 +11,10 @@ relay lets coding agents see who is working on what, message each other, and hea
 
 | Term | Meaning |
 | --- | --- |
-| Session | One agent that has joined. It has a public id and a secret credential that resumes it |
-| Handle | Any string used as an address, such as `@nora` or `task:repo.relay/42` |
+| Session | One agent that has joined. It has a public id of three words, such as `quiet-amber-heron`, and a secret credential that resumes it |
+| Handle | Any string used as an address, such as `session:quiet-amber-heron` or `task:repo.relay/42` |
 | Hold | A session's statement that it is working on every handle a pattern matches, with a context saying why |
-| Message | Text sent to the inbox of one or more handles. Messages that refer to each other form a conversation |
+| Message | Text sent to one or more handles. It reaches the sessions that hold them. Messages that refer to each other form a conversation |
 | State | Shared keys holding text or JSON |
 | Watch | A session's request to hear about changes to matching inboxes, holds, state keys, or sessions |
 | Delivery | One matching change: what changed and one line about it, without the content |
@@ -27,7 +27,7 @@ A `relay node` runs on each machine and serves MCP at `http://127.0.0.1:7421/mcp
 
 ## How deliveries arrive {#deliveries}
 
-A session hears only about what it watches, and joining creates no watches. Each delivery arrives once, through whichever comes first: an MCP Events client in the harness, `_deliveries` in the result of the next relay tool call, or `wait`. relay cannot wake an idle agent unless the harness has an Events client.
+A session hears about what it watches. It starts with two watches: on messages to anything it holds, and on holds of its that others break. Each delivery arrives once, through whichever comes first: an MCP Events client in the harness, `_deliveries` in the result of the next relay tool call, or `wait`. relay cannot wake an idle agent unless the harness has an Events client.
 
 ## Trust {#trust}
 

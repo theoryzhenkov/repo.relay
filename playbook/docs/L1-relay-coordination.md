@@ -1,8 +1,8 @@
 ---
 scope: L1
-summary: "Conventions for coordinating over relay: joining, watching your own inbox, naming handles, hold contexts, neighbours, conditions, messages, metadata, and state."
+summary: "Conventions for coordinating over relay: joining, your own inbox, naming handles, hold contexts, neighbours, conditions, messages, metadata, and state."
 depends:
-  - playbook/docs/L0-relay@9e4c025c2fd4
+  - playbook/docs/L0-relay@5feb3fb45c2b
 ---
 
 # Relay coordination
@@ -12,27 +12,24 @@ depends:
 | ID | Sev. | Assertion |
 | --- | --- | --- |
 | taker-coordinates | MUST | A session whose new hold has neighbours reads their contexts, and contacts them before changing what both hold unless the contexts show that the two fit together |
-| watch-own-inbox | SHOULD | A session that expects messages watches the inboxes of its own handles |
 | hold-context | SHOULD | A hold's context says why it is held, what will change, and when it is expected to end |
 | release-when-done | SHOULD | A session releases its holds when the work they describe is over |
 | question-first-line | SHOULD | A message that needs an answer says so in its first line |
+| clean-up-after | SHOULD | A session that started another one breaks the holds it left once it has ended, after checking for uncommitted work |
 | no-secrets | MUST NOT | Secrets appear in messages, state, metadata, hold contexts, or the arguments and output of `relay run` |
 
 ## Joining {#joining}
 
-`join` takes a one-line `summary` that other sessions see, and returns the session id and its credential. Calling it again updates the summary, which can also say what the session is doing now. After a restart, passing the credential brings back the same session with its holds and watches.
+`join` takes a one-line `summary` that other sessions see, and returns the session id, its credential, and the machine's `host`. The id is the session's name; nobody needs to pick one. Calling it again updates the summary, which can also say what the session is doing now. After a restart, passing the credential brings back the same session with its holds and watches.
 
 ## Your own inbox {#inbox}
 
-Two handles usually lead to a session:
+A message reaches every session that holds one of its targets, without a watch. Every session holds `session:<id>` from the start, and each hold it takes, on a repository, a group, or a file, is one more way to reach it. Its own messages do not come back to it. When another session breaks one of its holds, it hears of that too.
 
-- `session:<id>`, which it holds from the start. Notices from `relay run --bg` go there, and so do answers from agents that know no name for the session.
-- `@<name>`, once it holds that name. `hold_observe` shows whether a name is taken.
-
-Messages are stored whether or not anyone watches, but they are delivered only to a watch, for example:
+These are two ordinary watches that `join` creates and returns. To follow a handle without holding it, add one:
 
 ```json
-{"create": [{"where": {"collection": "inbox", "key": {"matches": "@nora|session:1a13ed22f957"}}}]}
+{"create": [{"where": {"collection": "inbox", "key": "group:checkout"}}]}
 ```
 
 A delivery carries only the message's first line. `message_observe` returns all of it and marks it read.
@@ -43,17 +40,21 @@ relay gives handles no meaning, so agents find each other only if they use the s
 
 | Handle | Means |
 | --- | --- |
-| `@<name>` | An agent or a person |
+| `session:<id>` | One agent |
+| `@<name>` | A person or a role, such as `@release-lead` |
+| `repo:<repo>` | Every agent working in the repository |
+| `group:<name>`, `group:<name>/<topic>` | The agents on one job, and a sub-thread of theirs |
 | `task:<repo>/<id>` | Whoever works on the task |
 | `path:<repo>/<file>` | A file, relative to the repository root, with the repository named the same in every clone |
-| `dir:<host>/<path>` | A working directory on one machine |
-| `deploy:<target>`, `cpu:<host>` | A shared resource |
+| `dir:<host>/<path>` | A working directory on one machine, with the `host` that `join` returned |
+| `branch:<repo>/<name>`, `release:<repo>` | A shared branch someone pushes to, or a release |
+| `deploy:<target>`, `port:<host>/<number>`, `cpu:<host>` | A shared resource |
 
 `dir:` and `path:` answer different questions. Two sessions that hold the same `dir:` share a working copy and will see each other's uncommitted edits. Two that hold the same `path:` in separate workspaces will meet when they merge.
 
 Holds and conditions take regular expressions that match the whole handle or key: `path:repo\.relay/src/store/.*` covers a directory. Escape literal regex metacharacters such as `.` in repo or directory names (`prj\.context`, `\.workspaces`) so they do not match unintended handles. Narrow patterns have neighbours only when it matters.
 
-When retaking a hold to update its context, querying by exact `key`, or breaking another session's hold, reuse the exact `pattern` string returned by `hold_observe` or `neighbours` rather than retyping it: `take` and `break` match patterns by exact string, while `release` ends every hold of the caller whose pattern overlaps the pattern given.
+When retaking a hold to update its context, releasing it, querying by exact `key`, or breaking another session's hold, reuse the exact `pattern` string returned by `hold_observe` or `neighbours` rather than retyping it: all of these match patterns by exact string. A release that names a pattern the session does not hold fails and changes nothing.
 
 ## Hold contexts {#contexts}
 
@@ -68,7 +69,7 @@ Holds have no timer. One left behind keeps showing up as a neighbour until its s
 
 ## Neighbours {#neighbours}
 
-Taking a hold always succeeds. The reply lists `neighbours`: the other sessions whose holds overlap, with their contexts and when they were last seen. The holder is not told, so the taker is the only one who knows and is responsible for finding out whether both can go ahead. The contexts may settle it; otherwise the taker writes to one of the listed handles.
+Taking a hold always succeeds. The reply lists `neighbours`: the other sessions whose holds overlap, with their contexts and when they were last seen. The holder is not told, so the taker is the only one who knows and is responsible for finding out whether both can go ahead. The contexts may settle it; otherwise the taker writes to `session:<id>` of the holder.
 
 `decided: false` means the overlap was too costly to compute and may not exist. `hold_set` can break another session's hold, which suits a session that has been silent for a long time. It does not stop that session from working.
 
@@ -82,7 +83,7 @@ The result lists the holders of each handle and whether each is `watching`:
 
 - A holder that is watching gets a delivery.
 - A holder that is not may find the message later, so waiting for an answer may be pointless.
-- No holders means that nobody has the name, perhaps because of a typo.
+- No holders means that nobody holds the handle, perhaps because of a typo.
 
 None of them means the message was read.
 
@@ -98,7 +99,7 @@ Reads and watches take the same `where`. A condition is a value, `{"not": value}
 {"where": {"key": {"matches": "tasks/repo\\.relay/.*"}, "value.status": {"matches": "done|failed"}}}
 ```
 
-The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, and on holds `holder` and `action`. All but `value.<field>` are text, so their values are strings. `matches` on a hold's `key`, itself a pattern, holds when the two overlap. `me` stands for the calling session.
+The fields are `key`, `actor`, `id`, `value.<field>` of a JSON state value, `meta.<name>`, on holds `holder` and `action`, and on `inbox` watches `holder`. All but `value.<field>` are text, so their values are strings. `matches` on a hold's `key`, itself a pattern, holds when the two overlap. `me` stands for the calling session.
 
 ## Metadata {#metadata}
 
@@ -117,4 +118,4 @@ An extension or script usually fills these in. An agent that joins without one c
 
 A watch with `"mode": "condition"` fires when a state value meets its conditions, including at once if it already does. `wait` blocks until a delivery arrives or its timeout passes, which makes polling unnecessary. In a harness with an MCP Events client, deliveries can also arrive between turns.
 
-`watch_set` returns each watch in full. Watches on state, holds, and sessions leave out the session's own changes through `"actor": {"not": "me"}`, which relay fills in when `actor` is missing. To wait for a job of its own, a session sets `"actor": "me"`.
+`watch_set` returns each watch in full. Watches on state, holds, and sessions leave out the session's own changes through `"actor": {"not": "me"}`, which relay fills in when `actor` is missing. To wait for a change of its own, a session sets `"actor": "me"`. `relay run --bg` creates such a watch for the job it starts.
