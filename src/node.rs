@@ -67,7 +67,10 @@ impl Node {
         let max_silence = config.sync.max_silence;
         let (listener, mut store) = open(address, state_dir, config).await?;
         if store.config().guide.enabled {
-            store = store.guided_by(guide::install(state_dir)?);
+            let named = guide::named(&store.config().guide.file)?;
+            // Written even when unused, so that it is current once it is used.
+            let own = guide::install(state_dir)?;
+            store = store.guided_by(named.unwrap_or(own));
         }
         let mut link = None;
         if let Some(HubAddress { url, credential }) = hub {

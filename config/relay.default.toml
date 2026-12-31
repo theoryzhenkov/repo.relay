@@ -5,6 +5,9 @@
 # Whether `join` gives agents the guide, `guide.md` in the node's state
 # directory. The node writes a default there; edit it as you like.
 enabled = true
+# A file to give them instead, as an absolute path or one that starts with `~/`.
+# relay only reads it. Empty means `guide.md`.
+file = ""
 
 [sessions]
 # Sessions silent for longer than this are listed as inactive.

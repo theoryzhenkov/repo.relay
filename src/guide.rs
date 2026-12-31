@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -25,6 +25,25 @@ pub struct Guide {
     /// Its first paragraph, which the server instructions open with.
     #[serde(skip)]
     pub opening: String,
+}
+
+/// The file the operator named to give agents instead of [`FILE`], if any.
+pub fn named(file: &str) -> Result<Option<PathBuf>> {
+    if file.is_empty() {
+        return Ok(None);
+    }
+    let path = match file.strip_prefix("~/") {
+        Some(rest) => {
+            let home = std::env::var_os("HOME");
+            Path::new(&home.context("guide.file starts with `~/`, but HOME is not set")?).join(rest)
+        }
+        None => PathBuf::from(file),
+    };
+    ensure!(
+        path.is_absolute(),
+        "guide.file must be an absolute path or start with `~/`, not `{file}`"
+    );
+    Ok(Some(path))
 }
 
 /// Writes the shipped guide into the state directory, unless the operator has

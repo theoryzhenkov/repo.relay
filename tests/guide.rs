@@ -94,6 +94,73 @@ async fn an_empty_or_unreadable_guide_is_left_out() {
     assert_eq!(guide(&node, "b").await, Value::Null);
 }
 
+/// A node with this configuration, and a client of it that has not joined.
+async fn configured(
+    dir: &Path,
+    config: &str,
+) -> anyhow::Result<(common::Client, tokio::task::JoinHandle<anyhow::Result<()>>)> {
+    let config = Config::with_overrides(config)?;
+    let node = Node::bind("127.0.0.1:0".parse()?, dir, config, None).await?;
+    let url = format!("http://{}/mcp", node.address()?);
+    let serving = tokio::spawn(node.serve());
+    let client = common::Client {
+        url,
+        token: read(dir, "token"),
+        connection: Some("nora".into()),
+        revision: "2026-07-28",
+    };
+    Ok((client, serving))
+}
+
+// @special: docs/sessions/L1-sessions#guide guide-custom
+#[tokio::test]
+async fn a_named_file_replaces_the_guide_and_is_only_read() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    // Through a link, as tools that swap whole directories publish files.
+    let (first, second) = (elsewhere.path().join("1"), elsewhere.path().join("2"));
+    for (version, text) in [(&first, "Ours."), (&second, "Ours, revised.")] {
+        std::fs::create_dir(version).unwrap();
+        std::fs::write(version.join("relay.md"), text).unwrap();
+    }
+    let current = elsewhere.path().join("current");
+    std::os::unix::fs::symlink(&first, &current).unwrap();
+    let file = current.join("relay.md");
+
+    let config = format!("[guide]\nfile = {:?}", file.to_str().unwrap());
+    let (client, serving) = configured(dir.path(), &config).await.unwrap();
+    let joined = client.ok("join", json!({})).await;
+    assert_eq!(joined["guide"]["basics"], "Ours.");
+    assert_eq!(joined["guide"]["path"], json!(file.to_str().unwrap()));
+    assert_eq!(opening(&client).await.as_deref(), Some("Ours."));
+    assert_eq!(read(dir.path(), FILE), SHIPPED);
+
+    std::fs::remove_file(&current).unwrap();
+    std::os::unix::fs::symlink(&second, &current).unwrap();
+    assert_eq!(opening(&client).await.as_deref(), Some("Ours, revised."));
+
+    // A missing file is no guide, and relay does not make one up.
+    std::fs::remove_file(&current).unwrap();
+    assert_eq!(opening(&client).await, None);
+    assert!(!file.exists());
+    serving.abort();
+}
+
+// @special: docs/sessions/L1-sessions#guide guide-custom
+#[tokio::test]
+async fn a_relative_guide_path_stops_the_node() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let config = Config::with_overrides("[guide]\nfile = \"guide.md\"").unwrap();
+    let address = "127.0.0.1:0".parse().unwrap();
+    let error = Node::bind(address, dir.path(), config, None).await.err();
+    let error = format!("{:#}", error.expect("the node must not start"));
+    assert!(error.contains("guide.file"), "{error}");
+    assert_eq!(
+        relay::guide::named("~/a").unwrap().unwrap(),
+        Path::new(&std::env::var_os("HOME").unwrap()).join("a")
+    );
+}
+
 // @special: docs/sessions/L1-sessions#guide guide-off
 #[tokio::test]
 async fn a_node_with_the_guide_off_writes_and_returns_none() {

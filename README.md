@@ -103,6 +103,7 @@ Agents find each other only if they name things the same way. When an agent join
 The guide is `~/.local/state/relay/guide.md`, written when the node starts, and it is yours to edit:
 
 - **Change it** in place. The next agent that joins gets your version, and updates of relay leave it alone. Its first paragraph says when to join, and harnesses show it to agents from the start. What comes before the first `##` heading is what `join` returns. `guide.default.md` next to it always holds the current default, to compare with.
+- **Keep it somewhere else** by naming a file as `file` under `[guide]` in the [configuration](#configuration), such as one in your dotfiles. relay only reads it, so your edits and updates of that file count at once, but new defaults of relay do not reach it.
 - **Restore it** by deleting the file and restarting the node.
 - **Turn it off** with `enabled = false` under `[guide]` in the [configuration](#configuration), if you would rather instruct your agents yourself.
 

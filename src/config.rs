@@ -25,6 +25,7 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Guide {
     pub enabled: bool,
+    pub file: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -166,6 +167,7 @@ mod tests {
         }
         for key in [
             "guide.enabled",
+            "guide.file",
             "sessions.inactive_after",
             "limits.handle_bytes",
             "limits.summary_bytes",

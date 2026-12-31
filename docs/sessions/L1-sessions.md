@@ -47,13 +47,14 @@ A session ends when it leaves or when retention prunes it after long silence.
 | guide-join | MUST | A `join` that starts a session returns `guide`: the `basics`, which are the guide up to its first second-level heading, and the absolute `path` of the file with all of it. A `join` that resumes or updates a session does not. |
 | guide-opening | MUST | The server instructions open with the guide's first paragraph that is not a heading, before relay's own text. |
 | guide-file | MUST | The node keeps the guide in `guide.md` in its state directory and reads it each time it is needed, so an edit needs no restart. |
+| guide-custom | MUST | With `guide.file` set, agents get that file in place of `guide.md`, read in the same way, and relay never writes it. The value is an absolute path or starts with `~/`; with any other the node does not start. |
 | guide-shipped | MUST | At start the node writes the guide it ships to `guide.md` if that file is missing or unedited, and always to `guide.default.md`. It never changes an edited guide. |
 | guide-off | MUST | With `guide.enabled` false the node writes no guide, `join` returns none, and the server instructions are relay's own. An empty guide counts as none. |
 | guide-optional | MUST | A guide that cannot be read does not keep a session from joining. |
 
 Agents find each other only if they name things alike, and a new mesh has no conventions yet. The guide gives it some. It belongs to the operator, who can edit it, or turn it off and instruct agents some other way. relay hands the text over and interprets none of it, so names remain [conventions](../handles/L1-handles.md#handles), and tool descriptions and server instructions stay [neutral](../interface/L1-interface.md#tools).
 
-The first paragraph says when to join, which an agent has to know before it does. Clients show server instructions to the agent but may cut them, so it comes first. The basics come with `join` because every agent that coordinates needs them; the rest waits in the file until an agent looks it up. A sandbox that blocks the state directory leaves its agent with the basics. Each node has its own guide, so an operator who edits one copies it to the other machines of the mesh.
+The first paragraph says when to join, which an agent has to know before it does. Clients show server instructions to the agent but may cut them, so it comes first. The basics come with `join` because every agent that coordinates needs them; the rest waits in the file until an agent looks it up. A sandbox that blocks the state directory leaves its agent with the basics. Each node has its own guide, so an operator who edits one copies it to the other machines of the mesh. `guide.file` is for a guide that something else keeps up to date, such as a repository of agent instructions; symbolic links on its way are followed each time it is read.
 
 ## Identity {#identity}
 
