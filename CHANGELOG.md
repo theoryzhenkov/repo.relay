@@ -2,9 +2,9 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
 
-Messages find their readers. A new session hears about messages to anything it holds without setting up a watch, and has a name from the start. The database and the exchange between node and hub changed, so update all machines of a mesh together. This version starts with an empty database in a new file. The README has an [upgrade table](README.md#upgrade-from-v04-or-v05).
+Messages find their readers. A new session hears about messages to anything it holds without setting up a watch, and has a name from the start. The database and the exchange between node and hub changed, so update all machines of a mesh together. This version starts with an empty database in a new file. The README has an [upgrade table](https://github.com/theoryzhenkov/repo.relay/blob/main/README.md#upgrade-from-v04-or-v05).
 
 ### Added
 
