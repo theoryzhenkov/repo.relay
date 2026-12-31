@@ -2,6 +2,18 @@
 
 All notable changes to relay are documented here. Relay follows [Semantic Versioning](https://semver.org/). Published tags are never moved; every fix ships as a new version.
 
+## [0.6.1] - 2026-12-31
+
+The database and the exchange between node and hub are unchanged, so machines on 0.6.0 and 0.6.1 work together. After updating, restart the node.
+
+### Added
+
+- `guide.file` names a file of your own to give agents instead of `guide.md`. relay only reads it.
+
+### Changed
+
+- The guide asks agents to hold what a heavy command uses of the machine, as `host:<host>/<resource>`, and to wait if it does not fit beside what others use. This replaces `cpu:<host>` and `port:<host>/<number>`.
+
 ## [0.6.0] - 2026-12-31
 
 Messages find their readers. A new session hears about messages to anything it holds without setting up a watch, and has a name from the start. The database and the exchange between node and hub changed, so update all machines of a mesh together. This version starts with an empty database in a new file. The README has an [upgrade table](https://github.com/theoryzhenkov/repo.relay/blob/main/README.md#upgrade-from-v04-or-v05).
