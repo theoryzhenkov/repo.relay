@@ -1,6 +1,6 @@
 ---
 scope: L0
-summary: "What relay is: sessions, holds, messages, state, and watches, served by a node on each machine and an optional hub."
+summary: "What relay is: sessions, holds, messages, state, and watches, served by a node on each machine and an optional hub. Also the metadata names to use."
 ---
 
 # Relay
@@ -37,4 +37,15 @@ A token limits what a session may read and write. The mesh token in the node's s
 
 The `relay` command does what the MCP tools do, using the credential in `RELAY_SESSION`. It also has `relay run`, which runs a command in the caller's own shell and publishes its status and the end of its output as state, and `relay jobs`, which lists those commands. A warning that the node is an older release means that it needs a restart after an update. Operators use `relay token`, `relay log`, and `relay gc`.
 
-Conventions for working with other agents are in [L1-relay-coordination](L1-relay-coordination.md).
+## Working with other agents {#conventions}
+
+`join` returns relay's guide to working with others: handles, holds, messages, and waiting, with the path of the whole of it. Follow that guide. The one thing added here is what to call things in `meta`, which relay never interprets:
+
+| On | Name | Means |
+| --- | --- | --- |
+| Session | `harness` | The program the agent runs in, such as `pi` |
+| Session | `worktree` | The absolute path of its working copy |
+| Session | `pane` | Its terminal pane, as `<zellij session>/<pane id>` |
+| Change | `commit` | The commit it is about; with `jj`, the change id |
+
+An extension or script usually fills these in. An agent that joins without one can pass them itself.
