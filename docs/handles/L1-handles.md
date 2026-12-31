@@ -22,7 +22,7 @@ A handle is an address: a session such as `session:frivolous-young-martin`, a ro
 | handle-implicit | MUST | A handle exists as soon as it is held or addressed; there is no creation step. |
 | handle-session | MUST | Every session holds `session:<id>` for its whole life; that hold cannot be released or broken. |
 
-Naming is convention: `@<name>` for a person or a role, `task:<id>` for whoever works on a task, `path:<repo>/<file>` with the repository named the same in every clone, `dir:<host>/<path>` for a working directory, `deploy:<target>`, `cpu:<host>`. A session needs no chosen name, because its id is one. Working copies need nothing more: a session working in a directory holds its `dir:` handle, and before editing an area it holds the matching `path:` pattern.
+Naming is convention: `@<name>` for a person or a role, `task:<id>` for whoever works on a task, `path:<repo>/<file>` with the repository named the same in every clone, `dir:<host>/<path>` for a working directory, `deploy:<target>`, `host:<host>/<resource>` for something of a machine, such as `host:astra/cpu`. A session needs no chosen name, because its id is one. Working copies need nothing more: a session working in a directory holds its `dir:` handle, and before editing an area it holds the matching `path:` pattern.
 
 ## Patterns {#patterns}
 
@@ -54,6 +54,6 @@ relay decides overlap by walking both patterns' automata together; the walk yiel
 | hold-no-watch | MUST | Taking a hold creates no watch. |
 | hold-no-transfer | MUST | There is no transfer operation. |
 
-The context says why the session holds the pattern, what it intends, and when it expects to release. Being neighbours is not a conflict: two sessions that each hold `cpu:astra` for 30% of the machine may fit together, and only their contexts say so. The taker is responsible for finding out: it reads the other holders' contexts and decides whether to message them, wait, narrow its own hold, or go ahead. Existing holders hear from the taker, or see the overlap when they look. relay enforces nothing, so a second session can hold `@release-lead`; it learns about the first when it takes the handle, and if it keeps it, messages to `@release-lead` reach both. A holder that goes silent keeps its holds, and its `last_seen` among the neighbours tells the next agent whether breaking them is reasonable.
+The context says why the session holds the pattern, what it intends, and when it expects to release. Being neighbours is not a conflict: two sessions that each hold `host:astra/cpu` for 30% of the machine may fit together, and only their contexts say so. The taker is responsible for finding out: it reads the other holders' contexts and decides whether to message them, wait, narrow its own hold, or go ahead. Existing holders hear from the taker, or see the overlap when they look. relay enforces nothing, so a second session can hold `@release-lead`; it learns about the first when it takes the handle, and if it keeps it, messages to `@release-lead` reach both. A holder that goes silent keeps its holds, and its `last_seen` among the neighbours tells the next agent whether breaking them is reasonable.
 
 relay computes overlaps itself because comparing patterns by eye is unreliable. It returns them with the take because two sessions that look first and take afterwards can miss each other.

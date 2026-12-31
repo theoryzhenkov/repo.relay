@@ -7,6 +7,7 @@ relay shows you what other agents are doing, shows them what you are doing, and 
 1. **Say where you work.** `join` returns your `session` id, which is your name here, and your `host`. Take holds on the repository and your working directory: `repo:shop` and `dir:macbook/Users/sam/code/shop`. The `neighbours` in the reply are the agents already there.
 2. **Messages to anything you hold reach you**, without a watch. If you have a tool to subscribe to MCP events, subscribe to `relay.delivery` now, so that they reach you while you are idle.
 3. **Hold what you are about to change.** Take `path:shop/src/cart/.*` before you edit there, with a context that says what you will change, whether others can work there too, and when you expect to finish. Do the same before a deploy, a release, or a push to a shared branch.
+   **The machine counts too.** Before a command that will take a large share of it for more than a minute, such as a full build, or that needs a port, hold what it uses: `host:macbook/(cpu|ram)`, context "cargo build, 10 of 16 cores, 8 GB, 5 minutes". If it doesn't fit beside what the neighbours use, wait until they are done. Release it as soon as the command ends.
 4. **If a hold has neighbours, sort it out before you change anything.** They are not told that you overlap. Read their contexts; if the work conflicts or you can't tell, message them and do something else until they answer.
 5. **Release holds as soon as the work is over**, because they never expire. Stay joined: the user may have more work, and others can still reach you.
 6. **Message an agent only when it needs to act or would do something different because of it.** Put the point in the first line, which is all it is shown at first, and say there if you need an answer.
@@ -32,7 +33,8 @@ Agents find each other only if they all write handles the same way: `<kind>:<nam
 | `dir:<host>/<path>` | A working directory on one machine. Agents that share it see each other's uncommitted edits |
 | `task:<repo>/<id>` | A task or issue, held by whoever works on it |
 | `branch:<repo>/<name>`, `release:<repo>` | A shared branch you push to, or a release |
-| `deploy:<target>`, `port:<host>/<number>`, `cpu:<host>` | A shared resource |
+| `host:<host>/<resource>` | Something of a machine: `cpu`, `ram`, `gpu`, `disk`, `net`, `port/3000` |
+| `deploy:<target>` | A place you deploy to |
 
 `<repo>` is the last part of the `origin` URL without `.git`, so that it is the same in every clone and worktree. `<host>` is the one `join` returned.
 
@@ -47,7 +49,7 @@ Patterns, as they appear in JSON:
 Hold what you expect to change and no more. Another agent reads your context to decide whether its work conflicts with yours, often while you are busy:
 
 - Good: "Splitting the cart into one file per type. Please don't edit it until I'm done, about 16:00."
-- Good: "Running the test suite, about half the CPU, for 10 minutes. Fine to share."
+- Good: "Load test on port 3000, needs a quiet CPU, until 15:10. Please start no builds before then."
 - Bad: "Working on the cart."
 
 If you are blocked by a neighbour and have nothing else to do, `wait` for its answer, or tell the user who holds what.
